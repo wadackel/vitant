@@ -4,8 +4,11 @@ import path from 'node:path'
 // stay comparable between runs.
 
 export type Scope =
-  /** Globs of files to mutate, relative to the project root. */
-  | { mutate: string[] }
+  /**
+   * Globs of files to mutate, relative to the project root. `strykerTestFiles` limits StrykerJS to the test files
+   * `vitest related` gives for them, the ones this tool runs, where StrykerJS's own selection reaches others.
+   */
+  | { mutate: string[]; strykerTestFiles?: string[] }
   /** Mutate only the lines changed since this git ref, as a pull request check would. */
   | { changed: string }
 
@@ -1048,7 +1051,18 @@ export const targets: Record<string, Target> = {
       // This tool leaves out `.vue` files (docs/limits.md), the table's four among them: over the table, select and form
       // components and the hooks, 15% of the mutants.
       // One scope of both took over 150 minutes on a hosted runner, where each of these takes about 70.
-      table: { mutate: ['packages/components/table/src/**/*.{ts,tsx}'] },
+      // StrykerJS's first run left to choose its own tests ran those of the date picker and others that reach none
+      // of these files, and failed in them where the suite passes.
+      table: {
+        mutate: ['packages/components/table/src/**/*.{ts,tsx}'],
+        strykerTestFiles: [
+          'packages/components/table/__tests__/table.test.ts',
+          'packages/components/table/__tests__/table-column.test.ts',
+          'packages/components/table/__tests__/table-lifecycle.test.ts',
+          'packages/components/config-provider/__tests__/config-provider.test.tsx',
+          'packages/components/config-provider/__tests__/config-loading.test.tsx',
+        ],
+      },
       // The components import the hooks: each of four timed is reached by 115 to 118 of the 173 test files.
       hooks: { mutate: ['packages/hooks/use-*/*.ts'] },
     },
