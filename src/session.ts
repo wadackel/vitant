@@ -42,10 +42,11 @@ export interface RoundPlan {
   /**
    * Per mutant, the test files whose tests, failing or looping with it, leave
    * it open to the tests after them in the round. Any other such failure
-   * marks the mutant found, and the tests after pass it over, as a run of the
-   * file is then to decide. These files have been run with the mutant and
-   * failed or were settled, so no run waits on what their tests find, and the
-   * main process puts the mutant back at the round's end all the same.
+   * marks the mutant found, and the tests after pass it over, as a first run
+   * of the file is then to decide. These files have been run with the mutant
+   * and failed or were settled, and the main process would put the mutant back
+   * to pending at the round's end all the same. Empty with `--led` and `--fast`,
+   * where a lead is what is asked for.
    */
   tryOn: Record<number, string[]>
   /**

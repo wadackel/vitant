@@ -1549,14 +1549,14 @@ function planPhase(
   }
 
   // A test passes over a mutant another test of the round has failed with,
-  // which spares its try where a run of the other's file is to decide. A
-  // failure in a file already run with the mutant leads to no run: passed
-  // over, a mutant put back after such runs went to one more test a round,
-  // and fast-check's `NoRegression.spec.ts` took 85 rounds of 6.5 s for two
-  // mutants that loop in each of its tests.
+  // which spares its try where a first run of the other's file is to decide.
+  // A file already run with it has had that run: passed over, a mutant put
+  // back after such runs went to one more test a round, and fast-check's
+  // `NoRegression.spec.ts` took 85 rounds of 6.5 s for two mutants that loop
+  // in each of its tests. With `--led` the first lead is the answer.
   const listed = new Set([...lists.values()].flat())
   const tryOn: RoundPlan['tryOn'] = {}
-  for (const [key, entry] of status.whole) {
+  if (!takeLeads) for (const [key, entry] of status.whole) {
     const [id, file] = key.split('\n')
     if (listed.has(Number(id)) && !awaitsRun(entry)) (tryOn[Number(id)] ??= []).push(file)
   }
