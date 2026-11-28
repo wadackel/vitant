@@ -229,3 +229,35 @@ describe('runs of a file that failed in a different test each time', () => {
     expect(plan([third]).whole[file]).toBeUndefined()
   })
 })
+
+describe('a mutant back for its tests after every file a test led to failed with it', () => {
+  // As in fast-check's `NoRegression.spec.ts`: two mutants loop in every test
+  // of the file, its runs with them timed out and died naming no test, and
+  // each round the first test to try them made every later one pass them over.
+  const file = '/project/regression.test.ts'
+  const other = '/project/other.test.ts'
+  const [t1, t2, t3] = ['t1', 't2', 't3']
+  const records: SessionRecord[] = [
+    { type: 'file', file, tests: [t1, t2], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'file', file: other, tests: [t3], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(file, t1),
+    probe(file, t2),
+    probe(other, t3),
+    probe(file, t1, { mode: 'planned', timedOut: [0], timeoutCauses: ['loop'], attempts: 2, at: 2 }),
+  ]
+  const failed: SessionRecord[] = [
+    { type: 'whole', file, mutant: 0, verdict: 'timeout', knew: true, by: 'started', at: 3 } as SessionRecord,
+    { type: 'whole', file, mutant: 0, verdict: 'failed', died: true, alone: true, quiet: true, knew: true, by: 'started', at: 4 } as SessionRecord,
+  ]
+  const plan = (more: SessionRecord[]) => planRound(inspect([...records, ...more]), new Uint8Array([0]), [file, other], new Map(), [0], [0]).plan
+
+  it('is left open to the tests after one that fails or loops with it in a file already run', () => {
+    const next = plan(failed)
+    expect(Object.keys(next.tests).sort()).toEqual([t2, t3])
+    expect(next.tryOn).toEqual({ 0: [file] })
+  })
+
+  it('is passed over as before where a run of the file is still to come', () => {
+    expect(plan([]).tryOn).toEqual({})
+  })
+})

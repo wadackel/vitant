@@ -548,6 +548,11 @@ function wholeVerdict(state: WholeState | undefined): WholeRecord['verdict'] | '
   return state.failed + state.died > 0 ? 'failed' : 'timeout'
 }
 
+/** A run of the file is still to say what the mutant does there: none has been made, or none so far has failed or settled it. */
+function awaitsRun(state: WholeState | undefined): boolean {
+  return !wholeVerdict(state) && (state === undefined || state.failed + state.timedOut + state.died === 0)
+}
+
 /**
  * How a copy of a worker ran a file with no mutant on. On macOS a copy that
  * touches what a native module had set up in another thread is ended by the
@@ -1543,11 +1548,25 @@ function planPhase(
     }
   }
 
+  // A test passes over a mutant another test of the round has failed with,
+  // which spares its try where a run of the other's file is to decide. A
+  // failure in a file already run with the mutant leads to no run: passed
+  // over, a mutant put back after such runs went to one more test a round,
+  // and fast-check's `NoRegression.spec.ts` took 85 rounds of 6.5 s for two
+  // mutants that loop in each of its tests.
+  const listed = new Set([...lists.values()].flat())
+  const tryOn: RoundPlan['tryOn'] = {}
+  for (const [key, entry] of status.whole) {
+    const [id, file] = key.split('\n')
+    if (listed.has(Number(id)) && !awaitsRun(entry)) (tryOn[Number(id)] ??= []).push(file)
+  }
+
   let jobs = 0
   const plan: RoundPlan = {
     replay: [...status.replay],
     retried: [...status.retried],
     tests: {},
+    tryOn,
     probe: {},
     pristine: [],
     measure: [],
@@ -3333,10 +3352,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
         if ((state[mutant] !== MUTANT_KILLED && state[mutant] !== MUTANT_TIMEOUT) || status.detected.has(mutant)) continue
         // A failure that settles nothing is not waited on: the test that
         // failed is given the mutant to try, which is what could settle it.
-        const waiting = (entry?: WholeState) =>
-          !wholeVerdict(entry) && (entry === undefined || entry.failed + entry.timedOut + entry.died === 0)
         const files = status.suspects.get(mutant)
-        if (files && [...files].some((file) => waiting(status.whole.get(wholeKey(mutant, file))))) continue
+        if (files && [...files].some((file) => awaitsRun(status.whole.get(wholeKey(mutant, file))))) continue
         state[mutant] = MUTANT_PENDING
         writeStateByte(paths.state, mutant, MUTANT_PENDING)
       }
