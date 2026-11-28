@@ -1825,7 +1825,11 @@ function planPhase(
       // limit holds up the copies due after it for as long as that takes;
       // started for the run, the workers of such mutants wait side by side.
       // Where it is, each such run gets a worker run of its own.
-      roomy: status.roomy.has(wholeKey(mutant, file)) || undefined,
+      // A run with nothing else running for a mutant whose run of the file
+      // timed out or died gets the machine's memory at once: a loop
+      // that builds as it goes, stopped for its memory there, would only be
+      // made again so, as es-toolkit's endless `deburr` was, a round to itself.
+      roomy: status.roomy.has(wholeKey(mutant, file)) || (quiet && hung) || undefined,
       plain:
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
