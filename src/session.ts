@@ -173,7 +173,7 @@ export interface WholeJob {
   before?: string
   /** A copy of a worker ended without a verdict for this run; a worker started for it alone makes it. */
   plain: boolean
-  /** A copy was stopped in this run for the memory it held: it gets the machine's to hold, in a worker started for it. */
+  /** It gets the machine's memory to hold, in a worker started for it: a copy was stopped in this run for the memory it held, or it is the run made with nothing else running of a mutant whose run of the file timed out or died. */
   roomy?: boolean
 }
 

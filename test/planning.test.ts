@@ -102,6 +102,21 @@ describe('bounded alternative witnesses', () => {
   })
 })
 
+describe('the memory a run made with nothing else running may hold', () => {
+  const quietJob = (records: SessionRecord[]) => next(records).plan.whole[loading]?.find((job) => job.mutant === 0 && job.quiet)
+
+  it('is the machine\'s for a mutant whose run of the file timed out', () => {
+    expect(quietJob([...history(), ...requested()])?.roomy).toBe(true)
+  })
+
+  it('is the usual limit for a mutant whose run of the file failed', () => {
+    const failed = history().map((record) => (record.type === 'whole' ? { ...record, verdict: 'failed' } : record) as SessionRecord)
+    const job = quietJob([...failed, ...requested()])
+    expect(job).toBeDefined()
+    expect(job?.roomy).toBeUndefined()
+  })
+})
+
 describe('files that fail with no mutant on and no test to name', () => {
   const restless = '/project/restless.test.ts'
   const other = '/project/other.test.ts'
