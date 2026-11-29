@@ -38,6 +38,12 @@ export interface RoundPlan {
   replay: string[]
   /** Tests whose unmutated run failed while the tests before them had run; another such failure is final. */
   retried: string[]
+  /**
+   * Tests whose unmutated run is made with the probes off from its first
+   * attempt: with them on it ran out of the test's time, and the attempt
+   * made again without them in the same worker failed.
+   */
+  unprobed: string[]
   tests: Record<string, PlannedTest>
   /**
    * Per mutant, the test files whose tests, failing or looping with it, leave
