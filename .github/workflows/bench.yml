@@ -53,7 +53,7 @@ permissions:
 
 # One group for every manual run would discard measurements of other commits or scopes.
 concurrency:
-  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky }}
+  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky != '' }}
   cancel-in-progress: true
 
 jobs:
