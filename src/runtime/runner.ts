@@ -514,6 +514,10 @@ let cloned = false
 let hosted = false
 /** Whether this copy goes on with a file that a copy before it ended itself in. */
 let succeeding = false
+/** Which of the copies one after another given the file in the round this is, see `MAX_COPIES`. */
+let handedAs = 0
+/** Whether this process is a copy of one that loaded the file for its tries, see `handTries`. */
+let triesCopied = false
 /** What Vitest put in the place of `process.exit` when the worker started; it takes it back after the first file. */
 let exitGuard: typeof process.exit | undefined
 /**
@@ -813,6 +817,8 @@ function stoppedIn(): string | undefined {
 
 /** What a copy that runs a test file ends with to be replaced by another, see `handOver`. */
 const RECYCLED = 75
+/** What a copy that tries a loaded file's mutants ends with where the next is to load the file afresh, see `handTries`. */
+const RELOAD = 76
 /**
  * How long a copy that runs a test file may sit with no child, no CPU time
  * and no turn of an event loop before it is taken to be stuck at a lock.
@@ -1072,7 +1078,7 @@ function startedSince(since: Started): boolean {
   return [...threadIds()].some((id) => !since.threads.has(id) && !pool.has(id) && !ownThreads.has(id))
 }
 
-/** In a copy made for one whole-file run: what it had started as it was made. */
+/** In a copy made for one whole-file run, or for the tries of a loaded file: what it had started as it was made. */
 let startedAtCopy: Started | undefined
 
 /** Resolves once every call has its answer. */
@@ -1740,6 +1746,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private wholeBy: 'started' | CopiedBy = 'started'
     /** This process loads the file with no mutant on, to be copied for each job once it has. */
     private template = false
+    /** This process loads the file with no mutant on, to be copied for its tries once it has, see `handTries`. */
+    private hostsTries = false
     /** This process holds room for what it takes on as it runs the file, see `takeRoom`. */
     private roomTaken = false
     private heldBeforeLoad = new Map<string, number>()
@@ -1788,6 +1796,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         if (pid === 0) {
           succeeding = copies > 1
+          handedAs = copies
           aged = Math.round(handing - firstHanded)
           break
         }
@@ -1828,6 +1837,93 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       return false
     }
 
+    /** Whether this copy is to load the file once for its tries and copy itself for them, see `handTries`. */
+    private triesHere(file: string): boolean {
+      if (!hosted || cloned || !plan || plan.wholeOnly.includes(file)) return false
+      const index = plan.copiedTries.indexOf(file)
+      return index !== -1 && !claimed(`reload.${index}`)
+    }
+
+    /**
+     * Copies this process, which has loaded the file with no mutant on and
+     * run nothing of it, for the file's tries, and copies it again each time
+     * a copy ends itself for another to take its place. A test a mutant
+     * leaves broken ends the process that tries, and a process started
+     * afresh loads the file again: freelens's tests take five seconds to
+     * load, and its tries stopped 1,735 times that way in a run of `utils`.
+     * The copy is what a process that loaded the file is, as a copy for a run
+     * of the whole file made once it has loaded is. Returns in the copy, and
+     * in this process where no copy could be made.
+     */
+    private async handTries(): Promise<void> {
+      await this.standStill()
+      forkLock ??= fs.openSync(paths.config, 'r')
+      const self = process.pid
+      for (let copies = handedAs; ; copies++) {
+        let pid: number
+        try {
+          pid = cloner!.fork(forkLock)
+        } catch {
+          // Nothing of the file has run here, but its clocks stood still for the copies before.
+          if (copies > handedAs) cloner!.exit(RECYCLED)
+          return
+        }
+        if (pid === 0) {
+          succeeding ||= copies > handedAs
+          triesCopied = true
+          copiedFrom = self
+          // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
+          startedAtCopy = startedNow()
+          this.startedAtLoad = startedAtCopy
+          Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
+          // The file is timed from when it would have begun loading in a process that loaded it for this copy's tries.
+          this.fileStart += Math.round(preciseNow() - frozenAt)
+          return
+        }
+        const ended = cloner!.host(pid, HOST_STUCK_MS)
+        if (ended === RECYCLED && copies < MAX_COPIES) continue
+        // The process that handed this one the file is told what it would have been told by a copy that loaded it.
+        if (ended === 0 || ended === RECYCLED) cloner!.exit(0)
+        if (ended === RELOAD) cloner!.exit(RECYCLED)
+        const tried = triedBy(pid)
+        if (tried !== -1) trying(tried)
+        process.kill(process.pid, 'SIGKILL')
+      }
+    }
+
+    /**
+     * Ends a copy made for the tries of a loaded file once its tests have
+     * started a child process or a thread, which reads the machine's clock:
+     * this copy's clocks stood still for the copies before it, and the two
+     * disagree by as long, which no run of the suite sees. What was said
+     * before the start stands: a child process is seen as it starts, so the
+     * test's attempts before the one that started it are said, and that one
+     * is not; a thread is seen only once a test is over, and nothing of that
+     * test is said. The rest of the round's tries of the file are made by
+     * processes that load it themselves, and its later rounds make every run
+     * of it in a copy made before it loads.
+     */
+    private async withdrawTries(sayEarlier: boolean): Promise<never> {
+      trying(-1)
+      const active = this.active
+      // The mutants it had taken go back to the workers still on the file, as where a copy stops for its memory.
+      if (active?.run.mode === 'planned') fs.rmSync(path.join(paths.claims, `${active.test.id}.${active.run.chunkIndex}`), { force: true })
+      if (active && sayEarlier) {
+        active.run.settled = true
+        active.run.stop = 'clock'
+        this.finishActive()
+      }
+      claim(`reload.${plan!.copiedTries.indexOf(this.wholeFile!)}`)
+      emit({ type: 'early', file: this.wholeFile, site: -1, clock: true })
+      return cloner!.exit((await inTime(this.standStill())) ? RELOAD : 1)
+    }
+
+    /** In a copy made for the tries of a loaded file, ends it where its tests have started what reads the machine's clock, see `withdrawTries`. */
+    private async heedStarts(threads: boolean): Promise<void> {
+      if (starts !== startedAtCopy!.starts) await this.withdrawTries(true)
+      if (threads && startedSince(startedAtCopy!)) await this.withdrawTries(false)
+    }
+
     async importFile(filepath: string, source: unknown): Promise<unknown> {
       if (this.away || this.idle) return
       return super.importFile(filepath, source)
@@ -1848,13 +1944,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (plan?.quiet) await alone(plan.together?.includes(file) ? file : '')
       else if (plan?.exclusive.includes(file)) await alone(file)
       const plain = jobs.find((job) => job.plain && this.open(job) && claim(`whole.${job.id}`))
+      this.hostsTries = !plain && this.triesHere(file)
       let settled: boolean | undefined
       if (plain) {
         // The two halves of a pair are to start at once, and one held back would not meet the other.
         if (!plain.pair) this.takeRoom(file)
         if (plain.pair) this.pairMet = await meetOther(plain, jobs)
         this.begin(plain, true)
-      } else if (cloner && !watching && jobs.length > 0 && (settled = await calm(workerResources, ['Timeout', 'Immediate']))) {
+      } else if (cloner && !watching && (jobs.length > 0 || this.hostsTries) && (settled = await calm(workerResources, ['Timeout', 'Immediate']))) {
           // Nothing of the project has run in this process yet, so a copy of
         // it is what a new worker would be at this point.
         for (const job of jobs) {
@@ -1872,7 +1969,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // then no mutant is on and no probe runs. A run another worker of the
         // file has claimed is made there; with every one claimed, a load here
         // would make no copy.
-        this.template = jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
+        this.template = this.hostsTries || jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
         if (this.template) {
           this.takeRoom(file)
           this.waiting = jobs.filter((job) => !job.plain && job.loading && this.open(job))
@@ -2400,7 +2497,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         timerHook.disable()
         const putOff = new Set(frozen.map(([timer]) => timer))
         const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
-        if (shares) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
+        // Said by a process with runs of the file to copy for, as before; one that loads the file for its tries only goes on with them itself.
+        const jobs = plan?.whole[this.wholeFile!] ?? []
+        if (shares && jobs.length > 0) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
@@ -2448,6 +2547,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
               )
         // Where the tests are run here, on to the copies before a test or as a worker the file's tries can have.
         if (ahead.length > 0 || (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!))) this.retakeRoom()
+        if (this.hostsTries && ahead.length === 0 && !copied && !shares) await this.handTries()
         thaw()
         runtime.a = -1
         if (ahead.length > 0) {
@@ -2729,6 +2829,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         return super.onBeforeTryTask?.(test, options)
       }
+      if (triesCopied && starts !== startedAtCopy!.starts) return this.withdrawTries(true)
       if (this.active?.test !== test) this.finishActive()
       if (test.repeats !== NEVER_ENDING) {
         drainStaticHits()
@@ -2970,6 +3071,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       if (!this.whole) {
         const driven = this.active?.test === test
+        // Threads are listed only after a test this process drives: after every test they would cost more than the copies save.
+        if (triesCopied) await this.heedStarts(driven)
         // A test Vitest leaves after a failed try is not tried again.
         const ended = this.mutantTry(test)
         if (ended) await this.letTurn(ended)
@@ -3247,6 +3350,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.wholeTest = undefined
         return super.onAfterRunFiles?.(files)
       }
+      if (triesCopied) await this.heedStarts(true)
       await this.turnAfterLeft()
       this.finishActive()
       if (!this.walked) drainStaticHits()

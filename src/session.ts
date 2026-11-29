@@ -91,6 +91,15 @@ export interface RoundPlan {
    * worker is a copy. Nor is a file such a copy ended over before.
    */
   handed: string[]
+  /**
+   * Of `handed`, the test files whose copy loads the file and copies itself
+   * again for its tries, so that a test a mutant leaves broken costs a copy
+   * of the loaded file and not another load of it. Not a file a copy ended
+   * over, one that leaves something open while it loads, or one whose tests
+   * read a clock of another process or thread, which a copy whose clocks
+   * stood still for the copies before it would disagree with.
+   */
+  copiedTries: string[]
   /** Test files of which the round only makes runs of the whole file: no test of theirs is driven, and none still needs its unmutated run. */
   wholeOnly: string[]
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */

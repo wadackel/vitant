@@ -316,7 +316,7 @@ interface TestRecord {
   nonRepeatable: boolean
   needsReplay: boolean
   /** Why the worker left the test before its mutants ran out. */
-  stop?: "done" | "memory" | "tainted"
+  stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
   replayed: boolean
   ms: number
@@ -1576,6 +1576,7 @@ function planPhase(
     exclusive: [...status.exclusive],
     sole: [],
     handed: [],
+    copiedTries: [],
     wholeOnly: [],
     rss: {},
     settling: false,
@@ -3554,6 +3555,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       // Before Vitest 4 the pool is told once, for all rounds, whether a worker is started for every file.
       handed = new Set(cloning && major >= 4 ? [...unitsOf.keys()].filter((file) => !status.unhanded.has(file) && !next.plan.whole[file]?.some((job) => job.plain)) : [])
       next.plan.handed = [...handed]
+      next.plan.copiedTries = [...handed].filter((file) => !status.lost.has(file) && !status.uncopied.has(file) && !status.sharing.has(file) && !status.clocked.has(file))
       const driven = new Set(Object.keys(next.plan.tests).map((id) => status.tests.get(id)?.file))
       next.plan.wholeOnly = [...unitsOf.keys()].filter((file) => !driven.has(file) && !(file in next.plan.probe))
       fs.writeFileSync(paths.plan, JSON.stringify(next.plan))
