@@ -45,7 +45,7 @@ on:
         description: macOS jobs of every bench run together that may run at once, out of the five the account runs; the rest stay free for pull requests
         default: '2'
       flaky:
-        description: Test files to run with the plain suite in place of the tools, as target:file separated by spaces; each runs `runs` times alone and as many beside a busy loop a processor (bench/flaky.ts)
+        description: Test files to run with the plain suite in place of the tools, as target:file separated by spaces, with only naming their targets; each runs `runs` times alone and as many beside a busy loop a processor (bench/flaky.ts)
         default: ''
       flaky_only:
         description: With flaky, run only the tests whose names match this, as Vitest's -t takes it
@@ -56,7 +56,7 @@ permissions:
 
 # One group for every manual run would discard measurements of other commits or scopes.
 concurrency:
-  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky != '' }}
+  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky != '' }}-${{ inputs.flaky_only }}
   cancel-in-progress: true
 
 jobs:

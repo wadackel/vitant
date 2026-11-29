@@ -34,7 +34,7 @@ const outDir = path.join(import.meta.dirname, 'results', `${name}-${scope}`)
 fs.mkdirSync(outDir, { recursive: true })
 const out = path.join(outDir, 'flaky.jsonl')
 const bin = path.join(path.dirname(createRequire(path.join(root, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs')
-// As bench/truth.ts runs the suite: `CI` set, the target's variables after it.
+// As bench/truth.ts runs the suite: `CI` set, the target's variables after it, its arguments for ground truth.
 const env = targetEnv(target, { dir: root, base: { ...process.env, CI: 'true' } })
 
 interface Run {
@@ -52,7 +52,7 @@ function runFile(file: string, busy: number, run: number): Promise<Run> {
     const results = path.join(root, 'node_modules', `.flaky-${process.pid}.json`)
     fs.rmSync(results, { force: true })
     const startedAt = performance.now()
-    const child = spawn(process.execPath, [bin, 'run', file, ...vitestArgs(target!), ...(only === undefined ? [] : ['-t', only]), '--reporter=json', `--outputFile=${results}`], {
+    const child = spawn(process.execPath, [bin, 'run', file, ...vitestArgs(target!), ...(target!.truthArgs ?? []), ...(only === undefined ? [] : ['-t', only]), '--reporter=json', `--outputFile=${results}`], {
       cwd: root,
       env,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -70,11 +70,13 @@ function runFile(file: string, busy: number, run: number): Promise<Run> {
             failed.push({ test: '(outside the tests)', message: String(result.message).split('\n')[0]!, ms: 0 })
           for (const test of result.assertionResults)
             if (test.status === 'failed')
-              failed.push({ test: test.fullName, message: String(test.failureMessages?.[0] ?? '').split('\n')[0]!.slice(0, 300), ms: Math.round(test.duration ?? 0) })
+              failed.push({ test: test.fullName, message: String(test.failureMessages?.[0] ?? '').split('\n').slice(0, 3).join(' | ').slice(0, 300), ms: Math.round(test.duration ?? 0) })
         }
       } catch {
         failed.push({ test: '(no report)', message: stderr.trim().split('\n').slice(-3).join(' | '), ms: 0 })
       }
+      // An error no test handled fails the run and is in no test's results.
+      if (code !== 0 && failed.length === 0) failed.push({ test: `(exit code ${code})`, message: stderr.trim().split('\n').slice(-3).join(' | '), ms: 0 })
       resolve({ file, busy, run, code, ms: Math.round(performance.now() - startedAt), load: os.loadavg()[0]!, failed })
     })
   })
@@ -83,6 +85,8 @@ function runFile(file: string, busy: number, run: number): Promise<Run> {
 const loops: ChildProcess[] = []
 const stopLoops = () => loops.splice(0).forEach((loop) => loop.kill('SIGKILL'))
 process.on('exit', stopLoops)
+// An exit by a signal does not emit `exit`, and the loops would go on taking the processors.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => process.exit(1))
 
 /** Runs that failed, by load, file and test, '(any)' for a failure of any test. */
 const tally = new Map<string, number>()
