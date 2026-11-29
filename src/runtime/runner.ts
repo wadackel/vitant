@@ -1859,7 +1859,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       await this.standStill()
       forkLock ??= fs.openSync(paths.config, 'r')
       const self = process.pid
+      const index = plan!.copiedTries.indexOf(this.wholeFile!)
       for (let copies = handedAs; ; copies++) {
+        // What the wait let run may have started a thread, the end of a read the file began, which a copy would be without.
+        if (threadsStarted(this.threadsBeforeLoad)) {
+          if (copies > handedAs) cloner!.exit(RECYCLED)
+          return
+        }
         let pid: number
         try {
           pid = cloner!.fork(forkLock)
@@ -1881,6 +1887,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           return
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
+        // Another worker's copy of the file may have started a child process or a thread meanwhile.
+        if (ended === RECYCLED && claimed(`reload.${index}`)) cloner!.exit(RECYCLED)
         if (ended === RECYCLED && copies < MAX_COPIES) continue
         // The process that handed this one the file is told what it would have been told by a copy that loaded it.
         if (ended === 0 || ended === RECYCLED) cloner!.exit(0)
@@ -1907,8 +1915,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       trying(-1)
       const active = this.active
       // The mutants it had taken go back to the workers still on the file, as where a copy stops for its memory.
-      if (active?.run.mode === 'planned') fs.rmSync(path.join(paths.claims, `${active.test.id}.${active.run.chunkIndex}`), { force: true })
-      if (active && sayEarlier) {
+      const taken = [...this.admitted].map(([id, run]) => ({ id, run }))
+      if (active) taken.push({ id: active.test.id, run: active.run })
+      for (const { id, run } of taken) if (run.mode === 'planned') fs.rmSync(path.join(paths.claims, `${id}.${run.chunkIndex}`), { force: true })
+      // A record with no unmutated run in it would read as a test that has had its turn.
+      if (active && sayEarlier && active.run.attempt !== 'baseline') {
         active.run.settled = true
         active.run.stop = 'clock'
         this.finishActive()
@@ -2497,7 +2508,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         timerHook.disable()
         const putOff = new Set(frozen.map(([timer]) => timer))
         const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
-        // Said by a process with runs of the file to copy for, as before; one that loads the file for its tries only goes on with them itself.
+        // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
         const jobs = plan?.whole[this.wholeFile!] ?? []
         if (shares && jobs.length > 0) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
@@ -2866,6 +2877,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const recycle =
           this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
         if (exhausted || recycle) {
+          // The test's record goes out here, before its hooks after: a thread it started is looked for first.
+          if (triesCopied && startedSince(startedAtCopy!)) return this.withdrawTries(false)
           run.stop = this.tainted ? 'tainted' : recycle ? 'memory' : 'done'
           if (recycle && !exhausted && run.mode === 'planned') {
             // Hands the rest of the chunk back, so another worker still
@@ -3261,7 +3274,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * others. Every run of the file then reads one clock, as the suite does.
      */
     private noteStarted(): void {
-      if (cloned || this.startedAtLoad === undefined || !startedSince(this.startedAtLoad)) return
+      // A copy for a loaded file's tries says so as it withdraws, see `heedStarts`.
+      if (cloned || triesCopied || this.startedAtLoad === undefined || !startedSince(this.startedAtLoad)) return
       emit({ type: 'early', file: this.wholeFile, site: -1, clock: true })
     }
 
