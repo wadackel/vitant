@@ -1051,8 +1051,8 @@ export const targets: Record<string, Target> = {
       // This tool leaves out `.vue` files (docs/limits.md), the table's four among them: over the table, select and form
       // components and the hooks, 15% of the mutants.
       // One scope of both took over 150 minutes on a hosted runner, where each of these takes about 70.
-      // StrykerJS's first run left to choose its own tests ran those of the date picker and others that reach none
-      // of these files, and failed in them where the suite passes.
+      // Left to choose its own tests, StrykerJS's first run also ran the date picker's and others that reach none of
+      // these files, and failed where the suite passes.
       table: {
         mutate: ['packages/components/table/src/**/*.{ts,tsx}'],
         strykerTestFiles: [
