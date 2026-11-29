@@ -55,6 +55,7 @@ permissions:
   contents: read
 
 # One group for every manual run would discard measurements of other commits or scopes.
+# The list of flaky files stays out: a group's name has a length limit, and only names their targets.
 concurrency:
   group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky != '' }}-${{ inputs.flaky_only }}
   cancel-in-progress: true
