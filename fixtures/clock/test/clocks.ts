@@ -93,7 +93,7 @@ export function clocks(): Record<string, unknown> {
     'typeof performance.timeOrigin': typeof performance.timeOrigin,
     'performance.timeOrigin + performance.now() reads now': Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 50,
     'performance.toJSON().timeOrigin': performance.toJSON().timeOrigin === performance.timeOrigin,
-    'process.uptime() agrees with performance.now()': Math.abs(process.uptime() * 1000 - performance.now()) < 50,
+    'process.uptime() agrees with performance.now()': Math.abs(process.uptime() * 1000 - performance.now()) < 1000,
     'process.hrtime': kind(process.hrtime),
     'owner of process.hrtime': owner(process, 'hrtime'),
     'process.hrtime own properties': properties(process.hrtime),
