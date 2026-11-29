@@ -115,7 +115,7 @@ describe('with a mutant put back after the runs of its file', () => {
         leadRounds.set(mutant, (leadRounds.get(mutant) ?? new Set()).add(roundOf(record.at)))
       }
     }
-    // The spinning run of the fixture is one mutant's, which every test then
+    // The fixture's second run with a mutant on is one mutant's, which every test then
     // fails with: after the first test's lead, one more tries it first, in a
     // round of its own, and the other four in the next.
     const shown = JSON.stringify([...leadRounds].map(([mutant, inRounds]) => [mutant, [...inRounds]]))
