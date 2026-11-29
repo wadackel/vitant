@@ -4,7 +4,10 @@
 // processor busy. A test that fails here fails by itself; one that fails only
 // under this tool fails for something the tool does.
 //
-//   node bench/flaky.ts <target> <scope> <runs> <file>...
+//   node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] <file>...
+//
+// `--only` runs only the tests whose names match, as Vitest's `-t` does: the
+// others are skipped, so the tests run do first what those had done.
 //
 // Results land in bench/results/<target>-<scope>/flaky.jsonl, one line a run,
 // and the rates per test go to the standard output.
@@ -16,11 +19,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { projectDir, targetEnv, targets, vitestArgs } from './targets.ts'
 
-const [name, scope, runsArg, ...files] = process.argv.slice(2)
+const [name, scope, runsArg, ...rest] = process.argv.slice(2)
+const only = rest[0] === '--only' ? rest[1] : undefined
+const files = only === undefined ? rest : rest.slice(2)
 const target = targets[name!]
 const runs = Number(runsArg)
 if (!target || !scope || !Number.isInteger(runs) || runs < 1 || files.length === 0) {
-  console.error('usage: node bench/flaky.ts <target> <scope> <runs> <file>...')
+  console.error('usage: node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] <file>...')
   process.exit(1)
 }
 
@@ -47,7 +52,7 @@ function runFile(file: string, busy: number, run: number): Promise<Run> {
     const results = path.join(root, 'node_modules', `.flaky-${process.pid}.json`)
     fs.rmSync(results, { force: true })
     const startedAt = performance.now()
-    const child = spawn(process.execPath, [bin, 'run', file, ...vitestArgs(target!), '--reporter=json', `--outputFile=${results}`], {
+    const child = spawn(process.execPath, [bin, 'run', file, ...vitestArgs(target!), ...(only === undefined ? [] : ['-t', only]), '--reporter=json', `--outputFile=${results}`], {
       cwd: root,
       env,
       stdio: ['ignore', 'ignore', 'pipe'],
