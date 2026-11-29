@@ -287,6 +287,9 @@ export const targets: Record<string, Target> = {
     dir: 'packages/solid',
     install: ['npx -y pnpm@9.15.0 install --frozen-lockfile'],
     installStryker: `cd packages/solid && npx -y pnpm@9.15.0 add -D ${stryker}`,
+    // The config aliases `solid-js` to `../../packages/solid/src`, which from a `--jobs` copy of ground truth, made
+    // beside the package, is the checkout's: two of each module, and the stores' and Suspense's tests fail with no
+    // mutant. Ground truth is made with `--jobs 1`.
     scopes: {
       reactive: { mutate: ['src/reactive/*.ts'] },
       // A few files of the scope above: what makes it slow, in minutes.
@@ -302,6 +305,9 @@ export const targets: Record<string, Target> = {
     install: ['npx -y pnpm@11.20.0 install --frozen-lockfile'],
     installStryker: `npx -y pnpm@11.20.0 add -D -w ${stryker}`,
     projects: ['effect'],
+    // `@effect/vitest`, which the tests load, imports `effect` by its name, which from a `--jobs` copy of ground truth
+    // resolves through the linked node_modules to the checkout's sources: two of each module, and tests that compare by
+    // reference fail with no mutant. Ground truth is made with `--jobs 1`.
     scopes: {
       data: { mutate: ['packages/effect/src/Duration.ts', 'packages/effect/src/Chunk.ts', 'packages/effect/src/Option.ts'] },
       // A few files of the scope above: what makes it slow, in minutes.
