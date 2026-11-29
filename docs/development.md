@@ -11,7 +11,7 @@ The short commands answer whether an edit is ready for a larger check. The full 
 | `pnpm test:smoke` | Native supervision, copied runs, clocks and Vitest 3 mocks |
 | `pnpm test:e2e test/e2e/cache.test.ts` | Incremental and transformed-module caches |
 | `pnpm test:e2e test/e2e/basic.test.ts` | Basic verdicts and worker-count and strict comparisons; the nest fixture with no options, `--no-clone`, two workers and `--strict` |
-| `pnpm test:e2e test/e2e/basic-modes.test.ts test/e2e/basic-options.test.ts` | No-clone and static comparisons; confirm, led, fast and shard comparisons |
+| `pnpm test:e2e test/e2e/basic-modes.test.ts test/e2e/basic-options.test.ts` | No-clone and static comparisons; confirm, led, fast and shard comparisons; the again fixture with one worker |
 | `pnpm test:e2e test/e2e/boundaries.test.ts` | Limits, hangs, conflicting runs, changed files and typechecking boundaries |
 | `pnpm test` | All unit, smoke and e2e tests |
 | `pnpm test:truth` | Every eligible mutant in basic, stuck, clash, walk and nest, written into the source and judged by the suite; the default and `--static` reports of basic and of nest are each checked against one truth |

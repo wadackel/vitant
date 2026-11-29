@@ -97,7 +97,7 @@ describe('with a mutant put back after the runs of its file', () => {
   // the mutant over. One put back after its file's runs failed without
   // settling it went to one more test a round that way: on this fixture, one
   // worker and six tests, rounds 5 to 9 each had a single test fail with it.
-  it('lets every test of a file already run with a mutant fail with it in one round', () => {
+  it('lets the tests of a file already run with a mutant fail with it together, not one a round', () => {
     const counter = path.join(fs.mkdtempSync(path.join(owner.directory, 'again-')), 'runs')
     const cli = tool(['--root', fixture('again'), '--max-workers', '1', '--timeout-factor', '1', '--timeout-ms', '100', '--report', reportPath('again')], {
       env: { ...process.env, AGAIN_COUNT: counter },
