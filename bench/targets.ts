@@ -4,8 +4,11 @@ import path from 'node:path'
 // stay comparable between runs.
 
 export type Scope =
-  /** Globs of files to mutate, relative to the project root. */
-  | { mutate: string[] }
+  /**
+   * Globs of files to mutate, relative to the project root. `strykerTestFiles` limits StrykerJS to the test files
+   * `vitest related` gives for them, the ones this tool runs, where StrykerJS's own selection reaches others.
+   */
+  | { mutate: string[]; strykerTestFiles?: string[] }
   /** Mutate only the lines changed since this git ref, as a pull request check would. */
   | { changed: string }
 
@@ -117,7 +120,9 @@ export function targetEnv(
   return env
 }
 
-const stryker = '@stryker-mutator/core@10.0.0 @stryker-mutator/vitest-runner@10.0.0'
+// 10.0.0's Vitest runner names a test by its describe blocks joined with a space, where Vitest 5 matches
+// `testNamePattern` against them joined with ` > `: on Vitest 5 it ran no test inside a describe for a mutant.
+const stryker = '@stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1'
 
 // The two configs of vercel/ai's `packages/ai`, which `vitest.config.js` makes with a function it exports.
 const vercelAi: Omit<Target, 'config' | 'scopes'> = {
@@ -955,8 +960,8 @@ export const targets: Record<string, Target> = {
     commit: 'e2e174deff987cf3e0d48eac0ef8b59f68f736c0',
     // pnpm as `devEngines` names it, 12.18.0, which the pnpm on PATH fetches and hands over to.
     install: ['pnpm install --frozen-lockfile'],
-    // Tests call `process.chdir()`, which `threads` does not allow, and StrykerJS 10.0.0 takes no pool.
-    installStryker: 'pnpm add -D -w @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1',
+    // Tests call `process.chdir()`, which `threads` does not allow.
+    installStryker: `pnpm add -D -w ${stryker}`,
     strykerPool: 'forks',
     strykerForce: true,
     scopes: {
@@ -1046,7 +1051,18 @@ export const targets: Record<string, Target> = {
       // This tool leaves out `.vue` files (docs/limits.md), the table's four among them: over the table, select and form
       // components and the hooks, 15% of the mutants.
       // One scope of both took over 150 minutes on a hosted runner, where each of these takes about 70.
-      table: { mutate: ['packages/components/table/src/**/*.{ts,tsx}'] },
+      // Left to choose its own tests, StrykerJS's first run also ran the date picker's and others that reach none of
+      // these files, and failed where the suite passes.
+      table: {
+        mutate: ['packages/components/table/src/**/*.{ts,tsx}'],
+        strykerTestFiles: [
+          'packages/components/table/__tests__/table.test.ts',
+          'packages/components/table/__tests__/table-column.test.ts',
+          'packages/components/table/__tests__/table-lifecycle.test.ts',
+          'packages/components/config-provider/__tests__/config-provider.test.tsx',
+          'packages/components/config-provider/__tests__/config-loading.test.tsx',
+        ],
+      },
       // The components import the hooks: each of four timed is reached by 115 to 118 of the 173 test files.
       hooks: { mutate: ['packages/hooks/use-*/*.ts'] },
     },

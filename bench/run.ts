@@ -228,6 +228,7 @@ if (skipped) {
           ? { vitest: { ...(projects || named ? { configFile: projects ? wrapper : named } : {}), ...(pool ? { pool } : {}) } }
           : {}),
         mutate: strykerMutate(),
+        ...('strykerTestFiles' in scope && scope.strykerTestFiles ? { testFiles: scope.strykerTestFiles } : {}),
         coverageAnalysis: 'perTest',
         // Matches this tool, which does not run mutants that are only
         // evaluated while a module loads.
