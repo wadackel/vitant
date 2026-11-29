@@ -3399,13 +3399,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // run of the whole file, which is what decides; running the test
           // with the mutant once more would add nothing to that.
           run.repeated = true
+          const open = plan?.tryOn[run.mutant]?.includes(test.file.filepath) === true
           if (run.mutantTimedOut) {
             // Another test may have failed on it meanwhile, the stronger lead.
-            if (readState(run.mutant) !== MUTANT_KILLED) writeState(run.mutant, MUTANT_TIMEOUT)
+            if (!open && readState(run.mutant) !== MUTANT_KILLED) writeState(run.mutant, MUTANT_TIMEOUT)
             run.timedOut.push(run.mutant)
             run.timeoutCauses.push(run.timeoutCause ?? 'loop')
           } else {
-            writeState(run.mutant, MUTANT_KILLED)
+            if (!open) writeState(run.mutant, MUTANT_KILLED)
             run.killed.push(run.mutant)
           }
           run.attempt = 'mutant'
