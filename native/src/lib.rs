@@ -657,8 +657,9 @@ const WEIGH_EVERY: Duration = Duration::from_millis(250);
 /// up, 143 ms at the median and up to 0.9 s a read on a four-core Intel
 /// runner, where the first copies of a round, weighed at once, stood idle for
 /// up to 7.7 s and a test the suite passes timed out. On Linux no such wait showed.
-/// A copy stopped before `done` is never weighed and reports 0, so a file's
-/// forecast rests on its runs that finish.
+/// The value differs from Linux's in being what the copy held at its end,
+/// not the most it was seen to hold; one stopped before `done` reports 0,
+/// and as on Linux only copies that finish count towards a file's forecast.
 const WEIGHED_BY_COPY: bool = cfg!(target_os = "macos");
 
 /// See `PEAK`.
@@ -706,10 +707,9 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             continue;
         }
         checked = Instant::now();
-        // Reading it walks the copy's memory, which costs: weighed from 20 ms
-        // on, ufo's copies took twice as long on macOS, 34 ms at the median
-        // against 18 ms. Those that are over by then are not weighed, and the
-        // rest seldom enough to cost a fiftieth.
+        // Reading it walks the copy's memory, which takes time: copies that
+        // are over within a quarter of a second are not weighed, and the rest
+        // seldom enough to cost a fiftieth.
         if !WEIGHED_BY_COPY && weighed.elapsed() >= weigh_every {
             weighed = Instant::now();
             if let Some(held) = held_bytes(pid) {
@@ -920,8 +920,20 @@ fn held_bytes(pid: i32) -> Option<f64> {
     let mut seen = false;
     loop {
         let mut region = RegionInfo::default();
-        // SAFETY: the kernel fills at most `size` bytes of the structure, which is plain numbers.
-        let got = unsafe { libc::proc_pidinfo(pid, PROC_PIDREGIONINFO, address, (&raw mut region).cast(), size) };
+        // A copy reads itself with a timer of `end_with` going off every
+        // second; a call that signal cut short would end the count early.
+        let mut tries = 0;
+        let got = loop {
+            // SAFETY: errno is this thread's; the kernel fills at most `size` bytes of the structure, which is plain numbers.
+            let got = unsafe {
+                *libc::__error() = 0;
+                libc::proc_pidinfo(pid, PROC_PIDREGIONINFO, address, (&raw mut region).cast(), size)
+            };
+            tries += 1;
+            if got == size || tries == 3 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break got;
+            }
+        };
         if got != size {
             break;
         }
