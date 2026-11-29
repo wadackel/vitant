@@ -84,7 +84,8 @@ const loops: ChildProcess[] = []
 const stopLoops = () => loops.splice(0).forEach((loop) => loop.kill('SIGKILL'))
 process.on('exit', stopLoops)
 
-const tally = new Map<string, { failed: number; of: number }>()
+/** Runs that failed, by load, file and test, '(any)' for a failure of any test. */
+const tally = new Map<string, number>()
 for (const busy of [0, os.availableParallelism()]) {
   for (let i = 0; i < busy; i++) loops.push(spawn(process.execPath, ['-e', 'for (;;) {}'], { stdio: 'ignore' }))
   for (const file of files) {
@@ -92,16 +93,12 @@ for (const busy of [0, os.availableParallelism()]) {
       const result = await runFile(file, busy, run)
       fs.appendFileSync(out, `${JSON.stringify(result)}\n`)
       const key = (test: string) => `${busy ? `beside ${busy} busy loops` : 'alone'}\t${file}\t${test}`
-      const all = tally.get(key('(any)')) ?? { failed: 0, of: 0 }
-      tally.set(key('(any)'), { failed: all.failed + (result.failed.length > 0 ? 1 : 0), of: all.of + 1 })
-      for (const test of new Set(result.failed.map((failure) => failure.test))) {
-        const entry = tally.get(key(test)) ?? { failed: 0, of: 0 }
-        tally.set(key(test), { failed: entry.failed + 1, of: 0 })
-      }
+      const failing = new Set(result.failed.map((failure) => failure.test))
+      for (const test of ['(any)', ...failing]) tally.set(key(test), (tally.get(key(test)) ?? 0) + (test === '(any)' && failing.size === 0 ? 0 : 1))
       console.log(`${key(result.failed.length ? result.failed.map((failure) => `${failure.test}: ${failure.message}`).join('; ') : 'passed')}\t${result.ms} ms`)
     }
   }
   stopLoops()
 }
 console.log('\nruns that failed, by test:')
-for (const [key, { failed }] of tally) console.log(`${failed}/${runs}\t${key}`)
+for (const [key, failed] of tally) console.log(`${failed}/${runs}\t${key}`)
