@@ -147,6 +147,38 @@ describe('copies of a worker made one after another', () => {
   }, 120_000)
 })
 
+describe('copies of a worker that handed other files to copies before', () => {
+  it.skipIf(!addonTarget())('read the clocks that count from the process\'s start as a worker started for the file would', () => {
+    const report = reportPath('age')
+    // Fewer workers than files, so that a worker hands a second file to copies after the first one's.
+    const cli = tool(['--root', fixture('age'), '--report', report, '--max-workers', '2'])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const age: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    const results = path.join(fixture('age'), 'node_modules/.vitant/session/results')
+    // Each record file is a worker and the copies made of it; the first record is the worker's start.
+    const older = fs.readdirSync(results).filter((name) => name !== 'main.jsonl').some((name) => {
+      const records = fs.readFileSync(path.join(results, name), 'utf8').split('\n').filter((line) => line.startsWith('{'))
+        .map((line) => JSON.parse(line) as { type: string; at?: number; ms?: number })
+      const start = records.find((record) => record.type === 'worker')?.at
+      return start !== undefined && records.some((record) => record.type === 'loaded' && record.at! - record.ms! - start >= 4000)
+    })
+    expect(older).toBe(true)
+    // Reading the worker's age, every file's test failed in such copies
+    // with mutants the suite passes, and passed in others: 16 of 22 mutants
+    // were Unconfirmed and every file was run one at a time.
+    expect(age.flakyTests).toEqual([])
+    expect(age.failedBaselines).toEqual([])
+    expect(age.exclusiveFiles).toEqual([])
+    // The suite fails only the two mutants that empty a function's body. A
+    // stall of the machine can still leave a mutant Unconfirmed, never most.
+    const suite = (mutant: RunResult['mutants'][number]) => (mutant.mutator === 'BlockStatement' ? 'Killed' : 'Survived')
+    expect(age.mutants.filter((mutant) => mutant.status !== 'Unconfirmed' && mutant.status !== suite(mutant)).map((mutant) => `${mutant.file}:${mutant.location.start.line} ${mutant.replacement} ${mutant.status}`)).toEqual([])
+    expect(age.mutants.filter((mutant) => mutant.status === 'Unconfirmed').length).toBeLessThan(age.mutants.length / 4)
+    // Twice the process's age, as a mutant of fast-check's `TimeoutPlugin` read it.
+    expect(age.mutants.find((mutant) => mutant.replacement === 'performance.now() + start')?.status).toBe('Survived')
+  }, 120_000)
+})
+
 describe('mocks a test file clears between its tests, on Vitest 3.2', () => {
   // The fixture resolves Vitest 3.2 from the root's `vitest3`: the mocks the
   // tool holds weakly exist only before Vitest 5, which keeps no Set of them.
