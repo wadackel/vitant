@@ -323,6 +323,8 @@ interface TestRecord {
   /** CPU time of the worker process over the same span. */
   cpuMs: number
   attempts: number
+  /** The unmutated run drew from `Math.random`, so the probes cleared no mutant of the code it reached. */
+  drew?: boolean
   /** Sites whose original code the test evaluated. */
   sites: number[]
   /** Mutants at those sites that could change the test's behaviour. */

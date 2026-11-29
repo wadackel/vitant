@@ -19,6 +19,10 @@ let tests: { file: string; id: string; name: string; baseline?: string; nonRepea
 let lost: string[] = []
 /** What that run's workers wrote of `intake.test.ts`. */
 let intake: { type: string; by?: string; why?: string }[] = []
+/** What that run's workers wrote of `dice.test.ts`. */
+let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
+/** What that run's workers wrote of `dice-hook.test.ts`. */
+let diceHook: { type: string; hookMutants?: number[] }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -38,6 +42,8 @@ beforeAll(() => {
   lost = lines.filter((line) => line.includes('"type":"plain"')).map((line) => JSON.parse(line) as { file: string; memory?: boolean })
     .filter((record) => !record.memory).map((record) => record.file)
   intake = lines.filter((line) => line.includes('test/intake.test.ts')).map((line) => JSON.parse(line))
+  dice = lines.filter((line) => line.includes('test/dice.test.ts')).map((line) => JSON.parse(line))
+  diceHook = lines.filter((line) => line.includes('test/dice-hook.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -136,6 +142,32 @@ describe('running the fixture project', () => {
     expect(statusOf('src/copies.ts', 2, 'count <= 1')).toBe('Killed')
     const snap = 'test/__snapshots__/copies.test.ts.snap'
     expect(fs.readFileSync(path.join(fixture('basic'), snap), 'utf8')).toBe(fs.readFileSync(path.join(root, 'fixtures/basic', snap), 'utf8'))
+  })
+
+  // The unmutated run of a test that draws from `Math.random` says what one
+  // draw gave: in renovate that cleared a mutant of a test that fails with it
+  // nine runs in ten, and its file was never run with it.
+  it('clears no mutant by the values of a test that drew random numbers, and does by those of a mock', () => {
+    const divided = result.mutants.find((m) => m.file === 'src/dice.ts' && m.replacement === 'Math.random() / sides')!
+    const probes = (name: string) => dice.filter((record) => record.type === 'test' && record.mode === 'probe' && record.name === name)
+    const drawing = probes('a die of one side always shows one')
+    expect(drawing.length).toBeGreaterThan(0)
+    for (const record of drawing) {
+      expect(record.drew).toBe(true)
+      expect(record.covered).toContain(divided.id)
+    }
+    const mocked = probes('a die of two sides shows one for the lowest draw')
+    expect(mocked.length).toBeGreaterThan(0)
+    for (const record of mocked) {
+      expect(record.drew).toBeUndefined()
+      expect(record.covered).not.toContain(divided.id)
+    }
+    expect(dice.filter((record) => record.type === 'whole' && record.mutant === divided.id).map((record) => record.verdict)).toContain('passed')
+    expect(divided.status).toBe('Survived')
+    // A hook that drew clears nothing either.
+    const hooked = diceHook.filter((record) => record.type === 'file')
+    expect(hooked.length).toBeGreaterThan(0)
+    expect(hooked.some((record) => record.hookMutants?.includes(divided.id))).toBe(true)
   })
 
   it('separates code no test reaches from code that only runs at import', () => {
