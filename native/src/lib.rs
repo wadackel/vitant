@@ -36,6 +36,9 @@ struct Beat {
     beats: AtomicU64,
     /// 1 once the copy has written its verdict.
     done: AtomicU64,
+    /// What the copy held that no other process shares as it ended, in
+    /// bytes; 0 where it did not weigh itself, see `WEIGHED_BY_COPY`.
+    held: AtomicU64,
 }
 
 impl Beat {
@@ -45,6 +48,7 @@ impl Beat {
         self.floor_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.beats.store(0, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
+        self.held.store(0f64.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -172,6 +176,7 @@ pub fn fork(lock: i32, room: Option<Room>) -> Result<i32> {
             if uv_loop_fork(uv_default_loop()) != 0 {
                 libc::_exit(70);
             }
+            COPIED_AT.store(monotonic_ns(), Ordering::Relaxed);
             // A copy must not outlive the process that watches it.
             #[cfg(target_os = "linux")]
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
@@ -590,11 +595,32 @@ pub fn heartbeat(cpu_ms: f64, limit_ms: f64, floor_ms: f64) -> Result<()> {
     Ok(())
 }
 
-/// In a copy: its verdict is written.
+/// In a copy: its verdict is written. One that ran long enough to be
+/// weighed weighs itself here, where `WEIGHED_BY_COPY`.
 #[napi]
 pub fn done() -> Result<()> {
-    beat()?.done.store(1, Ordering::Relaxed);
+    let shared = beat()?;
+    let lasted = Duration::from_nanos(monotonic_ns().saturating_sub(COPIED_AT.load(Ordering::Relaxed)));
+    if WEIGHED_BY_COPY && lasted >= WEIGH_EVERY {
+        // The verdict is out: the time this takes is held against nothing.
+        shared.limit_ms.store(0f64.to_bits(), Ordering::Relaxed);
+        // SAFETY: plain system call.
+        if let Some(held) = held_bytes(unsafe { libc::getpid() }) {
+            shared.held.store(held.to_bits(), Ordering::Relaxed);
+        }
+    }
+    shared.done.store(1, Ordering::Relaxed);
     Ok(())
+}
+
+/// When this process was made by `fork`, by `monotonic_ns`; 0 in one that was not.
+static COPIED_AT: AtomicU64 = AtomicU64::new(0);
+
+fn monotonic_ns() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the kernel fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
 /// How a copy ended.
@@ -622,6 +648,13 @@ static PEAK: AtomicU64 = AtomicU64::new(0);
 
 /// How long a copy runs before what it holds is first read, and the least time between two reads, see `supervise`.
 const WEIGH_EVERY: Duration = Duration::from_millis(250);
+
+/// On macOS a copy is weighed once, by itself, as it ends, not by the process
+/// that waits for it: reading another process's regions holds that process
+/// up, 143 ms at the median and up to 0.9 s a read on a four-core Intel
+/// runner, where the first copies of a round, weighed at once, stood idle for
+/// up to 7.7 s and a test the suite passes timed out. Linux's count holds nothing up.
+const WEIGHED_BY_COPY: bool = cfg!(target_os = "macos");
 
 /// See `PEAK`.
 #[napi]
@@ -658,6 +691,9 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             // Either the copy, or an error saying it is no child of this
             // process any more; it wrote its verdict or it did not.
             let wrote = shared.done.load(Ordering::Relaxed) == 1;
+            if WEIGHED_BY_COPY {
+                peak = f64::from_bits(shared.held.load(Ordering::Relaxed));
+            }
             break if ended == pid && wrote { Ended::Done } else { Ended::Lost };
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -665,11 +701,11 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             continue;
         }
         checked = Instant::now();
-        // Reading it walks the copy's memory, and on macOS holds the copy up
-        // while it does: weighed from 20 ms on, ufo's copies took twice as
-        // long, 34 ms at the median against 18 ms. Those that are over by
-        // then are not weighed, and the rest seldom enough to cost a fiftieth.
-        if weighed.elapsed() >= weigh_every {
+        // Reading it walks the copy's memory: weighed from 20 ms on, ufo's
+        // copies on macOS took twice as long, 34 ms at the median against
+        // 18 ms. Those that are over by then are not weighed, and the rest
+        // seldom enough to cost a fiftieth.
+        if !WEIGHED_BY_COPY && weighed.elapsed() >= weigh_every {
             weighed = Instant::now();
             if let Some(held) = held_bytes(pid) {
                 peak = peak.max(held);
