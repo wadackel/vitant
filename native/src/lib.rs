@@ -602,8 +602,10 @@ pub fn done() -> Result<()> {
     let shared = beat()?;
     let lasted = Duration::from_nanos(monotonic_ns().saturating_sub(COPIED_AT.load(Ordering::Relaxed)));
     if WEIGHED_BY_COPY && lasted >= WEIGH_EVERY {
-        // The verdict is out: the time this takes is held against nothing.
+        // The verdict is out: the time this takes is held against nothing,
+        // and the beat keeps a slow read from looking like a copy that hangs.
         shared.limit_ms.store(0f64.to_bits(), Ordering::Relaxed);
+        shared.beats.fetch_add(1, Ordering::Relaxed);
         // SAFETY: plain system call.
         if let Some(held) = held_bytes(unsafe { libc::getpid() }) {
             shared.held.store(held.to_bits(), Ordering::Relaxed);
@@ -642,18 +644,19 @@ pub enum Ended {
     Lost,
 }
 
-/// The most the copy `supervise` last waited for was seen to hold that no
-/// other process shares, in bytes, see `held_bytes`.
+/// What the copy `supervise` last waited for was seen to hold that no other
+/// process shares, in bytes, see `held_bytes`: the most of its reads on
+/// Linux, and on macOS what it held as it ended, see `WEIGHED_BY_COPY`.
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
-/// How long a copy runs before what it holds is first read, and the least time between two reads, see `supervise`.
+/// How long a copy runs before what it holds is first read, and the least time between two reads, see `supervise` and `done`.
 const WEIGH_EVERY: Duration = Duration::from_millis(250);
 
 /// On macOS a copy is weighed once, by itself, as it ends, not by the process
 /// that waits for it: reading another process's regions holds that process
 /// up, 143 ms at the median and up to 0.9 s a read on a four-core Intel
 /// runner, where the first copies of a round, weighed at once, stood idle for
-/// up to 7.7 s and a test the suite passes timed out. Linux's count holds nothing up.
+/// up to 7.7 s and a test the suite passes timed out. On Linux no such wait showed.
 const WEIGHED_BY_COPY: bool = cfg!(target_os = "macos");
 
 /// See `PEAK`.
@@ -701,10 +704,10 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             continue;
         }
         checked = Instant::now();
-        // Reading it walks the copy's memory: weighed from 20 ms on, ufo's
-        // copies on macOS took twice as long, 34 ms at the median against
-        // 18 ms. Those that are over by then are not weighed, and the rest
-        // seldom enough to cost a fiftieth.
+        // Reading it walks the copy's memory, which costs: weighed from 20 ms
+        // on, ufo's copies took twice as long on macOS, 34 ms at the median
+        // against 18 ms. Those that are over by then are not weighed, and the
+        // rest seldom enough to cost a fiftieth.
         if !WEIGHED_BY_COPY && weighed.elapsed() >= weigh_every {
             weighed = Instant::now();
             if let Some(held) = held_bytes(pid) {

@@ -121,11 +121,11 @@ describe('copies of a worker made one after another', () => {
     const chance = records.filter((record) => record.type === 'whole' && record.verdict !== 'passed' && passing.has(record.mutant!))
     const fresh = (record: (typeof records)[number]) => record.tests?.length && record.tests.every((id) => names.get(id) === 'is fresh')
     expect(chance.filter((record) => record.verdict !== 'timeout' && !fresh(record)).map((record) => `${path.basename(record.file)} ${record.mutant} ${record.tests?.map((id) => names.get(id))}`)).toEqual([])
-    // A copy held up 7.7 s on a four-core Intel runner, as one read by the
-    // process waiting for it was, timed `labels` out with a mutant the suite
-    // passes, and the run of the file alone then passed. That settles
-    // nothing: the mutant is Unconfirmed for a test that wavered with it or
-    // a file such a failure left failing by chance, never for a test left out.
+    // A copy held up 7.7 s on a four-core runner timed `labels` out with a
+    // mutant the suite passes, and the run of the file alone then passed.
+    // That settles nothing: the mutant is Unconfirmed for a test that wavered
+    // with it or a file such a failure left failing by chance, never for a
+    // test left out.
     const unsettled = clock.mutants.filter((mutant) => mutant.status === 'Unconfirmed')
     const byChance = (mutant: RunResult['mutants'][number]) =>
       chance.some((record) => record.mutant === mutant.id || mutant.doubted?.some((doubt) => record.file.endsWith(doubt.split(' > ')[0])))

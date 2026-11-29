@@ -581,7 +581,7 @@ interface Room {
 interface Cloner {
   /** 0 in the copy, its process id in the one that was copied; with a room, made once the machine has it. */
   fork(lock: number, room?: Room): number
-  /** The most the copy `supervise` last waited for held that no other process shares, in bytes. */
+  /** What the copy `supervise` last waited for held that no other process shares, in bytes: the most it was seen to, or on macOS what it held as it ended. */
   heldPeak(): number
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
