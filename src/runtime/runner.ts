@@ -33,6 +33,7 @@ import {
   type SessionConfig,
   sessionPaths,
 } from '../session.ts'
+import { countDraws, draws } from './draws.ts'
 import { giveUp, meet, take } from './turns.ts'
 
 interface TaskLike {
@@ -184,6 +185,14 @@ interface TestRun {
    * out of the test's time with them on.
    */
   unprobed?: boolean
+  /** `draws()` as the unmutated attempt began. */
+  drawsBefore?: number
+  /**
+   * The unmutated attempt drew from `Math.random`: what the probes saw of
+   * a mutant is one draw's, and as with `unprobed` every mutant in the code
+   * it reached counts as one it could be changed by.
+   */
+  drew?: boolean
   /** What the unmutated attempt had reached when the test itself was over. */
   reached?: { sites: number[]; mutants: number[] }
   /**
@@ -697,6 +706,8 @@ if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !=
   throw new Error(`${process.env.VITANT_FORK} is older than this tool: build it again with pnpm build:native`)
 }
 if (cloner) standClocks()
+// Before the project's code takes `Math.random`, so that what it keeps, and what `vi.spyOn` restores, counts.
+countDraws()
 
 /** Calls that change the file system somewhere outside this tool's session, since the worker started, see `countWrites`. */
 let writes = 0
@@ -2722,6 +2733,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           runtime.l = Infinity
           run.attempts = 1
           run.startedAt = preciseNow()
+          run.drawsBefore = draws()
           this.limitUnmutated(test)
           return super.onBeforeTryTask?.(test, options)
         }
@@ -2776,6 +2788,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       runtime.t = false
       if (run.attempt === 'baseline') {
         run.startedAt = preciseNow()
+        run.drawsBefore = draws()
         run.reached = undefined
         runtime.a = NO_MUTANT
         this.limitUnmutated(test)
@@ -3338,8 +3351,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // broke the test. A fresh worker replays the tests before it instead.
           run.baselineRetry = !(replayed && retried.has(test.id))
         } else {
+          run.drew = draws() !== run.drawsBefore
           const all = (reached: { sites: number[]; mutants: number[] }) =>
-            run.unprobed ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached
+            run.unprobed || run.drew ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached
           const coverage = all(run.reached ?? drainCoverage())
           // Taken apart only where the end of the test itself was seen.
           const later = all(run.reached ? drainCoverage() : { sites: [], mutants: [] })
@@ -3501,6 +3515,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cpuMs: cpuMs() - run.startedCpu,
         rss: process.memoryUsage().rss,
         attempts: run.attempts,
+        drew: run.drew || undefined,
         sites: run.sites,
         covered: run.covered,
         cleanup: run.cleanup,
