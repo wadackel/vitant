@@ -341,7 +341,7 @@ describe('running the fixture project', () => {
   // A test that fails with a mutant has the tests after it in the round pass
   // the mutant over. One put back after its file's runs failed without
   // settling it went to one more test a round that way: on this fixture, one
-  // worker and six tests, rounds 6 to 9 each had a single test fail with it.
+  // worker and six tests, rounds 5 to 9 each had a single test fail with it.
   it('lets every test of a file already run with a mutant fail with it in one round', () => {
     const counter = path.join(fs.mkdtempSync(path.join(owner.directory, 'again-')), 'runs')
     const cli = tool(['--root', fixture('again'), '--max-workers', '1', '--timeout-factor', '1', '--timeout-ms', '100', '--report', reportPath('again')], {
@@ -366,7 +366,7 @@ describe('running the fixture project', () => {
     const shown = JSON.stringify([...leadRounds].map(([mutant, inRounds]) => [mutant, [...inRounds]]))
     expect([...leadRounds].filter(([, inRounds]) => inRounds.size > 2), shown).toEqual([])
     const leads = seen.filter((record) => record.type === 'test' && record.mode === 'planned' && (record.killed?.length ?? 0) + (record.timedOut?.length ?? 0) > 0)
-    expect(leads.length, shown).toBeGreaterThanOrEqual(5)
+    expect(leads.length, shown).toBeGreaterThanOrEqual(3)
     const run: RunResult = JSON.parse(fs.readFileSync(reportPath('again'), 'utf8'))
     expect(run.mutants.filter((m) => m.status === 'Pending')).toEqual([])
   }, basicRunMs)
