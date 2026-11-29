@@ -621,15 +621,28 @@ const cloner = process.execArgv.includes('--single-threaded') ? addon : undefine
 let stood = 0
 
 /**
+ * How long the worker that handed this process its test file had run
+ * before, as the files it handed to copies earlier took: a worker started
+ * for the file, as in a run of the suite, is that much younger. The clocks
+ * that count from the process's start leave it out, and its start is moved
+ * as much later, so that the time of day they add up to stays the
+ * machine's. In whole milliseconds, as `stood`.
+ */
+let aged = 0
+/** When this worker first handed a test file to a copy, see `aged`. */
+let firstHanded: number | undefined
+
+/**
  * Puts clocks in place of `Date`, `performance.now`, `process.hrtime` and
- * `process.uptime` that leave out `stood`, before the project's code reads
- * them. A test must see Node's in them in everything but which function
- * each is and its source (`fixtures/clock`): each is a proxy of Node's, or
- * of a copy of its properties, where it can be, and every date is the
- * engine's own. A class of its own would give `new Date()` another
- * prototype and fail `instanceof` both ways, and `Date.prototype` has to
- * name the new `Date` as its constructor: fast-check takes a value for a
- * date only where `value.constructor === Date`.
+ * `process.uptime` that leave out `stood`, and of `performance.now`,
+ * `performance.timeOrigin` and `process.uptime` that leave out `aged`,
+ * before the project's code reads them. A test must see Node's in them in
+ * everything but which function each is and its source (`fixtures/clock`):
+ * each is a proxy of Node's, or of a copy of its properties, where it can
+ * be, and every date is the engine's own. A class of its own would give
+ * `new Date()` another prototype and fail `instanceof` both ways, and
+ * `Date.prototype` has to name the new `Date` as its constructor:
+ * fast-check takes a value for a date only where `value.constructor === Date`.
  */
 function standClocks(): void {
   const NativeDate = Date
@@ -650,11 +663,16 @@ function standClocks(): void {
   }) as unknown as DateConstructor
   Object.defineProperty(NativeDate.prototype, 'constructor', { value: StoodDate })
   globalThis.Date = StoodDate
-  // Node keeps `now` on `Performance.prototype`, where a test may look for it.
-  let owner: object = performance
-  while (!Object.hasOwn(owner, 'now')) owner = Object.getPrototypeOf(owner)
-  const now = Object.getOwnPropertyDescriptor(owner, 'now')!
-  Object.defineProperty(owner, 'now', { ...now, value: shifted(now.value, (time: number) => time - stood) })
+  // Node keeps `now` and `timeOrigin` on `Performance.prototype`, where a test may look for them.
+  const ownerOf = (key: string) => {
+    let owner: object = performance
+    while (!Object.hasOwn(owner, key)) owner = Object.getPrototypeOf(owner)
+    return [owner, Object.getOwnPropertyDescriptor(owner, key)!] as const
+  }
+  const [nowOwner, now] = ownerOf('now')
+  Object.defineProperty(nowOwner, 'now', { ...now, value: shifted(now.value, (time: number) => time - stood - aged) })
+  const [originOwner, origin] = ownerOf('timeOrigin')
+  Object.defineProperty(originOwner, 'timeOrigin', { ...origin, get: shifted(origin.get!, (time: number) => time + aged) })
   // A proxy of Node's `hrtime` would hand on reads of `bigint` to Node's own.
   // Node's own sum on the stood time, in numbers: taking `stood` off Node's
   // result would borrow a second time where Node's had borrowed once, and a
@@ -668,8 +686,11 @@ function standClocks(): void {
     return time === undefined ? now : borrow(now[0] - time[0], now[1] - time[1])
   } as typeof process.hrtime
   hrtime.bigint = shifted(nativeHrtime.bigint, (time) => time - stoodNs())
+  // `hrtime` counts from a point of the machine's, not from the process's
+  // start: another process reads the same, and so would a worker started
+  // for the file. Like `Date`, it leaves out `stood` alone.
   process.hrtime = hrtime
-  process.uptime = shifted(process.uptime, (seconds) => seconds - stood / 1000)
+  process.uptime = shifted(process.uptime, (seconds) => seconds - (stood + aged) / 1000)
 }
 // An addon built before it could list threads, or say what a process spent, would leave every check of them to fail in a test.
 if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function')) {
@@ -1726,6 +1747,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       forkLock ??= fs.openSync(paths.config, 'r')
       const self = process.pid
       for (let copies = 1; ; copies++) {
+        const handing = preciseNow()
+        firstHanded ??= handing
         let pid: number
         try {
           pid = cloner!.fork(forkLock)
@@ -1738,6 +1761,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         if (pid === 0) {
           succeeding = copies > 1
+          aged = Math.round(handing - firstHanded)
           break
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
