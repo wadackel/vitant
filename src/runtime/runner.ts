@@ -3498,7 +3498,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // further with a mutant on; what it had reached by then is left to
       // runs of the whole file.
       if (run.attempt === 'baseline' && !run.settled && test.result?.state === 'skip') {
-        if (run.reached) outside(run.reached)
+        const { reached } = run
+        if (reached) outside(draws() !== run.drawsBefore ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached)
         drainStaticHits()
       }
       // A test that skipped itself mid-attempt never came back to be settled;
