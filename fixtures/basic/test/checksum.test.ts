@@ -26,7 +26,9 @@ function fastest(fn: () => void): number {
 // later attempt of the test in that process the same one.
 it('takes a checksum in its time', async ({ signal }) => {
   signal?.throwIfAborted()
+  // Before the timing, so that a mutant that changes the value fails here
+  // whatever it does to the speed of the loop.
+  expect(checksum([1, 2, 3])).toBe(1026)
   const slower = fastest(() => checksum(values)) / fastest(() => plain(values))
   if (slower > 4) await new Promise((resolve) => setTimeout(resolve, 1500))
-  expect(checksum([1, 2, 3])).toBe(1026)
 }, 1000)
