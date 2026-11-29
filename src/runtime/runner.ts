@@ -1301,7 +1301,7 @@ function hardLimitMs(run: { baselineMs: number }): number {
  * what this process holds stands in.
  */
 function residentLimitOf(job: { fileRss: number; roomy?: boolean }): number {
-  // Made again alone for its memory: the suite has no limit of its own, and
+  // Made alone with the machine's memory to hold: the suite has no limit of its own, and
   // past three quarters of the machine's it is the machine that is at stake.
   if (job.roomy) return os.totalmem() * 0.75
   return Math.max(job.fileRss, process.memoryUsage.rss()) * 4 + 1024 ** 3

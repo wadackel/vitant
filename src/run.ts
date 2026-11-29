@@ -1818,18 +1818,16 @@ function planPhase(
         cloning && !early && !remade && !status.unwalked.has(file) && !status.unwalked.has(wholeKey(mutant, file)) && !status.staticMutants.get(file)?.has(mutant)
           ? firstReaching(file, mutant)
           : undefined,
-      // A copy that runs into a limit holds up the copies due after it for
-      // as long as that takes, a second or more where a loop does not end;
-      // started for the run, the workers of such mutants wait side by side.
-      // Where each file is not handed to a copy, a copy that runs into a
-      // limit holds up the copies due after it for as long as that takes;
-      // started for the run, the workers of such mutants wait side by side.
-      // Where it is, each such run gets a worker run of its own.
       // A run with nothing else running for a mutant whose run of the file
       // timed out or died gets the machine's memory at once: a loop
       // that builds as it goes, stopped for its memory there, would only be
       // made again so, as es-toolkit's endless `deburr` was, a round to itself.
       roomy: status.roomy.has(wholeKey(mutant, file)) || (quiet && hung) || undefined,
+      // Where each file is not handed to a copy, a copy that runs into a
+      // limit holds up the copies due after it for as long as that takes, a
+      // second or more where a loop does not end; started for the run, the
+      // workers of such mutants wait side by side. Where it is, each such run
+      // gets a worker run of its own.
       plain:
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
