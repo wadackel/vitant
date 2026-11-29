@@ -292,8 +292,9 @@ fn find_room(lock: i32, room: &Room) -> Result<Vec<Entry>> {
             return Ok(listed);
         }
         // What the others hold is read without the lock: reading it walks
-        // their memory, tens of milliseconds for gigabytes, and every copy
-        // of the machine is made under the lock.
+        // their memory, tens of milliseconds for gigabytes and on a macOS
+        // Intel runner up to 0.9 s, and every copy of the machine is made
+        // under the lock.
         let others: Vec<i32> = listed.iter().filter(|entry| !entry.waiting && entry.pid != me).map(|entry| entry.pid).collect();
         unlock();
         let held: Vec<(i32, f64)> = others.into_iter().map(|pid| (pid, held_bytes(pid).unwrap_or(0.0))).collect();
