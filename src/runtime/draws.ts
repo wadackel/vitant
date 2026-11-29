@@ -17,7 +17,8 @@ export function draws(): number {
  * hands each to Node's, so that a test draws the numbers it would draw
  * without it, one for one. A function of its own would show a `prototype`
  * and its own source; the proxy differs from Node's only in which function
- * it is and in a source that names no function (docs/limits.md). A test
+ * it is, in a source that names no function, and in being a proxy
+ * (docs/limits.md). A test
  * that puts a function of its own there, as `vi.spyOn` with a mock does,
  * draws nothing that is counted, and its values are its own to repeat.
  */

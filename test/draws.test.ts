@@ -31,11 +31,12 @@ describe('counting draws of Math.random', () => {
     expect(seeded(body, true)).toEqual(seeded(body, false))
   })
 
-  // What a test can tell apart (docs/limits.md): neither the tests of the
-  // benchmark targets nor Vitest looks at either.
-  it("differs from Node's in which function it is and in a source that names no function", () => {
-    const body = 'console.log(JSON.stringify({ same: Math.random === native, source: Function.prototype.toString.call(Math.random) }))'
-    expect(seeded(body, false)).toEqual({ same: true, source: 'function random() { [native code] }' })
-    expect(seeded(body, true)).toEqual({ same: false, source: 'function () { [native code] }' })
+  // What a test can tell apart (docs/limits.md).
+  it("differs from Node's in which function it is, in a source that names no function, and in being a proxy", () => {
+    const body =
+      "const { types } = await import('node:util')\n" +
+      'console.log(JSON.stringify({ same: Math.random === native, source: Function.prototype.toString.call(Math.random), proxy: types.isProxy(Math.random) }))'
+    expect(seeded(body, false)).toEqual({ same: true, source: 'function random() { [native code] }', proxy: false })
+    expect(seeded(body, true)).toEqual({ same: false, source: 'function () { [native code] }', proxy: true })
   })
 })

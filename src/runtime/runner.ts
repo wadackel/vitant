@@ -1184,7 +1184,22 @@ function replays(file: string): boolean {
  * static set, with the mutants that would have made a difference there.
  */
 function drainStaticHits(): void {
-  outside(drainCoverage())
+  // A draw while the file loaded or in a hook outside the tests makes what
+  // the probes saw there one draw's, as it does for a test.
+  const drew = draws() !== drawsWhenEmptied
+  const reached = drainCoverage()
+  outside(drew ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached)
+}
+
+/** `draws()` when the marks of what ran were last taken or emptied. */
+let drawsWhenEmptied = 0
+
+/** Empties the marks of what ran, which an attempt with a mutant on or another worker's test left. */
+function forgetHits(): void {
+  runtime.h.fill(0)
+  runtime.i.fill(0)
+  runtime.b.fill(0)
+  drawsWhenEmptied = draws()
 }
 
 function outside({ sites, mutants }: { sites: number[]; mutants: number[] }): void {
@@ -1231,6 +1246,7 @@ function drainCoverage(): { sites: number[]; mutants: number[] } {
     }
   }
   unfinished.fill(0)
+  drawsWhenEmptied = draws()
   return { sites, mutants }
 }
 
@@ -2960,11 +2976,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.finishActive()
         // What the hooks after the last attempt reached is no more static
         // than what those after the first did.
-        if (driven) {
-          runtime.h.fill(0)
-          runtime.i.fill(0)
-          runtime.b.fill(0)
-        }
+        if (driven) forgetHits()
       }
       if (!this.whole) return
       // Listing the threads after every test would cost more than the copies save, so a thread waits for the end.
@@ -3452,9 +3464,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       // Hits left by a failed or mutated attempt would otherwise be mistaken
       // for static coverage when the next test starts.
-      runtime.h.fill(0)
-      runtime.i.fill(0)
-      runtime.b.fill(0)
+      forgetHits()
       runtime.t = false
       runtime.l = Infinity
       // Which limit one mutant tripped is not the next one's.
@@ -3466,9 +3476,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // What a test reached that this worker only passed through is
         // another worker's to report.
         if (this.passiveApart) drainStaticHits()
-        runtime.h.fill(0)
-        runtime.i.fill(0)
-        runtime.b.fill(0)
+        forgetHits()
         this.passive = false
         limitStretch(0)
       }

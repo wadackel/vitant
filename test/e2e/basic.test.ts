@@ -21,6 +21,8 @@ let lost: string[] = []
 let intake: { type: string; by?: string; why?: string }[] = []
 /** What that run's workers wrote of `dice.test.ts`. */
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
+/** What that run's workers wrote of `dice-hook.test.ts`. */
+let diceHook: { type: string; hookMutants?: number[] }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -41,6 +43,7 @@ beforeAll(() => {
     .filter((record) => !record.memory).map((record) => record.file)
   intake = lines.filter((line) => line.includes('test/intake.test.ts')).map((line) => JSON.parse(line))
   dice = lines.filter((line) => line.includes('test/dice.test.ts')).map((line) => JSON.parse(line))
+  diceHook = lines.filter((line) => line.includes('test/dice-hook.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -161,6 +164,10 @@ describe('running the fixture project', () => {
     }
     expect(dice.filter((record) => record.type === 'whole' && record.mutant === divided.id).map((record) => record.verdict)).toContain('passed')
     expect(divided.status).toBe('Survived')
+    // A hook that drew clears nothing either.
+    const hooked = diceHook.filter((record) => record.type === 'file')
+    expect(hooked.length).toBeGreaterThan(0)
+    expect(hooked.some((record) => record.hookMutants?.includes(divided.id))).toBe(true)
   })
 
   it('separates code no test reaches from code that only runs at import', () => {
