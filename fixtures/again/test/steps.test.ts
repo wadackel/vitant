@@ -2,12 +2,12 @@ import fs from 'node:fs'
 import { expect, it } from 'vitest'
 import { steps } from '../src/steps'
 
-// With a mutant on from before the file loads, the file fails as it loads,
-// naming no test, but for the second such run of all, which fails in a test
+// A run in which `steps()` does not reach three as the file loads fails
+// there, naming no test, but for the second such run, which fails in a test
 // that reaches no mutant: the mutant of that run fails its runs in two ways
 // and settles nothing, as fast-check's `NoRegression.spec.ts` died and timed
-// out with two mutants, and it goes back to the tests, each of which fails
-// with it.
+// out with two mutants, and it goes back to the tests, each of the six that
+// step then failing with it.
 let loadedWrong = false
 if (steps() !== 3) {
   const count = process.env.AGAIN_COUNT

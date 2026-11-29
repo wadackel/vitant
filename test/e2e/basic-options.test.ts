@@ -94,9 +94,9 @@ describe('in shares', () => {
 
 describe('with a mutant put back after the runs of its file', () => {
   // A test that fails with a mutant has the tests after it in the round pass
-  // the mutant over. One put back after its file's runs failed without
-  // settling it went to one more test a round that way: on this fixture, one
-  // worker and six tests, rounds 5 to 9 each had a single test fail with it.
+  // the mutant over, which for one put back after its file's runs failed
+  // without settling it leaves one more test a round: with one worker, the
+  // six tests of the fixture that step would fail with it in rounds 5 to 9.
   it('lets the tests of a file already run with a mutant fail with it together, not one a round', () => {
     const counter = path.join(fs.mkdtempSync(path.join(owner.directory, 'again-')), 'runs')
     const cli = tool(['--root', fixture('again'), '--max-workers', '1', '--timeout-factor', '1', '--timeout-ms', '100', '--report', reportPath('again')], {
@@ -115,9 +115,10 @@ describe('with a mutant put back after the runs of its file', () => {
         leadRounds.set(mutant, (leadRounds.get(mutant) ?? new Set()).add(roundOf(record.at)))
       }
     }
-    // The fixture's second run with a mutant on is one mutant's, which every test then
-    // fails with: after the first test's lead, one more tries it first, in a
-    // round of its own, and the other four in the next.
+    // The fixture's second run in which `steps()` does not reach three as it
+    // loads is one mutant's, which the six tests that step fail with: after
+    // the first one's lead, one more tries it first, in a round of its own,
+    // and the other four in the next.
     const shown = JSON.stringify([...leadRounds].map(([mutant, inRounds]) => [mutant, [...inRounds]]))
     expect([...leadRounds].filter(([, inRounds]) => inRounds.size > 2), shown).toEqual([])
     const leads = seen.filter((record) => record.type === 'test' && record.mode === 'planned' && (record.killed?.length ?? 0) + (record.timedOut?.length ?? 0) > 0)
