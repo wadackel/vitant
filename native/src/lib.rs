@@ -657,6 +657,8 @@ const WEIGH_EVERY: Duration = Duration::from_millis(250);
 /// up, 143 ms at the median and up to 0.9 s a read on a four-core Intel
 /// runner, where the first copies of a round, weighed at once, stood idle for
 /// up to 7.7 s and a test the suite passes timed out. On Linux no such wait showed.
+/// A copy stopped before `done` is never weighed and reports 0, so a file's
+/// forecast rests on its runs that finish.
 const WEIGHED_BY_COPY: bool = cfg!(target_os = "macos");
 
 /// See `PEAK`.
