@@ -126,6 +126,7 @@
     {"file":"utils/pathUtils.ts","start":[11,5],"end":[11,89],"mutator":"LogicalOperator","replacement":"!vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length === 0","suite":"pass"},
     {"file":"utils/pathUtils.ts","start":[11,91],"end":[13,2],"mutator":"BlockStatement","replacement":"{}","suite":"pass"},
     {"file":"utils/safeWriteJson.ts","start":[43,5],"end":[49,2],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
+    {"file":"utils/safeWriteJson.ts","start":[49,25],"end":[52,2],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
     {"file":"utils/safeWriteJson.ts","start":[89,60],"end":[89,99],"mutator":"MethodExpression","replacement":"Math.random().toString(36)","suite":"pass"},
     {"file":"utils/safeWriteJson.ts","start":[159,6],"end":[159,33],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
     {"file":"utils/safeWriteJson.ts","start":[164,5],"end":[164,84],"mutator":"StringLiteral","replacement":"``","suite":"pass"},

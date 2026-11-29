@@ -308,6 +308,8 @@
     {"file":"src/utils/stream.ts","start":[35,47],"end":[45,5],"mutator":"ObjectLiteral","replacement":"{}","suite":"timeout"},
     {"file":"src/utils/stream.ts","start":[36,29],"end":[39,7],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
     {"file":"src/utils/stream.ts","start":[41,12],"end":[41,24],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
+    {"file":"src/utils/stream.ts","start":[48,65],"end":[58,3],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
+    {"file":"src/utils/stream.ts","start":[49,8],"end":[54,5],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
     {"file":"src/utils/stream.ts","start":[60,54],"end":[63,3],"mutator":"BlockStatement","replacement":"{}","suite":"fail"},
     {"file":"src/utils/stream.ts","start":[65,38],"end":[67,3],"mutator":"BlockStatement","replacement":"{}","suite":"pass"},
     {"file":"src/utils/stream.ts","start":[66,23],"end":[66,51],"mutator":"ArrowFunction","replacement":"() => undefined","suite":"fail"},

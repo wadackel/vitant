@@ -255,6 +255,9 @@
     {"file":"src/queryClient.ts","start":[549,42],"end":[551,11],"mutator":"BlockStatement","replacement":"{}","suite":"fail"},
     {"file":"src/queryClient.ts","start":[552,17],"end":[552,53],"mutator":"ConditionalExpression","replacement":"false","suite":"fail"},
     {"file":"src/queryClient.ts","start":[552,45],"end":[552,53],"mutator":"StringLiteral","replacement":"\"\"","suite":"fail"},
+    {"file":"src/queryClient.ts","start":[615,8],"end":[615,44],"mutator":"ConditionalExpression","replacement":"false","suite":"timeout"},
+    {"file":"src/queryClient.ts","start":[615,46],"end":[617,5],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
+    {"file":"src/queryClient.ts","start":[616,31],"end":[616,36],"mutator":"BooleanLiteral","replacement":"true","suite":"timeout"},
     {"file":"src/queryClient.ts","start":[665,8],"end":[665,44],"mutator":"EqualityOperator","replacement":"defaultedOptions.retry !== undefined","suite":"fail"},
     {"file":"src/queryClient.ts","start":[665,8],"end":[665,44],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
     {"file":"src/queryClient.ts","start":[665,8],"end":[665,44],"mutator":"ConditionalExpression","replacement":"false","suite":"fail"},
@@ -415,6 +418,7 @@
     {"file":"src/queryObserver.ts","start":[967,4],"end":[967,55],"mutator":"ConditionalExpression","replacement":"true","suite":"fail"},
     {"file":"src/queryObserver.ts","start":[967,50],"end":[967,55],"mutator":"BooleanLiteral","replacement":"true","suite":"fail"},
     {"file":"src/retryer.ts","start":[63,9],"end":[63,50],"mutator":"MethodExpression","replacement":"Math.max(1000 * 2 ** failureCount, 30000)","suite":"timeout"},
+    {"file":"src/retryer.ts","start":[71,72],"end":[75,1],"mutator":"BlockStatement","replacement":"{}","suite":"timeout"},
     {"file":"src/retryer.ts","start":[99,10],"end":[99,26],"mutator":"StringLiteral","replacement":"\"\"","suite":"pass"},
     {"file":"src/retryer.ts","start":[147,6],"end":[147,30],"mutator":"OptionalChaining","replacement":"config.onCancel(error)","suite":"pass"},
     {"file":"src/retryer.ts","start":[160,5],"end":[160,36],"mutator":"ConditionalExpression","replacement":"false","suite":"pass"},
@@ -483,6 +487,7 @@
     {"file":"src/utils.ts","start":[652,6],"end":[652,43],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
     {"file":"src/utils.ts","start":[652,31],"end":[652,43],"mutator":"StringLiteral","replacement":"\"\"","suite":"pass"},
     {"file":"src/utils.ts","start":[653,8],"end":[653,37],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
+    {"file":"src/utils.ts","start":[731,10],"end":[731,24],"mutator":"ConditionalExpression","replacement":"true","suite":"fail"},
     {"file":"src/utils.ts","start":[734,54],"end":[734,68],"mutator":"ObjectLiteral","replacement":"{}","suite":"pass"},
     {"file":"src/utils.ts","start":[734,62],"end":[734,66],"mutator":"BooleanLiteral","replacement":"false","suite":"pass"}
   ]
