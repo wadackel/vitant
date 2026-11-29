@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { basicRunMs, runBasic } from '../helpers/basic.ts'
 import { createE2E } from '../helpers/e2e.ts'
@@ -89,4 +90,39 @@ describe('in shares', () => {
     expect(partial.status).toBe(2)
     expect(partial.stderr).toContain('2 shares need each of 1, 2 once')
   }, 540_000)
+})
+
+describe('with a mutant put back after the runs of its file', () => {
+  // A test that fails with a mutant has the tests after it in the round pass
+  // the mutant over. One put back after its file's runs failed without
+  // settling it went to one more test a round that way: on this fixture, one
+  // worker and six tests, rounds 5 to 9 each had a single test fail with it.
+  it('lets every test of a file already run with a mutant fail with it in one round', () => {
+    const counter = path.join(fs.mkdtempSync(path.join(owner.directory, 'again-')), 'runs')
+    const cli = tool(['--root', fixture('again'), '--max-workers', '1', '--timeout-factor', '1', '--timeout-ms', '100', '--report', reportPath('again')], {
+      env: { ...process.env, AGAIN_COUNT: counter },
+    })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const records = path.join(fixture('again'), 'node_modules/.vitant/session/results')
+    const seen = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; mode?: string; round?: number; startedAt?: number; at: number; killed?: number[]; timedOut?: number[] })
+    const rounds = seen.filter((record) => record.type === 'round')
+    const roundOf = (at: number) => rounds.find((round) => at > round.startedAt! && at <= round.at)?.round
+    const leadRounds = new Map<number, Set<number | undefined>>()
+    for (const record of seen) {
+      if (record.type !== 'test' || record.mode !== 'planned') continue
+      for (const mutant of [...(record.killed ?? []), ...(record.timedOut ?? [])]) {
+        leadRounds.set(mutant, (leadRounds.get(mutant) ?? new Set()).add(roundOf(record.at)))
+      }
+    }
+    // The spinning run of the fixture is one mutant's, which every test then
+    // fails with: after the first test's lead, one more tries it first, in a
+    // round of its own, and the other four in the next.
+    const shown = JSON.stringify([...leadRounds].map(([mutant, inRounds]) => [mutant, [...inRounds]]))
+    expect([...leadRounds].filter(([, inRounds]) => inRounds.size > 2), shown).toEqual([])
+    const leads = seen.filter((record) => record.type === 'test' && record.mode === 'planned' && (record.killed?.length ?? 0) + (record.timedOut?.length ?? 0) > 0)
+    expect(leads.length, shown).toBeGreaterThanOrEqual(3)
+    const run: RunResult = JSON.parse(fs.readFileSync(reportPath('again'), 'utf8'))
+    expect(run.mutants.filter((m) => m.status === 'Pending')).toEqual([])
+  }, basicRunMs)
 })
