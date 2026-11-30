@@ -93,10 +93,9 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: reports-${{ matrix.target }}-quick
+          name: reports-${{ matrix.target }}-quick-${{ github.run_attempt }}
           path: build/test-reports
           if-no-files-found: ignore
-          overwrite: true
 
   # The environments the detail jobs need an addon or a result from; the
   # others build in build-others, which nothing but the gate waits for. An
@@ -186,10 +185,9 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() && matrix.smoke }}
         with:
-          name: reports-${{ matrix.target }}-smoke
+          name: reports-${{ matrix.target }}-smoke-${{ github.run_attempt }}
           path: build/test-reports
           if-no-files-found: ignore
-          overwrite: true
 
   build-others:
     name: Build and smoke (${{ matrix.target }})
@@ -280,12 +278,11 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: reports-${{ matrix.target }}-${{ matrix.suite }}
+          name: reports-${{ matrix.target }}-${{ matrix.suite }}-${{ github.run_attempt }}
           path: |
             build/test-reports
             build/*.json
           if-no-files-found: ignore
-          overwrite: true
 
   collect:
     name: Validate required results

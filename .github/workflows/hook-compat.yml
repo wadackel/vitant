@@ -45,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: always()
         with:
-          name: hook-compat-${{ matrix.vitest }}-${{ github.run_id }}
+          name: hook-compat-${{ matrix.vitest }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/hook-identity.log
             build/hook-compat-result.json
