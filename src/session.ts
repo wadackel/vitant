@@ -102,14 +102,25 @@ export interface RoundPlan {
    */
   handed: string[]
   /**
-   * Of `handed`, the test files whose copy loads the file and copies itself
+   * Of `handed`, the test files whose copy may load the file and copy itself
    * again for its tries, so that a test a mutant leaves broken costs a copy
-   * of the loaded file and not another load of it. Not a file a copy ended
+   * of the loaded file and not another load of it; when it does is
+   * `stoppedTries`'s to say. Not a file a copy ended
    * over, one that leaves something open while it loads, or one whose tests
    * read a clock of another process or thread, which a copy whose clocks
    * stood still for the copies before it would disagree with.
    */
   copiedTries: string[]
+  /**
+   * Of `copiedTries`, the test files a try of which stopped on a test a
+   * mutant left broken in an earlier round: their tries are copied from the
+   * round's start. Those of the others are copied only once a try of the
+   * file stops so in this round, from the next process for it on. A copy
+   * saves a load only where such a stop follows it, and over 23 scopes 2,564
+   * of 2,795 rounds in which a file would have been copied for its tries had
+   * none.
+   */
+  stoppedTries: string[]
   /** Test files of which the round only makes runs of the whole file: no test of theirs is driven, and none still needs its unmutated run. */
   wholeOnly: string[]
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */

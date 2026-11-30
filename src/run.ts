@@ -1582,6 +1582,7 @@ function planPhase(
     sole: [],
     handed: [],
     copiedTries: [],
+    stoppedTries: [],
     wholeOnly: [],
     rss: {},
     settling: false,
@@ -3561,6 +3562,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       handed = new Set(cloning && major >= 4 ? [...unitsOf.keys()].filter((file) => !status.unhanded.has(file) && !next.plan.whole[file]?.some((job) => job.plain)) : [])
       next.plan.handed = [...handed]
       next.plan.copiedTries = [...handed].filter((file) => !status.lost.has(file) && !status.uncopied.has(file) && !status.sharing.has(file) && !status.clocked.has(file))
+      next.plan.stoppedTries = next.plan.copiedTries.filter((file) => status.taints.has(file))
       const driven = new Set(Object.keys(next.plan.tests).map((id) => status.tests.get(id)?.file))
       next.plan.wholeOnly = [...unitsOf.keys()].filter((file) => !driven.has(file) && !(file in next.plan.probe))
       fs.writeFileSync(paths.plan, JSON.stringify(next.plan))
