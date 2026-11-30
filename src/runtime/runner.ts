@@ -1847,7 +1847,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private triesHere(file: string): boolean {
       if (!hosted || cloned || !plan || plan.wholeOnly.includes(file)) return false
       const index = plan.copiedTries.indexOf(file)
-      return index !== -1 && !claimed(`reload.${index}`)
+      return index !== -1 && !claimed(`reload.${index}`) && (plan.stoppedTries.includes(file) || claimed(`stopped.${index}`))
     }
 
     /**
@@ -2892,6 +2892,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // The test's record goes out here, before its hooks after: a thread it started is looked for first.
           if (triesCopied && startedSince(startedAtCopy!)) return this.withdrawTries(false)
           run.stop = this.tainted ? 'tainted' : recycle ? 'memory' : 'done'
+          // From here the round's next processes for the file copy themselves for its tries, see `RoundPlan.stoppedTries`.
+          const copiable = this.tainted && plan ? plan.copiedTries.indexOf(test.file.filepath) : -1
+          if (copiable !== -1) claim(`stopped.${copiable}`)
           if (recycle && !exhausted && run.mode === 'planned') {
             // Hands the rest of the chunk back, so another worker still
             // running this file can pick it up this round. It redoes the
