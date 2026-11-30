@@ -17,6 +17,7 @@
     {"file":"src/utils/auth.ts","start":[90,50],"end":[92,3],"mutator":"BlockStatement","replacement":"{}","suite":"pass"},
     {"file":"src/utils/auth.ts","start":[96,21],"end":[96,79],"mutator":"ConditionalExpression","replacement":"true","suite":"pass"},
     {"file":"src/utils/auth.ts","start":[97,21],"end":[97,35],"mutator":"BooleanLiteral","replacement":"opts.password","suite":"fail"},
+    {"file":"src/utils/auth.ts","start":[98,21],"end":[98,80],"mutator":"ConditionalExpression","replacement":"true","suite":"fail"},
     {"file":"src/utils/auth.ts","start":[104,22],"end":[104,51],"mutator":"ObjectLiteral","replacement":"{}","suite":"pass"},
     {"file":"src/utils/auth.ts","start":[106,9],"end":[106,13],"mutator":"BooleanLiteral","replacement":"false","suite":"pass"},
     {"file":"src/utils/auth.ts","start":[146,51],"end":[146,53],"mutator":"StringLiteral","replacement":"\"Stryker was here!\"","suite":"pass"},
