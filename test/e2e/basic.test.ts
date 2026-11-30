@@ -23,6 +23,11 @@ let intake: { type: string; by?: string; why?: string }[] = []
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
 let diceHook: { type: string; hookMutants?: number[] }[] = []
+type Said = { type: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean }
+/** What that run's workers wrote of `latch.test.ts`. */
+let latch: Said[] = []
+/** What that run's workers wrote of `echo.test.ts`. */
+let echo: Said[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -44,6 +49,8 @@ beforeAll(() => {
   intake = lines.filter((line) => line.includes('test/intake.test.ts')).map((line) => JSON.parse(line))
   dice = lines.filter((line) => line.includes('test/dice.test.ts')).map((line) => JSON.parse(line))
   diceHook = lines.filter((line) => line.includes('test/dice-hook.test.ts')).map((line) => JSON.parse(line))
+  latch = lines.filter((line) => line.includes('test/latch.test.ts')).map((line) => JSON.parse(line))
+  echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -55,6 +62,36 @@ describe('running the fixture project', () => {
   // are the same, so only the message shows it.
   it('loses no copy of a worker to what macOS checks in one', () => {
     expect(output).not.toContain('when fork() was called')
+  })
+
+  // Every mutant the test fails on leaves the latch held and ends the process
+  // that tries it. The next goes on in a copy of the process that loaded the
+  // file for them, with no load of its own in between.
+  it.skipIf(!addonTarget())('goes on with the tries a mutant cut short in a copy of the process that loaded the file', () => {
+    const loads = latch.filter((record) => record.type === 'loaded')
+    const own = new Set(loads.map((record) => record.pid))
+    const tried = latch.filter((record) => record.type === 'test' && record.mode === 'planned' && record.stop !== undefined).sort((a, b) => a.at - b.at)
+    const followed = tried.some(
+      (stop, at) =>
+        stop.stop === 'tainted' &&
+        !own.has(stop.pid) &&
+        tried.slice(at + 1).some((next) => next.pid !== stop.pid && !own.has(next.pid) && !loads.some((load) => load.at > stop.at && load.at < next.at)),
+    )
+    expect(followed).toBe(true)
+    expect(statusOf('src/latch.ts', 4, 'true')).toBe('Killed')
+    expect(statusOf('src/latch.ts', 3, '{}')).toBe('Survived')
+    expect(statusOf('src/latch.ts', 8, '{}')).toBe('Survived')
+  })
+
+  // With `if (true)` the test starts a child process in such a copy, whose
+  // clocks stood still: the copy says nothing of that try and ends, and the
+  // file's tries go to a process that loads it.
+  it.skipIf(!addonTarget())('leaves a try that started a child process in a copy of a loaded file unsaid', () => {
+    const withdrawn = echo.filter((record) => record.type === 'test' && record.stop === 'clock')
+    expect(withdrawn.length).toBeGreaterThan(0)
+    expect(echo.filter((record) => record.type === 'early' && record.clock && record.pid === withdrawn[0].pid)).toHaveLength(1)
+    expect(statusOf('src/echo.ts', 4, 'true')).toBe('Survived')
+    expect(statusOf('src/echo.ts', 3, '{}')).toBe('Killed')
   })
 
   // Hosted CI machines have three or four cores; what holds a worker while it waits for another shows there.
@@ -403,8 +440,9 @@ describe('running the fixture project', () => {
     // back; which of the two tests there meets that first differs from run to run. So
     // it is with the test a mutant leaves a level off, and with the one that passes only
     // once the module's timer has turned `early` off: a second run in place finds it
-    // done, and on a slow runner so does the first.
-    const elsewhere = result.nonRepeatableTests.filter((name) => !/^test\/(pool|depth|warm)\.test\.ts/.test(name))
+    // done, and on a slow runner so does the first. The latch's test is taken for one
+    // where a mutant left it held in a worker that had run the tests before it.
+    const elsewhere = result.nonRepeatableTests.filter((name) => !/^test\/(pool|depth|warm|latch)\.test\.ts/.test(name))
     expect(elsewhere.sort()).toEqual([
       'test/sequence.test.ts > starts at one',
       'test/words.test.ts > reads the first word from the start of the file',
