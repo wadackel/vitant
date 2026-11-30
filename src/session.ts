@@ -115,9 +115,9 @@ export interface RoundPlan {
    * Of `copiedTries`, the test files a try of which stopped on a test a
    * mutant left broken in an earlier round: their tries are copied from the
    * round's start. Those of the others are copied only once a try of the
-   * file stops so in this round, from the next process for it on. Where no
-   * test is ever left broken a copy saves nothing and costs one: es-toolkit
-   * `array` was 4 to 7 % slower on a macOS runner with 101 to 114 of them.
+   * file stops so in this round, from the next process for it on. A copy
+   * saves a load only where such a stop follows it, and over 23 scopes 2,564
+   * of 2,795 rounds of a file copied for its tries had none.
    */
   stoppedTries: string[]
   /** Test files of which the round only makes runs of the whole file: no test of theirs is driven, and none still needs its unmutated run. */

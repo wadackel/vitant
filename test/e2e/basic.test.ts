@@ -23,7 +23,7 @@ let intake: { type: string; by?: string; why?: string }[] = []
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
 let diceHook: { type: string; hookMutants?: number[] }[] = []
-type Said = { type: string; file?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean }
+type Said = { type: string; file?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean; whole?: boolean }
 /** What that run's workers wrote of the tests they drove and the files they loaded. */
 let said: Said[] = []
 /** That run's rounds, as the main process wrote them. */
@@ -85,7 +85,7 @@ describe('running the fixture project', () => {
     const roundOf = (at: number) => rounds.find((round) => at > round.startedAt && at <= round.at)?.round ?? Infinity
     const stopped = tried[first]
     // In the round of that first stop, the next process for the file loads it to copy itself.
-    const next = loads.find((load) => load.at > stopped.at && roundOf(load.at) === roundOf(stopped.at))
+    const next = loads.find((load) => !load.whole && load.at > stopped.at && roundOf(load.at) === roundOf(stopped.at))
     expect(next?.template).toBe(true)
     const later = tried.filter((record) => roundOf(record.at) > roundOf(stopped.at))
     expect(later.some((record) => !own.has(record.pid) && record.stop === 'tainted')).toBe(true)
@@ -105,9 +105,9 @@ describe('running the fixture project', () => {
     expect(statusOf('src/echo.ts', 3, '{}')).toBe('Killed')
   })
 
-  // A copy made for a file's tries costs a copy and saves a load only where a
-  // test is left broken: es-toolkit `array` on a macOS runner, with none, was
-  // 4 to 7 % slower for 101 to 114 of them.
+  // A copy made for a file's tries saves a load only where a test is left
+  // broken after it; where none ever is, it is a fork and the page faults of
+  // the tries in it, for nothing.
   it.skipIf(!addonTarget())('tries a file in copies of a loaded process only once a try of it has stopped on a broken test', () => {
     const stopped = new Set(said.filter((record) => record.stop === 'tainted').map((record) => record.file))
     const own = new Set(said.filter((record) => record.type === 'loaded').map((record) => record.pid))
