@@ -1980,7 +1980,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // then no mutant is on and no probe runs. A run another worker of the
         // file has claimed is made there; with every one claimed, a load here
         // would make no copy.
-        this.template = this.hostsTries || jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
+        const forRuns = jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
+        this.template = forRuns || this.hostsTries
         if (this.template) {
           this.takeRoom(file)
           this.waiting = jobs.filter((job) => !job.plain && job.loading && this.open(job))
@@ -1990,7 +1991,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // A copy made while loading is made on the spot, and the count of
           // calls under way that says it may be has to be whole by then.
           if (this.waiting.length > 0) await this.standStill()
-          runtime.a = NO_MUTANT
+          // Loaded for its tries alone, the file is probed as it loads, as by a process that tries without copying itself:
+          // what the probes find there is what the main process learns of the mutants whose code runs while it loads.
+          if (forRuns) runtime.a = NO_MUTANT
           // Node opens its end of the standard streams when they are first
           // used. A file that logs while it loads would look as if it had
           // opened a pipe; these exist in every copy either way.
