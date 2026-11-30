@@ -212,14 +212,14 @@ describe('running the fixture project', () => {
   // end at once, and one that ran out of its time with the probes on never
   // passed, its mutants left with no test.
   it('makes the unmutated run of a test that ran out of its time with the probes on again in a fresh worker, without them', () => {
-    const name = 'takes a checksum in its time'
+    const name = 'mixes the values in its time'
     const overran = tests.filter((record) => record.name === name && record.probedOverran)
     expect(overran.length).toBeGreaterThan(0)
     const passed = tests.filter((record) => record.name === name && record.mode === 'probe' && record.baseline === 'pass')
     expect(passed.length).toBeGreaterThan(0)
     expect(passed.every((record) => !record.probedOverran)).toBe(true)
-    expect(result.neverPassedTests).not.toContain(`test/checksum.test.ts > ${name}`)
-    const mutants = result.mutants.filter((mutant) => mutant.file === 'src/checksum.ts')
+    expect(result.neverPassedTests).not.toContain(`test/mix.test.ts > ${name}`)
+    const mutants = result.mutants.filter((mutant) => mutant.file === 'src/mix.ts')
     expect(mutants.length).toBeGreaterThan(0)
     expect(mutants.map((mutant) => mutant.status)).toEqual(mutants.map(() => 'Killed'))
   })
