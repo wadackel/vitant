@@ -84,6 +84,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+    outputs:
+      report: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Take the report of the bench run
         env:
@@ -91,21 +93,33 @@ jobs:
           RUN: ${{ inputs.report }}
           NAME: bench-${{ inputs.target }}-${{ inputs.scope }}-ubuntu-24.04
         run: |
-          # The long job of bench.yml, excalidraw math's, names its artifact without the job number.
-          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME-1" -D taken || gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME" -D taken
+          # The first job's, of the latest attempt: an earlier attempt's artifact can stay listed after a rerun and be refused.
+          # Without pipefail a page that fails to list would leave the attempts of the pages before it.
+          set -o pipefail
+          attempt=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .name | select(startswith(env.NAME + "-1-")) | ltrimstr(env.NAME + "-1-") | select(test("^[0-9]+$"))' | sort -n | tail -n 1)
+          if [ -n "$attempt" ]; then
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME-1-$attempt" -D taken
+          else
+            # Runs before bench.yml named its artifacts with the attempt, until their artifacts expire; the long job's had no job number.
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME-1" -D taken || gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME" -D taken
+          fi
           mkdir -p report
           # A run of bench.yml's check mutates one share of the scope; truth made from it would hold that share alone.
           node -e 'if (JSON.parse(require("node:fs").readFileSync("taken/vitant.json", "utf8")).shard) throw new Error("the report covers one share of the scope, as a run of the check does: take a full run")'
           cp taken/vitant.json taken/summary.json report/
-      - uses: actions/upload-artifact@v7.0.1
+      - id: upload
+        uses: actions/upload-artifact@v7.0.1
         with:
-          name: truth-report
+          name: truth-report-${{ github.run_attempt }}
           path: report
 
   report:
     if: ${{ !inputs.report && !inputs.probe }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    outputs:
+      report: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -137,9 +151,10 @@ jobs:
           node bench/run.ts "$TARGET" "$SCOPE" --tool vitant --limit 150 || test -f "bench/results/$TARGET-$SCOPE/vitant.json"
           mkdir -p report
           cp "bench/results/$TARGET-$SCOPE/vitant.json" "bench/results/$TARGET-$SCOPE/summary.json" report/
-      - uses: actions/upload-artifact@v7.0.1
+      - id: upload
+        uses: actions/upload-artifact@v7.0.1
         with:
-          name: truth-report
+          name: truth-report-${{ github.run_attempt }}
           path: report
 
   shard:
@@ -170,10 +185,11 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: node bench/setup.ts "$TARGET" > setup.log 2>&1 || { tail -n 80 setup.log; exit 1; }
+      # By the ID its job gave, as listing the run's artifacts for the latest attempt's would take a token this job, which runs the target's code, does not hold.
       - uses: actions/download-artifact@v8.0.2
         if: ${{ !inputs.probe }}
         with:
-          name: truth-report
+          artifact-ids: ${{ needs.take.outputs.report || needs.report.outputs.report }}
           path: report
       # A mutant is written where the report says, whatever stands there: a report of other sources would be judged in the wrong places.
       - name: Check the report is of the sources set up here
@@ -237,7 +253,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ !cancelled() && inputs.probe }}
         with:
-          name: truth-probe-${{ matrix.shard }}
+          name: truth-probe-${{ matrix.shard }}-${{ github.run_attempt }}
           path: probes
       - name: Make ground truth for shard ${{ matrix.shard }}
         if: ${{ !inputs.probe }}
@@ -258,14 +274,18 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ !cancelled() && !inputs.probe }}
         with:
-          name: truth-part-${{ matrix.shard }}
+          name: truth-part-${{ matrix.shard }}-${{ github.run_attempt }}
           path: parts
 
   merge:
-    needs: [plan, shard]
+    needs: [plan, take, report, shard]
     # Explicit, as the skipped one of take and report would otherwise skip it; every share has to have succeeded.
     if: ${{ !cancelled() && !inputs.probe && needs.shard.result == 'success' }}
     runs-on: ubuntu-24.04
+    # To list the run's artifacts for each share's latest attempt; this job runs none of the target's code.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -281,11 +301,21 @@ jobs:
         run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: truth-report
+          artifact-ids: ${{ needs.take.outputs.report || needs.report.outputs.report }}
           path: report
+      # The listing comes from the workflow's own commit: `ref` may name one older than `bench/ci.ts artifacts`.
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: workflow
+          sparse-checkout: bench
+          persist-credentials: false
+      - id: parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node workflow/bench/ci.ts artifacts 'truth-part-*'
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: truth-part-*
+          artifact-ids: ${{ steps.parts.outputs.ids }}
           path: parts
           merge-multiple: true
       - name: Merge
@@ -310,5 +340,5 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ !cancelled() }}
         with:
-          name: truth-${{ inputs.target }}-${{ inputs.scope }}
+          name: truth-${{ inputs.target }}-${{ inputs.scope }}-${{ github.run_attempt }}
           path: merged

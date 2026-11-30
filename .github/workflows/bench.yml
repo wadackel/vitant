@@ -252,7 +252,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-${{ matrix.runner }}-${{ matrix.job }}
+          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-${{ matrix.runner }}-${{ matrix.job }}-${{ github.run_attempt }}
           path: bench/results/${{ matrix.bench.target }}-${{ matrix.bench.scope }}
 
   long:
@@ -297,5 +297,6 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-ubuntu-24.04
+          # Named as the first job of a scope is, which truth.yml's take finds without telling the two apart.
+          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-ubuntu-24.04-1-${{ github.run_attempt }}
           path: bench/results/${{ matrix.bench.target }}-${{ matrix.bench.scope }}
