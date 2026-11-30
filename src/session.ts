@@ -117,7 +117,8 @@ export interface RoundPlan {
    * round's start. Those of the others are copied only once a try of the
    * file stops so in this round, from the next process for it on. A copy
    * saves a load only where such a stop follows it, and over 23 scopes 2,564
-   * of 2,795 rounds of a file copied for its tries had none.
+   * of 2,795 rounds in which a file would have been copied for its tries had
+   * none.
    */
   stoppedTries: string[]
   /** Test files of which the round only makes runs of the whole file: no test of theirs is driven, and none still needs its unmutated run. */
