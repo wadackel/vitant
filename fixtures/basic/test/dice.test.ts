@@ -11,12 +11,18 @@ it('a die of one side always shows one', () => {
 
 // A mock in place of `Math.random` makes the draws the test's own: with
 // `/` the face is the same for this one every time, and the run without the
-// mutant may clear it. Restoring the mock puts back what was there.
+// mutant may clear it. Restoring the mock puts back what was there. A
+// restore after the assertion is skipped by every mutant the assertion
+// fails on, and the run without it that follows then starts with the mock
+// in place and fails: the test would be taken for one that cannot be re-run.
 it('a die of two sides shows one for the lowest draw', () => {
   const before = Math.random
   const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-  expect(roll(2)).toBe(1)
-  random.mockRestore()
+  try {
+    expect(roll(2)).toBe(1)
+  } finally {
+    random.mockRestore()
+  }
   expect(Math.random).toBe(before)
 })
 
