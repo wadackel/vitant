@@ -102,9 +102,10 @@ export interface RoundPlan {
    */
   handed: string[]
   /**
-   * Of `handed`, the test files whose copy loads the file and copies itself
+   * Of `handed`, the test files whose copy may load the file and copy itself
    * again for its tries, so that a test a mutant leaves broken costs a copy
-   * of the loaded file and not another load of it. Not a file a copy ended
+   * of the loaded file and not another load of it; when it does is
+   * `stoppedTries`'s to say. Not a file a copy ended
    * over, one that leaves something open while it loads, or one whose tests
    * read a clock of another process or thread, which a copy whose clocks
    * stood still for the copies before it would disagree with.

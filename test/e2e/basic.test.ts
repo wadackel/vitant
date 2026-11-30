@@ -23,7 +23,7 @@ let intake: { type: string; by?: string; why?: string }[] = []
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
 let diceHook: { type: string; hookMutants?: number[] }[] = []
-type Said = { type: string; file?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean }
+type Said = { type: string; file?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean }
 /** What that run's workers wrote of the tests they drove and the files they loaded. */
 let said: Said[] = []
 /** That run's rounds, as the main process wrote them. */
@@ -72,20 +72,23 @@ describe('running the fixture project', () => {
 
   // Every mutant the test fails on leaves the latch held and ends the process
   // that tries it. Until one has, the file's tries are made in processes that
-  // load it, where a copy made for them would save nothing; in the rounds
-  // after, in copies of a process that loaded the file for them, with no load
-  // of their own.
+  // load it, where a copy made for them would save nothing; from the next
+  // process for the file on, in copies of a process that loaded it for them,
+  // with no load of their own.
   it.skipIf(!addonTarget())('goes on with the tries a mutant cut short in a copy of the process that loaded the file', () => {
-    const own = new Set(latch.filter((record) => record.type === 'loaded').map((record) => record.pid))
+    const loads = latch.filter((record) => record.type === 'loaded').sort((a, b) => a.at - b.at)
+    const own = new Set(loads.map((record) => record.pid))
     const tried = latch.filter((record) => record.type === 'test' && record.mode === 'planned' && !record.copied).sort((a, b) => a.at - b.at)
     const first = tried.findIndex((record) => record.stop === 'tainted')
     expect(first).not.toBe(-1)
     expect(tried.slice(0, first + 1).filter((record) => !own.has(record.pid))).toEqual([])
     const roundOf = (at: number) => rounds.find((round) => at > round.startedAt && at <= round.at)?.round ?? Infinity
-    const later = tried.filter((record) => roundOf(record.at) > roundOf(tried[first].at))
-    expect(later.length).toBeGreaterThan(0)
-    expect(later.filter((record) => own.has(record.pid))).toEqual([])
-    expect(later.some((record) => record.stop === 'tainted')).toBe(true)
+    const stopped = tried[first]
+    // In the round of that first stop, the next process for the file loads it to copy itself.
+    const next = loads.find((load) => load.at > stopped.at && roundOf(load.at) === roundOf(stopped.at))
+    expect(next?.template).toBe(true)
+    const later = tried.filter((record) => roundOf(record.at) > roundOf(stopped.at))
+    expect(later.some((record) => !own.has(record.pid) && record.stop === 'tainted')).toBe(true)
     expect(statusOf('src/latch.ts', 4, 'true')).toBe('Killed')
     expect(statusOf('src/latch.ts', 3, '{}')).toBe('Survived')
     expect(statusOf('src/latch.ts', 8, '{}')).toBe('Survived')
