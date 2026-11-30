@@ -94,12 +94,14 @@ jobs:
           NAME: bench-${{ inputs.target }}-${{ inputs.scope }}-ubuntu-24.04
         run: |
           # The first job's, of the latest attempt: an earlier attempt's artifact can stay listed after a rerun and be refused.
+          # Without pipefail a page that fails to list would leave the attempts of the pages before it.
+          set -o pipefail
           attempt=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
             --jq '.artifacts[] | select(.expired | not) | .name | select(startswith(env.NAME + "-1-")) | ltrimstr(env.NAME + "-1-") | select(test("^[0-9]+$"))' | sort -n | tail -n 1)
           if [ -n "$attempt" ]; then
             gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME-1-$attempt" -D taken
           else
-            # Runs before bench.yml named its artifacts with the attempt; the long job's had no job number.
+            # Runs before bench.yml named its artifacts with the attempt, until their artifacts expire; the long job's had no job number.
             gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME-1" -D taken || gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME" -D taken
           fi
           mkdir -p report
@@ -301,10 +303,16 @@ jobs:
         with:
           artifact-ids: ${{ needs.take.outputs.report || needs.report.outputs.report }}
           path: report
+      # The listing comes from the workflow's own commit: `ref` may name one older than `bench/ci.ts artifacts`.
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: workflow
+          sparse-checkout: bench
+          persist-credentials: false
       - id: parts
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node bench/ci.ts artifacts 'truth-part-*'
+        run: node workflow/bench/ci.ts artifacts 'truth-part-*'
       - uses: actions/download-artifact@v8.0.2
         with:
           artifact-ids: ${{ steps.parts.outputs.ids }}
