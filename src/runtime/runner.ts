@@ -1748,6 +1748,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private template = false
     /** This process loads the file with no mutant on, to be copied for its tries once it has, see `handTries`. */
     private hostsTries = false
+    /** Of a process that loads the file to be copied, whether it is for runs of the whole file and not for its tries alone. */
+    private forRuns = false
     /** This process holds room for what it takes on as it runs the file, see `takeRoom`. */
     private roomTaken = false
     private heldBeforeLoad = new Map<string, number>()
@@ -1956,6 +1958,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       else if (plan?.exclusive.includes(file)) await alone(file)
       const plain = jobs.find((job) => job.plain && this.open(job) && claim(`whole.${job.id}`))
       this.hostsTries = !plain && this.triesHere(file)
+      this.forRuns = false
       let settled: boolean | undefined
       if (plain) {
         // The two halves of a pair are to start at once, and one held back would not meet the other.
@@ -1980,11 +1983,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // then no mutant is on and no probe runs. A run another worker of the
         // file has claimed is made there; with every one claimed, a load here
         // would make no copy.
-        const forRuns = jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
-        this.template = forRuns || this.hostsTries
+        this.forRuns = jobs.some((job) => !job.plain && (!job.early || job.loading) && this.open(job) && !claimed(`whole.${job.id}`))
+        this.template = this.forRuns || this.hostsTries
         if (this.template) {
           this.takeRoom(file)
-          this.waiting = jobs.filter((job) => !job.plain && job.loading && this.open(job))
+          // Loaded for its tries alone, it loads as a process that tries without copying itself does, with no copy as a module begins.
+          this.waiting = this.forRuns ? jobs.filter((job) => !job.plain && job.loading && this.open(job)) : []
           this.unpaused = false
           this.threadsBeforeLoad = await threadsOnceThePoolRuns()
           this.threaded = false
@@ -1993,7 +1997,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if (this.waiting.length > 0) await this.standStill()
           // Loaded for its tries alone, the file is probed as it loads, as by a process that tries without copying itself:
           // what the probes find there is what the main process learns of the mutants whose code runs while it loads.
-          if (forRuns) runtime.a = NO_MUTANT
+          if (this.forRuns) runtime.a = NO_MUTANT
           // Node opens its end of the standard streams when they are first
           // used. A file that logs while it loads would look as if it had
           // opened a pipe; these exist in every copy either way.
@@ -2512,8 +2516,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const putOff = new Set(frozen.map(([timer]) => timer))
         const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
         // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
-        const jobs = plan?.whole[this.wholeFile!] ?? []
-        if (shares && jobs.length > 0) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
+        if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
