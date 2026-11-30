@@ -24,15 +24,15 @@ function slower(): number {
   return instrumented / copy
 }
 
-// Runs out of its time only with the tool's probes on (29 to 32 times the
-// copy on an Apple M6, beside busy loops too; 1.0 to 2.4 without them), and
-// ends at once on a signal already aborted, as Effect's tests do. Integers
-// only: a mutant of `*` or `%` tried earlier leaves the loop computing
-// floats, and a run without probes after it went over the limit on musl.
+// Runs out of its time only with the tool's probes on (31 to 123 times the
+// copy on the seven CI targets, 0.8 to 4.7 without them, the most on x64
+// macOS and Windows), and ends at once on a signal already aborted, as
+// Effect's tests do. Integers only: a mutant of `*` or `%` tried earlier
+// leaves the loop on floats, and a run without probes then timed out on musl.
 it('mixes the values in its time', async ({ signal }) => {
   signal?.throwIfAborted()
   // Before the timing, so that a mutant that changes the value fails here
   // whatever it does to the speed of the loop.
   expect(mix(Array.from({ length: 40 }, (_, i) => i + 1))).toBe(184433)
-  if (slower() > 8) await new Promise((resolve) => setTimeout(resolve, 1500))
+  if (slower() > 12) await new Promise((resolve) => setTimeout(resolve, 1500))
 }, 1000)
