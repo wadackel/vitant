@@ -36,7 +36,11 @@ export interface SessionConfig {
 export interface RoundPlan {
   /** Test files whose workers run the tests they do not drive once, unmutated, instead of skipping them. */
   replay: string[]
-  /** Tests whose unmutated run failed while the tests before them had run; another such failure is final. */
+  /**
+   * Tests whose unmutated run failed while the tests before them had run;
+   * another such failure is final, unless it followed an attempt with the
+   * probes on that ran out of the test's time in the same worker.
+   */
   retried: string[]
   /**
    * Tests whose unmutated run is made with the probes off from its first
