@@ -185,6 +185,8 @@ interface TestRun {
    * out of the test's time with them on.
    */
   unprobed?: boolean
+  /** That attempt followed one with the probes on that ran out of the test's time in this worker. */
+  overran?: boolean
   /** `draws()` as the unmutated attempt began. */
   drawsBefore?: number
   /**
@@ -1160,6 +1162,7 @@ const hookMutants = new Uint8Array(config.mutantCount)
 let loaded = false
 let plan: RoundPlan | undefined
 let retried = new Set<string>()
+let unprobedTests = new Set<string>()
 let replayFiles = new Set<string>()
 let probed = new Set<string>()
 
@@ -1171,6 +1174,7 @@ function loadRound(): void {
   config = JSON.parse(fs.readFileSync(paths.config, 'utf8'))
   plan = fs.existsSync(paths.plan) ? JSON.parse(fs.readFileSync(paths.plan, 'utf8')) : undefined
   retried = new Set(plan?.retried)
+  unprobedTests = new Set(plan?.unprobed)
   replayFiles = new Set([...(plan?.replay ?? []), ...Object.keys(plan?.probe ?? {})])
   probed = new Set(Object.values(plan?.probe ?? {}).flat())
 }
@@ -2721,6 +2725,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         return
       }
+      if (unprobedTests.has(test.id)) run.unprobed = true
       this.admitted.set(test.id, run)
       // Vitest reads `repeats` once, before the first run, when the number of
       // mutants to try is still unknown; the loop is ended from
@@ -2868,6 +2873,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.attempts = 1
           run.startedAt = preciseNow()
           run.drawsBefore = draws()
+          if (run.unprobed) runtime.a = NO_MUTANT
           this.limitUnmutated(test)
           return super.onBeforeTryTask?.(test, options)
         }
@@ -2935,6 +2941,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // nothing would end that, and a worker that is silent for a minute
       // is given up on by Vitest without being stopped.
       if (run.attempt === 'control') {
+        // What the probes see here is thrown away, and with them on the
+        // test ran out of its time.
+        if (run.unprobed) runtime.a = NO_MUTANT
         heartbeat()
         beatMutant[0] = run.mutant
         beatMutant[1] = 0
@@ -3475,6 +3484,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // one it could be changed by.
       if (run.attempt === 'baseline' && failed && !run.unprobed && /^Test timed out in \d+ms/.test(error ?? '')) {
         run.unprobed = true
+        run.overran = true
         this.upset = true
       } else if (run.attempt === 'baseline') {
         run.baselineMs = preciseNow() - run.startedAt
@@ -3485,7 +3495,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.baselineError = error
           // Earlier mutant runs in this worker, or skipped tests, may be what
           // broke the test. A fresh worker replays the tests before it instead.
-          run.baselineRetry = !(replayed && retried.has(test.id))
+          // One made again after an attempt ran out of its time meets what
+          // that attempt left: Vitest aborts the test's signal for good, and
+          // Effect's tests end at once on such a signal. The fresh worker
+          // makes it with the probes off from the start.
+          run.baselineRetry = run.overran === true || !(replayed && retried.has(test.id))
         } else {
           run.drew = draws() !== run.drawsBefore
           const all = (reached: { sites: number[]; mutants: number[] }) =>
@@ -3641,6 +3655,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         baselineLoops: run.baselineLoops,
         baselineError: run.baselineError,
         baselineRetry: run.baselineRetry,
+        probedOverran: run.overran,
         nonRepeatable: run.nonRepeatable,
         needsReplay: run.needsReplay,
         replayed: replays(test.file.filepath),

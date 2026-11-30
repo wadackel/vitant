@@ -14,7 +14,7 @@ let result: RunResult
 /** What that run and its workers wrote. */
 let output = ''
 /** What each worker of that run said of the tests it drove. */
-let tests: { file: string; id: string; name: string; baseline?: string; nonRepeatable?: boolean; needsReplay?: boolean }[] = []
+let tests: { file: string; id: string; name: string; mode?: string; baseline?: string; nonRepeatable?: boolean; needsReplay?: boolean; probedOverran?: boolean }[] = []
 /** The test file of each run of that run made again in a worker started for it, its copy having ended without a verdict. */
 let lost: string[] = []
 /** What that run's workers wrote of `intake.test.ts`. */
@@ -205,6 +205,23 @@ describe('running the fixture project', () => {
     const hooked = diceHook.filter((record) => record.type === 'file')
     expect(hooked.length).toBeGreaterThan(0)
     expect(hooked.some((record) => record.hookMutants?.includes(divided.id))).toBe(true)
+  })
+
+  // Vitest aborts the signal of a test that runs out of its time and hands
+  // the same one to every later attempt in the process: Effect's tests then
+  // end at once, and one that ran out of its time with the probes on never
+  // passed, its mutants left with no test.
+  it('makes the unmutated run of a test that ran out of its time with the probes on again in a fresh worker, without them', () => {
+    const name = 'mixes the values in its time'
+    const overran = tests.filter((record) => record.name === name && record.probedOverran)
+    expect(overran.length).toBeGreaterThan(0)
+    const passed = tests.filter((record) => record.name === name && record.mode === 'probe' && record.baseline === 'pass')
+    expect(passed.length).toBeGreaterThan(0)
+    expect(passed.every((record) => !record.probedOverran)).toBe(true)
+    expect(result.neverPassedTests).not.toContain(`test/mix.test.ts > ${name}`)
+    const mutants = result.mutants.filter((mutant) => mutant.file === 'src/mix.ts')
+    expect(mutants.length).toBeGreaterThan(0)
+    expect(mutants.map((mutant) => mutant.status)).toEqual(mutants.map(() => 'Killed'))
   })
 
   it('separates code no test reaches from code that only runs at import', () => {

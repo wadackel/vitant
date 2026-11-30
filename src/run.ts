@@ -337,6 +337,8 @@ interface TestRecord {
   timeoutCauses?: string[]
   /** The one run a copy gave the test ended at Vitest's limit for a test. */
   overran?: boolean
+  /** The unmutated attempt ran out of the test's time with the probes on, and was made again without them in the same worker. */
+  probedOverran?: boolean
   survived: number[]
   /** Mutants the test failed with and then failed without: a lead, like a failure the test did not repeat without the mutant. */
   suspected?: number[]
@@ -711,6 +713,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const tests = new Map<string, TestState>()
   const replay = new Set<string>()
   const retried = new Set<string>()
+  const unprobed = new Set<string>()
   const finished = new Map<string, string[][]>()
   /** Per test file, the shortest complete run of it, from taking it on to its end. */
   const fileWall = new Map<string, number>()
@@ -988,6 +991,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         test.failed = true
       }
       if (record.replayed) retried.add(record.id)
+      if (record.probedOverran) unprobed.add(record.id)
       replay.add(record.file)
     } else {
       test.done = true
@@ -1257,7 +1261,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1567,6 +1571,7 @@ function planPhase(
   const plan: RoundPlan = {
     replay: [...status.replay],
     retried: [...status.retried],
+    unprobed: [...status.unprobed],
     tests: {},
     tryOn,
     probe: {},
