@@ -15,8 +15,8 @@ let result: RunResult
 let output = ''
 /** What each worker of that run said of the tests it drove. */
 let tests: { file: string; id: string; name: string; mode?: string; baseline?: string; nonRepeatable?: boolean; needsReplay?: boolean; probedOverran?: boolean }[] = []
-/** The test file of each run of that run made again in a worker started for it, its copy having ended without a verdict. */
-let lost: string[] = []
+/** Each run of that run made again in a worker started for it, its copy having ended without a verdict: its test file, and how the copy ended. */
+let lost: { file: string; lost?: string }[] = []
 /** What that run's workers wrote of `intake.test.ts`. */
 let intake: { type: string; by?: string; why?: string }[] = []
 /** What that run's workers wrote of `dice.test.ts`. */
@@ -48,8 +48,8 @@ beforeAll(() => {
   const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
   const lines = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
   tests = lines.filter((line) => line.includes('"type":"test"')).map((line) => JSON.parse(line))
-  lost = lines.filter((line) => line.includes('"type":"plain"')).map((line) => JSON.parse(line) as { file: string; memory?: boolean })
-    .filter((record) => !record.memory).map((record) => record.file)
+  lost = lines.filter((line) => line.includes('"type":"plain"')).map((line) => JSON.parse(line) as { file: string; memory?: boolean; lost?: string })
+    .filter((record) => !record.memory)
   intake = lines.filter((line) => line.includes('test/intake.test.ts')).map((line) => JSON.parse(line))
   dice = lines.filter((line) => line.includes('test/dice.test.ts')).map((line) => JSON.parse(line))
   diceHook = lines.filter((line) => line.includes('test/dice-hook.test.ts')).map((line) => JSON.parse(line))
@@ -145,12 +145,15 @@ describe('running the fixture project', () => {
     expect(runs['copied while loading']).toBeGreaterThan(0)
     expect(runs['copied after load']).toBeGreaterThan(0)
     // A copy that ends without a verdict is run again in a worker started for
-    // it: the one `guard.ts` ends with SIGKILL in every run, and now and then
-    // another on a busy machine. A copy not made because the mutant's code
-    // ran while it waited, as `queue-ready.ts`'s chain of promises makes it,
-    // is none, though its run was claimed: it is made before the file loads.
-    expect(runs.lost).toBeLessThan(3)
-    expect(lost.filter((file) => file.endsWith('test/queue.test.ts'))).toEqual([])
+    // it: the one `guard.ts` ends with SIGKILL in every run, and on macOS now
+    // and then one made without V8's compiled code, which faults before its
+    // first heartbeat (design.md, item 13). A copy not made because the
+    // mutant's code ran while it waited, as `queue-ready.ts` makes it, is
+    // none, though its run was claimed: it is made before the file loads.
+    const faulted = lost.filter((record) => process.platform === 'darwin' && /^signal (10|11) after 0 beats$/.test(record.lost ?? ''))
+    expect(runs.lost - faulted.length).toBeLessThan(3)
+    expect(faulted.length).toBeLessThan(3)
+    expect(lost.filter((record) => !faulted.includes(record) && record.file.endsWith('test/queue.test.ts'))).toEqual([])
     // What is left to workers started for the run: mutants that block or end
     // the process, and the runs made alone, four of them for `delay.ts`; the
     // count varies by a few between runs.

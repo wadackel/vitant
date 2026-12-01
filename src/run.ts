@@ -612,6 +612,11 @@ interface PlainRecord {
   mutant: number
   /** It was stopped for the memory it held, which says nothing of the suite. */
   memory?: boolean
+  /** How a copy that ended without a verdict ended, as `lostHow` in `native/src/lib.rs` says: `signal 11 after 0 beats`, `still`. */
+  lost?: string
+  by?: keyof WholeRuns
+  /** How long that copy lasted. */
+  ms?: number
 }
 
 /** A copy of a worker that had been handed a test file ended with no mutant on and without getting through it. */

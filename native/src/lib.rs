@@ -669,6 +669,22 @@ pub fn held_peak() -> f64 {
     f64::from_bits(PEAK.load(Ordering::Relaxed))
 }
 
+/// How the copy `supervise` last waited for ended where it was `Lost`: the
+/// code it exited with, the signal that ended it or the error `waitpid`
+/// gave, each with how many heartbeats it had made, or `still` where it was
+/// stopped for sitting still.
+static LOST_HOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn set_lost_how(how: String) {
+    *LOST_HOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = how;
+}
+
+/// See `LOST_HOW`.
+#[napi]
+pub fn lost_how() -> String {
+    LOST_HOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 /// Waits for a copy to end, without running this process's event loop: a
 /// message on a channel both share has to reach the copy. The copy has no
 /// thread to watch it, so the watching is done here.
@@ -701,7 +717,20 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             if WEIGHED_BY_COPY {
                 peak = f64::from_bits(shared.held.load(Ordering::Relaxed));
             }
-            break if ended == pid && wrote { Ended::Done } else { Ended::Lost };
+            if ended == pid && wrote {
+                break Ended::Done;
+            }
+            let how = if ended != pid {
+                format!("waitpid {}", std::io::Error::last_os_error())
+            } else if libc::WIFEXITED(status) {
+                format!("exited {}", libc::WEXITSTATUS(status))
+            } else if libc::WIFSIGNALED(status) {
+                format!("signal {}", libc::WTERMSIG(status))
+            } else {
+                format!("status {status}")
+            };
+            set_lost_how(format!("{how} after {} beats", shared.beats.load(Ordering::Relaxed)));
+            break Ended::Lost;
         }
         std::thread::sleep(Duration::from_millis(2));
         if checked.elapsed() < Duration::from_millis(20) {
@@ -746,6 +775,7 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             beat_cpu = cpu;
         } else if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
             stop(pid);
+            set_lost_how("still".to_owned());
             break Ended::Lost;
         }
     };
