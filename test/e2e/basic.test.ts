@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { basicRunMs, runBasic } from '../helpers/basic.ts'
 import { createE2E, root } from '../helpers/e2e.ts'
+import { faultedBeforeBeat } from '../helpers/lost.ts'
 import { addonTarget } from '../../src/platform.ts'
 import type { MutantResult, RunResult } from '../../src/run.ts'
 
@@ -150,7 +151,7 @@ describe('running the fixture project', () => {
     // first heartbeat (design.md, item 13). A copy not made because the
     // mutant's code ran while it waited, as `queue-ready.ts` makes it, is
     // none, though its run was claimed: it is made before the file loads.
-    const faulted = lost.filter((record) => process.platform === 'darwin' && /^signal (10|11) after 0 beats$/.test(record.lost ?? ''))
+    const faulted = lost.filter((record) => faultedBeforeBeat(record))
     expect(runs.lost - faulted.length).toBeLessThan(3)
     expect(faulted.length).toBeLessThan(3)
     expect(lost.filter((record) => !faulted.includes(record) && record.file.endsWith('test/queue.test.ts'))).toEqual([])
