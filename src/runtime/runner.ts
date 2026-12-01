@@ -589,6 +589,8 @@ interface Cloner {
   fork(lock: number, room?: Room): number
   /** What the copy `supervise` last waited for held that no other process shares, in bytes: the most it was seen to, or on macOS what it held as it ended. */
   heldPeak(): number
+  /** How the copy `supervise` last waited for ended where it was lost: `exited <code>`, `signal <number>` or `waitpid <error>`, each with `after <n> beats`, or `still`. */
+  lostHow(): string
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
   pid(): number
@@ -2240,7 +2242,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       } else if (ended === cloner!.Ended.Lost) {
         // The copy ended without a verdict, by this process's hand or its
         // own. Whatever it was, a worker started for the job alone decides.
-        emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant })
+        emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant, by, lost: cloner!.lostHow(), ms: preciseNow() - copiedAt })
       }
       return false
     }

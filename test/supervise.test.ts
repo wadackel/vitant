@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { addonTarget } from '../src/platform.ts'
+import { faultedBeforeBeat } from './helpers/lost.ts'
 
 const target = addonTarget()
 const addon = target && path.join(import.meta.dirname, `../build/fork.${target.name}.node`)
@@ -26,6 +27,20 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     const result = watch(768, 0)
     expect(result.stdout.trim(), result.stderr).toBe('Done')
   }, 90_000)
+
+  // What the record of a lost run says, from the addon itself, against what the basic e2e leaves out of its count.
+  const lost = (signal: string, beats: number): string =>
+    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'lost.mjs'), addon!, signal, String(beats)], { encoding: 'utf8' }).stdout.trim()
+
+  it('says a copy that faulted before its first heartbeat did, and one that faulted later or was killed did not', () => {
+    // SIGBUS is 10 only on macOS, where alone such faults are left out.
+    const cases = [['SIGSEGV', 0, true], ['SIGSEGV', 2, false], ['SIGKILL', 0, false], ...(process.platform === 'darwin' ? [['SIGBUS', 0, true] as const] : [])] as const
+    for (const [signal, beats, before] of cases) {
+      const record = { lost: lost(signal, beats) }
+      expect(record.lost).toMatch(/^signal \d+ after \d+ beats$/)
+      expect(faultedBeforeBeat(record, 'darwin'), `${signal} after ${beats}: ${record.lost}`).toBe(before)
+    }
+  }, 30_000)
 
   const host = (mode: string): string =>
     spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'host.mjs'), addon!, mode], { encoding: 'utf8' }).stdout.trim()
