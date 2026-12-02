@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       check:
-        description: Check that every target this workflow lists still sets up and starts - this tool alone over a share of each scope on Linux, whatever tools, runs, runners and jobs say
+        description: Check that every target this workflow lists still sets up and starts - this tool alone over a share of each scope on Linux, whatever tools, runs, runners, jobs and shards say
         type: boolean
         default: false
       tools:
@@ -41,6 +41,9 @@ on:
       jobs:
         description: Jobs each scope is run in, each making its own runs; the applications take hours a run
         default: '1'
+      shards:
+        description: Shares to deal each scope's mutated files over, each run in a job of its own by this tool alone (--shard i/n), for a scope one job cannot finish; refused with stryker. A share's time never compares with StrykerJS's. Empty runs every file in one job
+        default: ''
       slots:
         description: macOS jobs of every bench run together that may run at once, out of the five the account runs; the rest stay free for pull requests
         default: '2'
@@ -57,7 +60,7 @@ permissions:
 # One group for every manual run would discard measurements of other commits or scopes.
 # The list of flaky files stays out: a group's name has a length limit, and only names their targets.
 concurrency:
-  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.flaky != '' }}-${{ inputs.flaky_only }}
+  group: bench-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check }}-${{ inputs.tools }}-${{ inputs.ref }}-${{ inputs.only }}-${{ inputs.base }}-${{ inputs.runners }}-${{ inputs.jobs }}-${{ inputs.shards }}-${{ inputs.flaky != '' }}-${{ inputs.flaky_only }}
   cancel-in-progress: true
 
 jobs:
@@ -75,6 +78,8 @@ jobs:
           ONLY: ${{ inputs.only }}
           RUNNERS: ${{ inputs.check && 'ubuntu-24.04' || inputs.runners || 'ubuntu-24.04 macos-15' }}
           JOBS: ${{ inputs.check && '1' || inputs.jobs || '1' }}
+          SHARDS: ${{ !inputs.check && !inputs.flaky && inputs.shards || '1' }}
+          TOOLS: ${{ inputs.tools }}
           SLOTS: ${{ inputs.slots || '2' }}
           ALL: |
             ufo all
@@ -145,24 +150,30 @@ jobs:
             const bench = all.filter(([target]) => only.length === 0 || only.includes(target)).map(([target, scope, minutes]) => ({ target, scope, minutes: Number(minutes ?? 15) }))
             const runners = process.env.RUNNERS.split(/\s+/).filter(Boolean)
             const jobs = Array.from({ length: Number(process.env.JOBS) }, (_, i) => i + 1)
+            const count = Number(process.env.SHARDS || 1)
+            if (!Number.isInteger(count) || count < 1 || count > 64) throw new Error(`shards must be a whole number from 1 to 64, not ${process.env.SHARDS}`)
+            const tools = process.env.TOOLS === "both" ? ["stryker", "vitant"] : process.env.TOOLS.split(",")
+            if (count > 1 && tools.includes("stryker")) throw new Error("shards: StrykerJS would mutate every file while this tool mutates a share of them; leave stryker out of tools")
+            const shards = count > 1 ? Array.from({ length: count }, (_, i) => ({ index: i + 1, count })) : [null]
             const slots = Number(process.env.SLOTS)
             if (!Number.isInteger(slots) || slots < 1) throw new Error(`slots must be a whole number of at least 1, not ${process.env.SLOTS}`)
-            const include = runners.flatMap((runner) => bench.flatMap(({ target, scope, minutes }) => jobs.map((job) => ({ runner, bench: { target, scope }, job, slot: 0, minutes }))))
+            // The minutes of a share are taken as an even part of the scope, though the shares even out mutants, not minutes.
+            const include = runners.flatMap((runner) => bench.flatMap(({ target, scope, minutes }) => jobs.flatMap((job) => shards.map((shard) => ({ runner, bench: { target, scope }, job, ...(shard && { shard }), slot: 0, minutes: minutes / count })))))
             const load = Array(slots).fill(0)
-            const count = Array(slots).fill(0)
+            const waiting = Array(slots).fill(0)
             for (const entry of include.filter((entry) => entry.runner.startsWith("macos")).sort((a, b) => b.minutes - a.minutes)) {
               const slot = load.indexOf(Math.min(...load))
               load[slot] += entry.minutes
-              count[slot]++
+              waiting[slot]++
               entry.slot = slot + 1
             }
             // A concurrency group keeps at most 100 jobs waiting, over every run, and cancels any beyond.
-            if (Math.max(...count) > 100) throw new Error(`${Math.max(...count)} macOS jobs would wait for one slot, over the 100 a concurrency group keeps; raise slots or run fewer`)
+            if (Math.max(...waiting) > 100) throw new Error(`${Math.max(...waiting)} macOS jobs would wait for one slot, over the 100 a concurrency group keeps; raise slots or run fewer`)
             console.log("matrix=" + JSON.stringify({ include: include.map(({ minutes, ...entry }) => entry) }))
           ' >> "$GITHUB_OUTPUT"
 
   run:
-    name: ${{ matrix.bench.target }} ${{ matrix.bench.scope }} (${{ matrix.runner }}, ${{ matrix.job }})
+    name: ${{ matrix.bench.target }} ${{ matrix.bench.scope }} (${{ matrix.runner }}, ${{ matrix.job }}${{ matrix.shard && format(', shard {0}/{1}', matrix.shard.index, matrix.shard.count) || '' }})
     needs: plan
     runs-on: ${{ matrix.runner }}
     # StrykerJS took 315 minutes on actual on macOS.
@@ -214,9 +225,9 @@ jobs:
           VITANT_BASE: ${{ inputs.base && format('{0}/base', github.workspace) || '' }}
           TOOLS: ${{ inputs.check && 'vitant' || inputs.tools || 'vitant' }}
           RUNS: ${{ inputs.check && '1' || inputs.runs || '1' }}
-          # A share of the files rather than none: with no mutant this tool ends before it starts Vitest.
+          # The check's share of the files rather than none: with no mutant this tool ends before it starts Vitest.
           # The first share is never empty, holding the file with the most mutants.
-          SHARD: ${{ inputs.check && '1/64' || '' }}
+          SHARD: ${{ inputs.check && '1/64' || matrix.shard && format('{0}/{1}', matrix.shard.index, matrix.shard.count) || '' }}
           # On Linux, the longest run of this tool but actual's, freelens's, headlamp's and fast-check's, one that starts a worker for every run of a file, took 106 minutes; actual's took 185 on an EPYC 7763, freelens's 133, headlamp's 131 and fast-check's 119. On macOS immich services' took 193, freelens's 200, and headlamp's 268 to past 345 with three workers and 231 and 257, twice past 345, with the two its target gives this tool on three processors. Each of these sets a limit of its own; on macOS headlamp's run does not always end within its 300 minutes, nor within a job's six hours with a longer one.
           LIMIT: ${{ inputs.limit || '150' }}
           FLAKY: ${{ !inputs.check && inputs.flaky || '' }}
@@ -252,11 +263,14 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-${{ matrix.runner }}-${{ matrix.job }}-${{ github.run_attempt }}
+          # A share's name does not end in the job and the attempt alone, which truth.yml's take looks for: it holds no whole report.
+          name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-${{ matrix.runner }}-${{ matrix.job }}-${{ matrix.shard && format('shard-{0}-of-{1}-', matrix.shard.index, matrix.shard.count) || '' }}${{ github.run_attempt }}
           path: bench/results/${{ matrix.bench.target }}-${{ matrix.bench.scope }}
 
   long:
     name: ${{ matrix.bench.target }} ${{ matrix.bench.scope }} (ubuntu-24.04)
+    # After the plan, though it takes nothing from it, so that a dispatch the plan refuses runs nothing.
+    needs: plan
     if: ${{ inputs.math && !inputs.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
