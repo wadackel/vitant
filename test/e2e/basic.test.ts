@@ -294,6 +294,14 @@ describe('running the fixture project', () => {
     expect(statusOf('src/warmup.ts', 11, '``')).toBe('Survived')
   })
 
+  it('copies before a later test a file that held only work under way as it loaded', () => {
+    // The first test's hook waited the work out: `farewell`, which the third test reaches first, has its runs copied before that test.
+    expect(statusOf('src/warmup.ts', 15, '``')).toBe('Survived')
+    expect(statusOf('src/warmup.ts', 14, '{}')).toBe('Killed')
+    const killed = result.mutants.find((m: MutantResult) => m.file === 'src/warmup.ts' && m.location.start.line === 14)
+    expect(killed?.evidence?.map((evidence: { by?: string }) => evidence.by)).toContain('copied before a test')
+  })
+
   it('judges code that only a hook after the last test reaches', () => {
     expect(statusOf('src/handles.ts', 7, '{}')).toBe('Killed')
     expect(statusOf('src/handles.ts', 12, 'true')).toBe('Killed')

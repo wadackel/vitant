@@ -633,6 +633,12 @@ interface EarlyRecord {
   /** For the file as a whole: a thread had started while it loaded, which copies made afterwards would be without. */
   threads?: boolean
   /**
+   * For the file as a whole: what it held was a request under way or a
+   * descriptor open, as for a file being read, and no thread or timer, so
+   * that a later test may find it let go of, see `WholeJob.before`.
+   */
+  settles?: boolean
+  /**
    * For the file as a whole: its tests started a child process, a worker
    * thread or a native module's thread, whose clock is the machine's and
    * not one a copy's clocks stand still with.
@@ -728,6 +734,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const staticMutants = new Map<string, Set<number>>()
   /** Test files that open something while they load which copies made afterwards would share. */
   const sharing = new Set<string>()
+  /** Those of `sharing` that a process found holding a thread or a timer, which a later test does not let go of, see `EarlyRecord.settles`. */
+  const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
   const unpaused = new Set<string>()
   /** Test files whose tests read a clock other than this process's, see `EarlyRecord.clock`. */
@@ -880,6 +888,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.type === 'loading') unpaused.add(record.file)
     if (record.type === 'early') {
       if (record.site === -1) sharing.add(record.file)
+      if (record.site === -1 && !record.settles) sharingForGood.add(record.file)
       if (record.clock) clocked.add(record.file)
       const set = staticSites.get(record.file) ?? new Set()
       set.add(record.site)
@@ -1266,7 +1275,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1815,9 +1824,24 @@ function planPhase(
       !status.sharing.has(file) &&
       !again.some((site) => loadedReads.has(site)) &&
       again.some((site) => status.exercised.get(file)?.has(site) || status.hookSites.get(file)?.has(site))
+    // A file that held only what a later test finds let go of, as lobehub's
+    // were in the middle of reading PGlite's data as they ended loading, has
+    // the runs a later test first reaches copied before that test, once
+    // nothing is under way there; those the first test reaches have no such
+    // point. Made before loading, each of 1,809 runs loaded its file again.
+    const later =
+      status.sharing.has(file) &&
+      !status.sharingForGood.has(file) &&
+      cloning &&
+      status.staticSites.has(file) &&
+      !status.staticSites.get(file)!.has(siteOf[mutant]) &&
+      !status.unwalked.has(file) &&
+      !status.unwalked.has(wholeKey(mutant, file)) &&
+      !status.staticMutants.get(file)?.has(mutant) &&
+      firstReaching(file, mutant) !== undefined
     const early =
       !remade &&
-      (status.sharing.has(file) ||
+      ((status.sharing.has(file) && !later) ||
         !status.staticSites.has(file) ||
         status.staticSites.get(file)!.has(siteOf[mutant]))
     ;(plan.whole[file] ??= []).push({

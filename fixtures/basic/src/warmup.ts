@@ -10,3 +10,7 @@ export function warmUp(): Promise<Buffer> {
 export function greeting(name: string): string {
   return `hello, ${name}`
 }
+
+export function farewell(name: string): string {
+  return `bye, ${name}`
+}

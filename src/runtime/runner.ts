@@ -2534,9 +2534,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const settled = !opened && (await calm(this.heldBeforeLoad, ['Timeout']))
         timerHook.disable()
         const putOff = new Set(frozen.map(([timer]) => timer))
-        const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
+        const timed = loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
+        const shares = !settled || timed
+        // A request under way, or a descriptor open for one, is over by a
+        // later test, before which `copyBefore` makes copies once nothing is;
+        // a thread or a timer the file started is not.
+        const settles = shares && !threaded && !timed
         // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
-        if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
+        if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}), ...(settles ? { settles: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
@@ -2577,7 +2582,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           copied = true
         }
         const ahead =
-          shares || concurrent
+          (shares && !settles) || concurrent
             ? []
             : (plan?.whole[this.wholeFile!] ?? []).filter(
                 (job) => job.before !== undefined && !job.plain && !told.has(job.site) && runtime.h[job.site] !== 1 && this.open(job) && !claimed(`whole.${job.id}`),
