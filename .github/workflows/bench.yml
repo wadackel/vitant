@@ -269,6 +269,8 @@ jobs:
 
   long:
     name: ${{ matrix.bench.target }} ${{ matrix.bench.scope }} (ubuntu-24.04)
+    # After the plan, though it takes nothing from it, so that a dispatch the plan refuses runs nothing.
+    needs: plan
     if: ${{ inputs.math && !inputs.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
