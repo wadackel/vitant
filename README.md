@@ -131,7 +131,7 @@ How each step was arrived at, what it costs, and what went wrong before it exist
 
 ## Benchmark
 
-StrykerJS 10.1.1 and vitant at [b8398d2](https://github.com/wadackel/vitant/commit/b8398d251aa2bfcf099673c67e9a95e2682b953b), one after the other in each job, one run each, from 1 to 2 December 2026: on four-core Ubuntu 24.04 runners ([run](https://github.com/wadackel/vitant/actions/runs/46553526523)) and on three-core macOS 15 runners, an Apple M1 ([run](https://github.com/wadackel/vitant/actions/runs/46552357476)). Every report of vitant left no mutant pending and agreed with every stored ground-truth entry it judged; on headlamp `api` on macOS vitant did not finish within a job's six hours and left no report. Only times from one job compare, and the processor of each Linux job is named. Which rows ran in jobs of their own, why StrykerJS does not start where it does not, and what is known of why vitant is the slower where it is: [docs/benchmark.md](docs/benchmark.md#every-target-at-b8398d2).
+StrykerJS 10.1.1 and vitant at [b8398d2](https://github.com/wadackel/vitant/commit/b8398d251aa2bfcf099673c67e9a95e2682b953b), one after the other in each job, one run each, from 1 to 2 December 2026: on four-core Ubuntu 24.04 runners ([run](https://github.com/wadackel/vitant/actions/runs/46553526523)) and on three-core macOS 15 runners, an Apple M1 ([run](https://github.com/wadackel/vitant/actions/runs/46552357476)). Every report of vitant left no mutant pending and agreed with every stored ground-truth entry it judged; on headlamp `api` on macOS vitant did not finish within a job's six hours and left no report; run again in four shares of its files, a job each, to check its verdicts ([run](https://github.com/wadackel/vitant/actions/runs/46815792161)), it left no mutant pending and agreed with every entry it judged, and the shares' times are not a benchmark time. Only times from one job compare, and the processor of each Linux job is named. Which rows ran in jobs of their own, why StrykerJS does not start where it does not, and what is known of why vitant is the slower where it is: [docs/benchmark.md](docs/benchmark.md#every-target-at-b8398d2).
 
 | Target and scope | Linux processor | StrykerJS | vitant | Against the suite | macOS: StrykerJS | vitant | Against the suite |
 |---|---|---|---|---|---|---|---|
@@ -177,7 +177,7 @@ StrykerJS 10.1.1 and vitant at [b8398d2](https://github.com/wadackel/vitant/comm
 | ComfyUI_frontend `stores` | Xeon 6975P-C | 1,358 s | 2,026 s | all 1,041 agree | 3,074 s | 3,557 s | all 1,041 agree |
 | freelens `utils` | EPYC 7763 | not run (`strykerSkip`) | 8,915 s | all 410 agree | not run (`strykerSkip`) | 12,533 s | all 410 agree |
 | n8n `proxy` | EPYC 9V45 | 924 s | 778 s | all 1,351 agree | 1,302 s | 1,065 s | 1,350 agree, 1 as their notes say |
-| headlamp `api` | Xeon 6975P-C | 2,011 s | 6,628 s | 640 agree, 1 not judged | 4,461 s | not finished, ended at 19,923 s | no report |
+| headlamp `api` | Xeon 6975P-C | 2,011 s | 6,628 s | 640 agree, 1 not judged | 4,461 s | not finished, ended at 19,923 s | 640 agree, 1 not judged, in four shards |
 | zod `core` | EPYC 7763 | does not start | 2,465 s | all 1,240 agree | does not start | 2,703 s | all 1,240 agree |
 | vercel/ai `node` | EPYC 7763 | 2,180 s | 867 s | all 756 agree | 1,966 s | 986 s | all 756 agree |
 | vercel/ai `edge` | EPYC 7763 | 2,232 s | 868 s | all 757 agree | 1,777 s | 922 s | all 757 agree |
