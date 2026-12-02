@@ -114,6 +114,7 @@
     {"file":"lib/getSpawnedTask.js","start":[130,10],"end":[130,34],"mutator":"ConditionalExpression","replacement":"false","suite":"pass"},
     {"file":"lib/getSpawnedTask.js","start":[130,36],"end":[133,7],"mutator":"BlockStatement","replacement":"{}","suite":"pass"},
     {"file":"lib/getSpawnedTask.js","start":[142,10],"end":[142,34],"mutator":"ConditionalExpression","replacement":"false","suite":"fail"},
+    {"file":"lib/getSpawnedTask.js","start":[142,36],"end":[145,7],"mutator":"BlockStatement","replacement":"{}","suite":"fail"},
     {"file":"lib/getSpawnedTask.js","start":[152,50],"end":[152,86],"mutator":"LogicalOperator","replacement":"result.process?.signalCode && signal","suite":"fail"},
     {"file":"lib/getSpawnedTasks.js","start":[16,21],"end":[16,51],"mutator":"ConditionalExpression","replacement":"false","suite":"fail"},
     {"file":"lib/getSpawnedTasks.js","start":[22,21],"end":[22,33],"mutator":"StringLiteral","replacement":"\"\"","suite":"fail"},

@@ -123,6 +123,9 @@ export function targetEnv(
 // 10.0.0's Vitest runner names a test by its describe blocks joined with a space, where Vitest 5 matches
 // `testNamePattern` against them joined with ` > `: on Vitest 5 it ran no test inside a describe for a mutant.
 const stryker = '@stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1'
+// On formbricks 10.1.1's first run fails in its sandbox, a test file failing to open a migration of
+// `packages/database` under `apps/web`, where 10.0.0's passes; formbricks is on Vitest 4, whose names 10.0.0 matches.
+const stryker10_0 = '@stryker-mutator/core@10.0.0 @stryker-mutator/vitest-runner@10.0.0'
 
 // The two configs of vercel/ai's `packages/ai`, which `vitest.config.js` makes with a function it exports.
 const vercelAi: Omit<Target, 'config' | 'scopes'> = {
@@ -487,7 +490,7 @@ export const targets: Record<string, Target> = {
       'npx -y pnpm@11.7.0 exec turbo run build --filter=@formbricks/ai --filter=@formbricks/logger --filter=@formbricks/database --filter=@formbricks/storage --filter=@formbricks/cache --filter=@formbricks/jobs --filter=@formbricks/surveys',
       `printf '%s\\n' 'import { config } from "dotenv";' 'config({ path: "../../.env", quiet: true });' 'export { default } from "./vite.config.mts";' > apps/web/vitest.config.mts`,
     ],
-    installStryker: `npx -y pnpm@11.7.0 add -D -w ${stryker}`,
+    installStryker: `npx -y pnpm@11.7.0 add -D -w ${stryker10_0}`,
     scopes: {
       utils: { mutate: ['lib/utils/**/*.ts'] },
       validate: { mutate: ['lib/utils/validate.ts', 'lib/utils/templates.ts'] },
