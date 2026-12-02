@@ -289,6 +289,11 @@ describe('running the fixture project', () => {
     expect(statusOf('src/tip.ts', 2, 'amount * 5')).toBe('Killed')
   })
 
+  it('makes no copy while work handed to libuv\'s pool is under way', () => {
+    // A copy never hears the work end, and its hook waits until its time runs out.
+    expect(statusOf('src/warmup.ts', 11, '``')).toBe('Survived')
+  })
+
   it('judges code that only a hook after the last test reaches', () => {
     expect(statusOf('src/handles.ts', 7, '{}')).toBe('Killed')
     expect(statusOf('src/handles.ts', 12, 'true')).toBe('Killed')

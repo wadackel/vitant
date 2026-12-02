@@ -33,6 +33,7 @@ import {
   type SessionConfig,
   sessionPaths,
 } from '../session.ts'
+import { compiling, countCompiles } from './compiles.ts'
 import { countDraws, draws } from './draws.ts'
 import { giveUp, meet, take } from './turns.ts'
 
@@ -607,6 +608,8 @@ interface Cloner {
   threads(): string[]
   /** Those of `threads` that are libuv's pool. */
   poolThreads(): string[]
+  /** The requests the event loop has under way, work handed to libuv's pool included. */
+  requests(): number
   /** This process's time on a processor and ready for one, in milliseconds; null where the system does not say. */
   spent(): [number, number] | null
   Ended: { Done: number; Blocked: number; Memory: number; Lost: number }
@@ -710,12 +713,13 @@ function standClocks(): void {
   process.uptime = shifted(process.uptime, (seconds) => seconds - (stood + aged) / 1000)
 }
 // An addon built before it could list threads, or say what a process spent, would leave every check of them to fail in a test.
-if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function')) {
+if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function' || typeof addon.requests !== 'function')) {
   throw new Error(`${process.env.VITANT_FORK} is older than this tool: build it again with pnpm build:native`)
 }
 if (cloner) standClocks()
 // Before the project's code takes `Math.random`, so that what it keeps, and what `vi.spyOn` restores, counts.
 countDraws()
+countCompiles()
 
 /** Calls that change the file system somewhere outside this tool's session, since the worker started, see `countWrites`. */
 let writes = 0
@@ -1546,10 +1550,20 @@ const IDLE_MS = 500
  * before loading as standard output is: that sets descriptor 0
  * non-blocking, and `fs.readSync(0)` in a test would throw `EAGAIN` where
  * the suite's worker waits.
+ *
+ * Work that finishes off the main thread is counted too, as `PoolWork` and
+ * `WebAssembly`: a copy has no thread to finish it and never hears it end,
+ * and Node lists neither. zlib, crypto and native addons hand libuv's pool
+ * work no request object wraps, so it is what libuv counts beyond the
+ * requests Node lists.
  */
 function activeResources(): Map<string, number> {
   const counts = new Map<string, number>()
   for (const kind of process.getActiveResourcesInfo()) counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  const listed = (process as unknown as { _getActiveRequests(): unknown[] })._getActiveRequests().length
+  const pooled = addon ? addon.requests() - listed : 0
+  if (pooled > 0) counts.set('PoolWork', pooled)
+  if (compiling() > 0) counts.set('WebAssembly', compiling())
   const pipes = counts.get('PipeWrap') ?? 0
   const input = pipes > 0 ? standardInput() : undefined
   if (input) {
