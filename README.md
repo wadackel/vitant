@@ -191,7 +191,7 @@ StrykerJS 10.1.1 and vitant at [b8398d2](https://github.com/wadackel/vitant/comm
 | element-plus `hooks` | EPYC 9V74 | does not start | 5,273 s | 1,052 agree, 2 not judged | 307 s, not comparable | 6,284 s | 1,050 agree, 4 not judged |
 | fast-check `check` | Xeon 6975P-C | does not start | 6,912 s | all 519 agree | does not start | 9,183 s | all 519 agree |
 
-vitant is the slower on es-toolkit `pr`, excalidraw `pr`, homepage `utils`, tailwindcss `parsers`, lobehub `topic`, ComfyUI_frontend `stores`, headlamp `api`, mikro-orm `core` and element-plus `table`, and on macOS also on immich `utils` and `services`, formbricks `utils` and sentry `utils`.
+On Linux vitant is the slower on es-toolkit `pr`, excalidraw `pr`, homepage `utils`, tailwindcss `parsers`, lobehub `topic`, ComfyUI_frontend `stores`, headlamp `api`, mikro-orm `core` and element-plus `table`. On macOS it is the slower on the same scopes but mikro-orm `core`, where the two took the same time, and also on immich `utils` and `services`, formbricks `utils` and sentry `utils`.
 
 ## Limits
 
