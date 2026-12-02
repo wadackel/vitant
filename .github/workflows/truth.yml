@@ -109,7 +109,7 @@ jobs:
           node -e 'if (JSON.parse(require("node:fs").readFileSync("taken/vitant.json", "utf8")).shard) throw new Error("the report covers one share of the scope, as a run of the check does: take a full run")'
           cp taken/vitant.json taken/summary.json report/
       - id: upload
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: truth-report-${{ github.run_attempt }}
           path: report
@@ -125,13 +125,13 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 12.4.2
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
         with:
           toolchain: stable
       - name: Build
@@ -152,7 +152,7 @@ jobs:
           mkdir -p report
           cp "bench/results/$TARGET-$SCOPE/vitant.json" "bench/results/$TARGET-$SCOPE/summary.json" report/
       - id: upload
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: truth-report-${{ github.run_attempt }}
           path: report
@@ -173,10 +173,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 12.4.2
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version: 24
       - name: Install
@@ -250,7 +250,7 @@ jobs:
             grep '^refused: ' "$OUT.log" | sed 's/^/- /' || true
           } >> "$GITHUB_STEP_SUMMARY"
           test "$(grep -c -E '^(accepted|refused): ' "$OUT.log")" -eq "$(wc -l < "$OUT.files" | tr -d ' ')"
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && inputs.probe }}
         with:
           name: truth-probe-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -271,7 +271,7 @@ jobs:
           node bench/truth.ts make --target "$TARGET" --report report/vitant.json --shard "$SHARD" --jobs "$JOBS" "${related[@]}" --out "$OUT.json" > "$OUT.log" 2>&1 || true
           tail -n 60 "$OUT.log"
           test -f "$OUT.json"
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && !inputs.probe }}
         with:
           name: truth-part-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -291,10 +291,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 12.4.2
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version: 24
       - name: Install
@@ -337,7 +337,7 @@ jobs:
             echo
             if [ -f merged/diff.txt ]; then echo "Against $stored: $(head -n 1 merged/diff.txt)"; echo; echo '```'; tail -n +2 merged/diff.txt | head -n 100; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: truth-${{ inputs.target }}-${{ inputs.scope }}-${{ github.run_attempt }}
