@@ -35,6 +35,7 @@
     {"file":"src/hydration.ts","start":[408,8],"end":[411,17],"mutator":"LogicalOperator","replacement":"promise ||\n        // If the data was synchronously available, there is no need to set up\n        // a retryer and thus no reason to call fetch\n        !syncData","suite":"pass"},
     {"file":"src/hydration.ts","start":[416,8],"end":[416,48],"mutator":"EqualityOperator","replacement":"dehydratedAt >= query.state.dataUpdatedAt","suite":"pass"},
     {"file":"src/infiniteQueryBehavior.ts","start":[30,24],"end":[30,72],"mutator":"OptionalChaining","replacement":"context.fetchOptions?.meta?.fetchMore.direction","suite":"pass"},
+    {"file":"src/infiniteQueryBehavior.ts","start":[32,28],"end":[32,64],"mutator":"ConditionalExpression","replacement":"true","suite":"fail"},
     {"file":"src/infiniteQueryBehavior.ts","start":[58,14],"end":[58,48],"mutator":"ConditionalExpression","replacement":"false","suite":"fail"},
     {"file":"src/infiniteQueryBehavior.ts","start":[58,50],"end":[60,11],"mutator":"BlockStatement","replacement":"{}","suite":"fail"},
     {"file":"src/infiniteQueryBehavior.ts","start":[120,37],"end":[133,7],"mutator":"BlockStatement","replacement":"{}","suite":"pass"},
