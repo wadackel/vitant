@@ -400,6 +400,20 @@ function emit(record: unknown): void {
 
 emit({ type: 'worker' })
 
+// Diagnostic only: where the file-system requests in flight were made.
+const diagReqs = new Map<number, { type: string; at: number; stack: string }>()
+createHook({
+  init(id, type) {
+    if (type !== 'FSREQPROMISE' && type !== 'FSREQCALLBACK') return
+    const e: { stack?: string } = {}
+    Error.captureStackTrace(e)
+    diagReqs.set(id, { type, at: realNow(), stack: (e.stack ?? '').split('\n').slice(2, 22).join('\n') })
+  },
+  destroy(id) {
+    diagReqs.delete(id)
+  },
+}).enable()
+
 /**
  * A mutant that blocks the event loop never yields back to the runner, so only
  * another thread can notice. It records which test stalled under which mutant
@@ -2523,6 +2537,21 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
         // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
         if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
+        if (shares && this.forRuns) {
+          const decidedAt = realNow()
+          const timersLeft = loadTimers.filter((timer) => !timer._destroyed && !putOff.has(timer)).length
+          emit({ type: 'diag-early', file: this.wholeFile, opened, threaded, settled, timersLeft, before: [...this.heldBeforeLoad], reqs: [...diagReqs.values()].map((r) => ({ ...r, age: decidedAt - r.at })) })
+          const before = this.heldBeforeLoad
+          const file = this.wholeFile
+          const poll = (): void => {
+            const now = activeResources()
+            now.delete('Timeout')
+            const waited = realNow() - decidedAt
+            if (!exceeds(now, before) || waited > 20_000) emit({ type: 'diag-gone', file, ms: waited, held: [...now] })
+            else realSetTimeout(poll, 5).unref()
+          }
+          poll()
+        }
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
