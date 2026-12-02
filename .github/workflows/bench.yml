@@ -152,7 +152,8 @@ jobs:
             const jobs = Array.from({ length: Number(process.env.JOBS) }, (_, i) => i + 1)
             const count = Number(process.env.SHARDS || 1)
             if (!Number.isInteger(count) || count < 1 || count > 64) throw new Error(`shards must be a whole number from 1 to 64, not ${process.env.SHARDS}`)
-            if (count > 1 && process.env.TOOLS.split(",").includes("stryker")) throw new Error("shards: StrykerJS would mutate every file while this tool mutates a share of them; leave stryker out of tools")
+            const tools = process.env.TOOLS === "both" ? ["stryker", "vitant"] : process.env.TOOLS.split(",")
+            if (count > 1 && tools.includes("stryker")) throw new Error("shards: StrykerJS would mutate every file while this tool mutates a share of them; leave stryker out of tools")
             const shards = count > 1 ? Array.from({ length: count }, (_, i) => ({ index: i + 1, count })) : [null]
             const slots = Number(process.env.SLOTS)
             if (!Number.isInteger(slots) || slots < 1) throw new Error(`slots must be a whole number of at least 1, not ${process.env.SLOTS}`)
