@@ -607,6 +607,8 @@ interface Cloner {
   threads(): string[]
   /** Those of `threads` that are libuv's pool. */
   poolThreads(): string[]
+  /** The requests the event loop has under way, work handed to libuv's pool included. */
+  requests(): number
   /** This process's time on a processor and ready for one, in milliseconds; null where the system does not say. */
   spent(): [number, number] | null
   Ended: { Done: number; Blocked: number; Memory: number; Lost: number }
@@ -710,7 +712,7 @@ function standClocks(): void {
   process.uptime = shifted(process.uptime, (seconds) => seconds - (stood + aged) / 1000)
 }
 // An addon built before it could list threads, or say what a process spent, would leave every check of them to fail in a test.
-if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function')) {
+if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function' || typeof addon.requests !== 'function')) {
   throw new Error(`${process.env.VITANT_FORK} is older than this tool: build it again with pnpm build:native`)
 }
 if (cloner) standClocks()
@@ -1546,10 +1548,18 @@ const IDLE_MS = 500
  * before loading as standard output is: that sets descriptor 0
  * non-blocking, and `fs.readSync(0)` in a test would throw `EAGAIN` where
  * the suite's worker waits.
+ *
+ * Work handed to libuv's pool is counted too, as `PoolWork`: a copy starts
+ * the pool afresh and never hears that work end. zlib, crypto and native
+ * addons queue work no request object wraps, which Node does not list, so
+ * it is what libuv counts beyond the requests Node lists.
  */
 function activeResources(): Map<string, number> {
   const counts = new Map<string, number>()
   for (const kind of process.getActiveResourcesInfo()) counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  const listed = (process as unknown as { _getActiveRequests(): unknown[] })._getActiveRequests().length
+  const pooled = addon ? addon.requests() - listed : 0
+  if (pooled > 0) counts.set('PoolWork', pooled)
   const pipes = counts.get('PipeWrap') ?? 0
   const input = pipes > 0 ? standardInput() : undefined
   if (input) {
@@ -1759,6 +1769,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** This process holds room for what it takes on as it runs the file, see `takeRoom`. */
     private roomTaken = false
     private heldBeforeLoad = new Map<string, number>()
+    /** The requests libuv had under way as the file began to load, see `settles` in `onCollected`. */
+    private requestsBeforeLoad = 0
     private openBeforeLoad: Set<string> | undefined
     private threadsBeforeLoad: Set<string> | undefined
     /** What this process had started as it took the file on, see `noteStarted`. */
@@ -2010,6 +2022,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           void process.stdout
           void process.stderr
           this.heldBeforeLoad = activeResources()
+          this.requestsBeforeLoad = addon?.requests() ?? 0
           this.openBeforeLoad = openDescriptors()
           this.keepToItself()
           loadTimers.length = 0
@@ -2520,9 +2533,16 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const settled = !opened && (await calm(this.heldBeforeLoad, ['Timeout']))
         timerHook.disable()
         const putOff = new Set(frozen.map(([timer]) => timer))
-        const shares = !settled || loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
+        const timed = loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
+        const shares = !settled || timed
+        // A request under way, and a descriptor open for it, is over by a
+        // later test, before which `copyBefore` makes copies once nothing is;
+        // a thread or a timer the file started is not, nor a descriptor with no
+        // request on it, as a server's or a log file's, which every walk of the
+        // file would find open again and give up on a round later.
+        const settles = shares && !threaded && !timed && (addon?.requests() ?? 0) > this.requestsBeforeLoad
         // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
-        if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}) })
+        if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}), ...(settles ? { settles: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
@@ -2563,7 +2583,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           copied = true
         }
         const ahead =
-          shares || concurrent
+          (shares && !settles) || concurrent
             ? []
             : (plan?.whole[this.wholeFile!] ?? []).filter(
                 (job) => job.before !== undefined && !job.plain && !told.has(job.site) && runtime.h[job.site] !== 1 && this.open(job) && !claimed(`whole.${job.id}`),

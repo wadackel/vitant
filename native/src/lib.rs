@@ -462,6 +462,29 @@ pub fn pool_threads() -> Result<Vec<String>> {
 
 const POOL_THREAD: &str = "libuv-worker";
 
+/// The start of libuv's `uv_loop_t`, as `uv.h` lays it out in the libuv
+/// that Node 24 and later bundle: public fields. libuv 1.0 held a queue
+/// where `active_reqs` now holds the count.
+#[repr(C)]
+struct LoopHead {
+    data: *mut c_void,
+    active_handles: libc::c_uint,
+    handle_queue: [*mut c_void; 2],
+    /// A union with a pointer in `uv.h`; the count is at its start.
+    active_reqs: libc::c_uint,
+}
+
+/// The requests the event loop has under way: calls of `fs`, work handed
+/// to libuv's pool (zlib, crypto, native addons), lookups and writes. Node's
+/// list of active resources leaves out the pool work it does not wrap in a
+/// request object, and a copy never hears that work end.
+#[napi]
+pub fn requests() -> u32 {
+    // SAFETY: the default loop lives as long as the process, and the field is
+    // only read on the thread that runs the loop, the one that calls this.
+    unsafe { (*(uv_default_loop() as *const LoopHead)).active_reqs }
+}
+
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
