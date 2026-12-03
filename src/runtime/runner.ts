@@ -1270,6 +1270,16 @@ function drainCoverage(): { sites: number[]; mutants: number[] } {
  * on a large heap.
  */
 let liveHeap = 0
+// Diagnostic only: milliseconds of GC pauses so far, flushed with takeRecords at each read.
+let gcMs = 0
+const gcObserver = new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) gcMs += entry.duration
+})
+gcObserver.observe({ entryTypes: ['gc'] })
+function gcSoFar(): number {
+  for (const entry of gcObserver.takeRecords()) gcMs += entry.duration
+  return gcMs
+}
 new PerformanceObserver((list) => {
   for (const entry of list.getEntries()) {
     const kind = (entry as { detail?: { kind?: number } }).detail?.kind
@@ -2722,7 +2732,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // The first failure settles it.
         const over = this.whole.trial !== undefined ? this.trialOver : this.wholeSettled()
         if (over || this.whole.ignore.includes(test.id)) test.mode = 'skip'
-        else if (this.whole.trial === undefined) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? [])])
+        else if (this.whole.trial === undefined) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? []), gcSoFar(), process.cpuUsage().user + process.cpuUsage().system])
         return
       }
       if (test.mode !== 'run' && test.mode !== 'queued') return
@@ -3216,8 +3226,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const limit = (test as { timeout?: number }).timeout ?? this.config.testTimeout
       if (!overran && !(limit > 0 && wall >= limit / 10)) return
       // Tests that run at once share the process, and each one's stretch holds the others' time.
-      const now = began.length === 3 && !test.concurrent ? addon?.spent() : undefined
-      this.wholeSpent[test.id] = [wall, ...(now ? [now[0] - began[1], now[1] - began[2]] : [])].map(Math.round)
+      const now = began.length === 5 && !test.concurrent ? addon?.spent() : undefined
+      const usage = process.cpuUsage()
+      this.wholeSpent[test.id] = [wall, ...(now ? [now[0] - began[1], now[1] - began[2]] : [0, 0]), gcSoFar() - began[began.length - 2], (usage.user + usage.system) / 1000 - began[began.length - 1] / 1000].map(Math.round)
     }
 
     private spentFields(): { spent?: Record<string, number[]>; overran?: string[] } {
