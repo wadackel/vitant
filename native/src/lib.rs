@@ -462,8 +462,9 @@ pub fn pool_threads() -> Result<Vec<String>> {
 
 const POOL_THREAD: &str = "libuv-worker";
 
-/// The start of libuv's `uv_loop_t`, as `uv.h` lays it out for every 1.x
-/// release: public fields, unchanged since 1.0.
+/// The start of libuv's `uv_loop_t`, as `uv.h` lays it out in the libuv
+/// that Node 24 and later bundle: public fields. libuv 1.0 held a queue
+/// where `active_reqs` now holds the count.
 #[repr(C)]
 struct LoopHead {
     data: *mut c_void,
@@ -474,7 +475,7 @@ struct LoopHead {
 }
 
 /// The requests the event loop has under way: calls of `fs`, work handed
-/// to libuv's pool (zlib, crypto, `fs.cp`), lookups and writes. Node's
+/// to libuv's pool (zlib, crypto, native addons), lookups and writes. Node's
 /// list of active resources leaves out the pool work it does not wrap in a
 /// request object, and a copy never hears that work end.
 #[napi]

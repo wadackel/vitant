@@ -33,6 +33,8 @@ let rounds: { round: number; startedAt: number; at: number }[] = []
 let latch: Said[] = []
 /** What that run's workers wrote of `echo.test.ts`. */
 let echo: Said[] = []
+/** What that run's workers wrote of `warmup.test.ts`. */
+let warmup: { type: string; site?: number; settles?: boolean; mutant?: number; by?: string; at: number }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -58,6 +60,7 @@ beforeAll(() => {
   rounds = lines.filter((line) => line.includes('"type":"round"')).map((line) => JSON.parse(line))
   latch = lines.filter((line) => line.includes('test/latch.test.ts')).map((line) => JSON.parse(line))
   echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
+  warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -294,12 +297,24 @@ describe('running the fixture project', () => {
     expect(statusOf('src/warmup.ts', 11, '``')).toBe('Survived')
   })
 
-  it('copies before a later test a file that held only work under way as it loaded', () => {
-    // The first test's hook waited the work out: `farewell`, which the third test reaches first, has its runs copied before that test.
+  it('judges the code of a file that held work under way as it loaded', () => {
     expect(statusOf('src/warmup.ts', 15, '``')).toBe('Survived')
     expect(statusOf('src/warmup.ts', 14, '{}')).toBe('Killed')
+  })
+
+  it.skipIf(!addonTarget())('copies before a later test a file that held only work under way as it loaded', () => {
+    // The first test's hook waited the work out: `farewell`, which the third test reaches first, has its runs copied before that test.
     const killed = result.mutants.find((m: MutantResult) => m.file === 'src/warmup.ts' && m.location.start.line === 14)
     expect(killed?.evidence?.map((evidence: { by?: string }) => evidence.by)).toContain('copied before a test')
+    // Planned so in a round after the file was found holding work as it loaded, not only by the process that found it.
+    const held = warmup.filter((record) => record.type === 'early' && record.site === -1)
+    expect(held.length).toBeGreaterThan(0)
+    expect(held.every((record) => record.settles === true)).toBe(true)
+    const survived = result.mutants.find((m: MutantResult) => m.file === 'src/warmup.ts' && m.location.start.line === 15)!
+    const runs = warmup.filter((record) => record.type === 'whole' && record.mutant === survived.id)
+    const roundOf = (at: number) => rounds.find((round) => round.startedAt <= at && at <= round.at)!
+    const found = Math.min(...held.map((record) => record.at))
+    expect(runs.some((run) => run.by === 'copied before a test' && roundOf(run.at).startedAt > found)).toBe(true)
   })
 
   it('judges code that only a hook after the last test reaches', () => {

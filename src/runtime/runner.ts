@@ -33,7 +33,6 @@ import {
   type SessionConfig,
   sessionPaths,
 } from '../session.ts'
-import { compiling, countCompiles } from './compiles.ts'
 import { countDraws, draws } from './draws.ts'
 import { giveUp, meet, take } from './turns.ts'
 
@@ -719,7 +718,6 @@ if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !=
 if (cloner) standClocks()
 // Before the project's code takes `Math.random`, so that what it keeps, and what `vi.spyOn` restores, counts.
 countDraws()
-countCompiles()
 
 /** Calls that change the file system somewhere outside this tool's session, since the worker started, see `countWrites`. */
 let writes = 0
@@ -1551,11 +1549,10 @@ const IDLE_MS = 500
  * non-blocking, and `fs.readSync(0)` in a test would throw `EAGAIN` where
  * the suite's worker waits.
  *
- * Work that finishes off the main thread is counted too, as `PoolWork` and
- * `WebAssembly`: a copy has no thread to finish it and never hears it end,
- * and Node lists neither. zlib, crypto and native addons hand libuv's pool
- * work no request object wraps, so it is what libuv counts beyond the
- * requests Node lists.
+ * Work handed to libuv's pool is counted too, as `PoolWork`: a copy starts
+ * the pool afresh and never hears that work end. zlib, crypto and native
+ * addons queue work no request object wraps, which Node does not list, so
+ * it is what libuv counts beyond the requests Node lists.
  */
 function activeResources(): Map<string, number> {
   const counts = new Map<string, number>()
@@ -1563,7 +1560,6 @@ function activeResources(): Map<string, number> {
   const listed = (process as unknown as { _getActiveRequests(): unknown[] })._getActiveRequests().length
   const pooled = addon ? addon.requests() - listed : 0
   if (pooled > 0) counts.set('PoolWork', pooled)
-  if (compiling() > 0) counts.set('WebAssembly', compiling())
   const pipes = counts.get('PipeWrap') ?? 0
   const input = pipes > 0 ? standardInput() : undefined
   if (input) {
@@ -1773,6 +1769,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** This process holds room for what it takes on as it runs the file, see `takeRoom`. */
     private roomTaken = false
     private heldBeforeLoad = new Map<string, number>()
+    /** The requests libuv had under way as the file began to load, see `settles` in `onCollected`. */
+    private requestsBeforeLoad = 0
     private openBeforeLoad: Set<string> | undefined
     private threadsBeforeLoad: Set<string> | undefined
     /** What this process had started as it took the file on, see `noteStarted`. */
@@ -2024,6 +2022,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           void process.stdout
           void process.stderr
           this.heldBeforeLoad = activeResources()
+          this.requestsBeforeLoad = addon?.requests() ?? 0
           this.openBeforeLoad = openDescriptors()
           this.keepToItself()
           loadTimers.length = 0
@@ -2536,10 +2535,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const putOff = new Set(frozen.map(([timer]) => timer))
         const timed = loadTimers.some((timer) => !timer._destroyed && !putOff.has(timer))
         const shares = !settled || timed
-        // A request under way, or a descriptor open for one, is over by a
+        // A request under way, and a descriptor open for it, is over by a
         // later test, before which `copyBefore` makes copies once nothing is;
-        // a thread or a timer the file started is not.
-        const settles = shares && !threaded && !timed
+        // a thread or a timer the file started is not, nor a descriptor with no
+        // request on it, as a server's or a log file's, which every walk of the
+        // file would find open again and give up on a round later.
+        const settles = shares && !threaded && !timed && (addon?.requests() ?? 0) > this.requestsBeforeLoad
         // Not by a process that loads the file for its tries alone, which goes on with them itself: said, it would send every later run of the file to a copy made before loading.
         if (shares && this.forRuns) emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], ...(threaded ? { threads: true } : {}), ...(settles ? { settles: true } : {}) })
         // Nor can they be made from here then, and their next round makes them before the file loads.
