@@ -8,6 +8,7 @@ import childProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
 import diagnostics from 'node:diagnostics_channel'
 import fs from 'node:fs'
+import inspector from 'node:inspector'
 import os from 'node:os'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
@@ -406,6 +407,39 @@ try {
 function diagUsage(): number[] {
   const u = process.resourceUsage()
   return [u.minorPageFault, u.majorPageFault, u.voluntaryContextSwitches, u.involuntaryContextSwitches, u.userCPUTime / 1000, u.systemCPUTime / 1000]
+}
+// Diagnostic only: a CPU profile of the one slow test of tailwindcss, summed by function.
+let diagSession: inspector.Session | undefined
+function diagProfileStart(testId: string): void {
+  if (!testId.endsWith('_3_26')) return
+  try {
+    diagSession = new inspector.Session()
+    diagSession.connect()
+    diagSession.post('Profiler.enable')
+    diagSession.post('Profiler.setSamplingInterval', { interval: 500 })
+    diagSession.post('Profiler.start')
+  } catch {
+    diagSession = undefined
+  }
+}
+function diagProfileStop(testId: string, wall: number): void {
+  const session = diagSession
+  diagSession = undefined
+  if (!session) return
+  session.post('Profiler.stop', (error, result) => {
+    session.disconnect()
+    if (error || !result) return
+    const profile = (result as { profile: { nodes: { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; hitCount?: number }[]; samples: number[]; timeDeltas: number[] } }).profile
+    const byNode = new Map(profile.nodes.map((node) => [node.id, node]))
+    const self = new Map<string, number>()
+    profile.samples.forEach((id, i) => {
+      const frame = byNode.get(id)!.callFrame
+      const key = `${frame.functionName || '(anonymous)'} ${frame.url.replace(/^.*node_modules\//, '~/').replace(/^.*\/tailwindcss\//, 'tw/')}:${frame.lineNumber}`
+      self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000)
+    })
+    const top = [...self].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([key, ms]) => [key, Math.round(ms)])
+    emit({ type: 'prof', test: testId, wall: Math.round(wall), by: cloned ? 'copy' : 'process', age: cloned ? Math.round(preciseNow() - startedAtCopyDiag) : -1, total: Math.round(profile.timeDeltas.reduce((a, b) => a + b, 0) / 1000), top })
+  })
 }
 function diagHuge(): number {
   try {
@@ -2753,7 +2787,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // The first failure settles it.
         const over = this.whole.trial !== undefined ? this.trialOver : this.wholeSettled()
         if (over || this.whole.ignore.includes(test.id)) test.mode = 'skip'
-        else if (this.whole.trial === undefined) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? []), gcSoFar(), process.cpuUsage().user + process.cpuUsage().system, ...diagUsage()])
+        else if (this.whole.trial === undefined && (diagProfileStart(test.id), true)) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? []), gcSoFar(), process.cpuUsage().user + process.cpuUsage().system, ...diagUsage()])
         return
       }
       if (test.mode !== 'run' && test.mode !== 'queued') return
@@ -3243,6 +3277,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeBegan.delete(test.id)
       if (!began) return
       const wall = preciseNow() - began[0]
+      diagProfileStop(test.id, wall)
       // Vitest takes 0 for no limit.
       const limit = (test as { timeout?: number }).timeout ?? this.config.testTimeout
       if (!overran && !(limit > 0 && wall >= limit / 10)) return
