@@ -399,6 +399,22 @@ function emit(record: unknown): void {
 }
 
 emit({ type: 'worker' })
+// Diagnostic only: the kernel's huge page settings.
+try {
+  emit({ type: 'thp', enabled: fs.readFileSync('/sys/kernel/mm/transparent_hugepage/enabled', 'utf8').trim(), defrag: fs.readFileSync('/sys/kernel/mm/transparent_hugepage/defrag', 'utf8').trim() })
+} catch {}
+function diagUsage(): number[] {
+  const u = process.resourceUsage()
+  return [u.minorPageFault, u.majorPageFault, u.voluntaryContextSwitches, u.involuntaryContextSwitches, u.userCPUTime / 1000, u.systemCPUTime / 1000]
+}
+function diagHuge(): number {
+  try {
+    const m = /AnonHugePages:\s+(\d+) kB/.exec(fs.readFileSync('/proc/self/smaps_rollup', 'utf8'))
+    return m ? Number(m[1]) : -1
+  } catch {
+    return -2
+  }
+}
 
 /**
  * A mutant that blocks the event loop never yields back to the runner, so only
@@ -616,6 +632,7 @@ interface Cloner {
 }
 /** In a copy: the id of the process it was copied from. */
 let copiedFrom = 0
+let startedAtCopyDiag = 0
 /**
  * The addon, in every worker of a run whose workers are copied: one that
  * is not copied lists its threads with it, see `startedSince`.
@@ -1861,6 +1878,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       hosted = true
       copiedFrom = self
+      startedAtCopyDiag = preciseNow()
       Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
       process.exit = exitGuard
       workerResources = activeResources()
@@ -1909,6 +1927,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           succeeding ||= copies > handedAs
           triesCopied = true
           copiedFrom = self
+          startedAtCopyDiag = preciseNow()
           // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
           startedAtCopy = startedNow()
           this.startedAtLoad = startedAtCopy
@@ -2220,6 +2239,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cloned = true
         this.wholeBy = by
         copiedFrom = self
+        startedAtCopyDiag = preciseNow()
         startedAtCopy = startedNow()
         // Node read the process id when it started, which was in the process
         // this is a copy of; a signal the tests send themselves must not go there.
@@ -2733,7 +2753,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // The first failure settles it.
         const over = this.whole.trial !== undefined ? this.trialOver : this.wholeSettled()
         if (over || this.whole.ignore.includes(test.id)) test.mode = 'skip'
-        else if (this.whole.trial === undefined) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? []), gcSoFar(), process.cpuUsage().user + process.cpuUsage().system])
+        else if (this.whole.trial === undefined) this.wholeBegan.set(test.id, [preciseNow(), ...(addon?.spent() ?? []), gcSoFar(), process.cpuUsage().user + process.cpuUsage().system, ...diagUsage()])
         return
       }
       if (test.mode !== 'run' && test.mode !== 'queued') return
@@ -3227,9 +3247,20 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const limit = (test as { timeout?: number }).timeout ?? this.config.testTimeout
       if (!overran && !(limit > 0 && wall >= limit / 10)) return
       // Tests that run at once share the process, and each one's stretch holds the others' time.
-      const now = began.length === 5 && !test.concurrent ? addon?.spent() : undefined
+      const now = began.length === 11 && !test.concurrent ? addon?.spent() : undefined
       const usage = process.cpuUsage()
-      this.wholeSpent[test.id] = [wall, ...(now ? [now[0] - began[1], now[1] - began[2]] : [0, 0]), gcSoFar() - began[began.length - 2], (usage.user + usage.system) / 1000 - began[began.length - 1] / 1000].map(Math.round)
+      const after = diagUsage()
+      const before = began.slice(-6)
+      this.wholeSpent[test.id] = [
+        wall,
+        ...(now ? [now[0] - began[1], now[1] - began[2]] : [0, 0]),
+        gcSoFar() - began[began.length - 8],
+        (usage.user + usage.system) / 1000 - began[began.length - 7] / 1000,
+        ...after.map((value, i) => value - before[i]),
+        diagHuge(),
+        cloned ? preciseNow() - startedAtCopyDiag : -1,
+        copiedFrom,
+      ].map(Math.round)
     }
 
     private spentFields(): { spent?: Record<string, number[]>; overran?: string[] } {
