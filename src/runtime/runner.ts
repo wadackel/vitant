@@ -1270,14 +1270,15 @@ function drainCoverage(): { sites: number[]; mutants: number[] } {
  * on a large heap.
  */
 let liveHeap = 0
-// Diagnostic only: milliseconds of GC pauses so far, flushed with takeRecords at each read.
+// Diagnostic only: milliseconds V8 spent collecting so far, read synchronously from a profiler restarted at each read.
 let gcMs = 0
-const gcObserver = new PerformanceObserver((list) => {
-  for (const entry of list.getEntries()) gcMs += entry.duration
-})
-gcObserver.observe({ entryTypes: ['gc'] })
+let gcProfiler = new v8.GCProfiler()
+gcProfiler.start()
 function gcSoFar(): number {
-  for (const entry of gcObserver.takeRecords()) gcMs += entry.duration
+  const result = gcProfiler.stop() as { statistics?: { cost: number }[] } | undefined
+  for (const entry of result?.statistics ?? []) gcMs += entry.cost / 1000
+  gcProfiler = new v8.GCProfiler()
+  gcProfiler.start()
   return gcMs
 }
 new PerformanceObserver((list) => {
