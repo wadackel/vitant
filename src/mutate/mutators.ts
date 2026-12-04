@@ -12,7 +12,28 @@ export interface NodeMutation {
    * assumed to change behaviour whenever their code runs.
    */
   probe?: Probe
+  /**
+   * How a run with this mutation on tells, as it runs, whether the mutation
+   * made anything the original would not have. Mutations without it are
+   * taken to have done so whenever their code runs.
+   */
+  differ?: Differ
 }
+
+export type Differ =
+  /**
+   * The mutation turns `object?.key` into `object.key`, `rest` being what
+   * follows the object in the replacement: the two read the same unless
+   * `object` is null or undefined.
+   */
+  | { kind: 'nullish'; object: string; rest: string }
+  /**
+   * The mutation swaps `operator` of `left operator right` for `replacement`:
+   * where both sides are primitives, the original's value can be had from the
+   * one evaluation of each side the mutation makes, with no code of the
+   * project run again.
+   */
+  | { kind: 'operator'; left: string; right: string; operator: string; replacement: string }
 
 export type Probe =
   /** The node is `left <operator> right` and the mutation swaps the operator. */
@@ -102,6 +123,62 @@ function text(ctx: MutatorContext, node: Node): string {
   return ctx.source.slice(node.start, node.end)
 }
 
+function operatorDiffer(ctx: MutatorContext, node: Node, replacement: string): Differ | undefined {
+  const at = ctx.findOperator(node.left.end, node.right.start, node.operator)
+  if (at < 0) return undefined
+  return {
+    kind: 'operator',
+    left: ctx.source.slice(node.start, at),
+    right: ctx.source.slice(at + node.operator.length, node.end),
+    operator: node.operator,
+    replacement,
+  }
+}
+
+/**
+ * Whether the node's value is all that is used of it, not where it stands:
+ * a member that is called, tagged, deleted, assigned or counted up is used
+ * with its object, which a check handed the object in between would lose.
+ */
+function readsAsValue(ctx: MutatorContext): boolean {
+  const ancestors = [...ctx.ancestors].reverse()
+  let child: Node | undefined
+  let key = ctx.key
+  let parent = ctx.parent
+  for (let i = 0; parent; i++) {
+    if (['ChainExpression', 'ParenthesizedExpression', 'TSNonNullExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSTypeAssertion'].includes(parent.type)) {
+      child = parent
+      parent = ancestors[i + 1]
+      key = parent ? Object.keys(parent).find((name) => parent![name] === child) : undefined
+      continue
+    }
+    if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && key === 'callee') return false
+    if (parent.type === 'TaggedTemplateExpression' && key === 'tag') return false
+    if (parent.type === 'UnaryExpression' && parent.operator === 'delete') return false
+    if (parent.type === 'UpdateExpression') return false
+    if ((parent.type === 'AssignmentExpression' || parent.type === 'AssignmentPattern') && key === 'left') return false
+    if ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && key === 'left') return false
+    return true
+  }
+  return true
+}
+
+/**
+ * Whether the object holds an optional link of the same chain, which ends
+ * the whole chain where it meets null: handed through a call, the object
+ * would end only itself, and `a?.b.c` with `a` null would throw.
+ */
+function shortCircuits(node: Node): boolean {
+  for (let link = node; link; ) {
+    if (link.optional) return true
+    if (link.type === 'MemberExpression') link = link.object
+    else if (link.type === 'CallExpression') link = link.callee
+    else if (link.type === 'TSNonNullExpression') link = link.expression
+    else return false
+  }
+  return false
+}
+
 function swapOperator(
   ctx: MutatorContext,
   node: Node,
@@ -117,7 +194,7 @@ function swapOperator(
   )
 }
 
-type Yield = [mutator: string, replacement: string, probe?: Probe]
+type Yield = [mutator: string, replacement: string, probe?: Probe, differ?: Differ]
 type Mutator = (node: Node, ctx: MutatorContext) => Iterable<Yield>
 
 const byType: Record<string, Mutator[]> = {
@@ -136,7 +213,7 @@ const byType: Record<string, Mutator[]> = {
         replacement,
       )
       if (mutated) {
-        yield ['ArithmeticOperator', mutated, { kind: 'operator', operator: replacement }]
+        yield ['ArithmeticOperator', mutated, { kind: 'operator', operator: replacement }, operatorDiffer(ctx, node, replacement)]
       }
     },
     function* (node, ctx) {
@@ -150,7 +227,7 @@ const byType: Record<string, Mutator[]> = {
           replacement,
         )
         if (mutated) {
-          yield ['EqualityOperator', mutated, { kind: 'operator', operator: replacement }]
+          yield ['EqualityOperator', mutated, { kind: 'operator', operator: replacement }, operatorDiffer(ctx, node, replacement)]
         }
       }
     },
@@ -258,12 +335,9 @@ const byType: Record<string, Mutator[]> = {
       if (!node.optional) return
       const at = ctx.findOperator(node.object.end, node.property.start, '?.')
       if (at < 0) return
-      yield [
-        'OptionalChaining',
-        ctx.source.slice(node.start, at) +
-          (node.computed ? '' : '.') +
-          ctx.source.slice(at + 2, node.end),
-      ]
+      const object = ctx.source.slice(node.start, at)
+      const rest = (node.computed ? '' : '.') + ctx.source.slice(at + 2, node.end)
+      yield ['OptionalChaining', object + rest, undefined, readsAsValue(ctx) && !shortCircuits(node.object) ? { kind: 'nullish', object, rest } : undefined]
     },
   ],
   BlockStatement: [
@@ -517,9 +591,9 @@ function* conditional(node: Node, ctx: MutatorContext): Iterable<Yield> {
 
 export function mutationsOf(node: Node, ctx: MutatorContext): NodeMutation[] {
   const result: NodeMutation[] = []
-  const push = ([mutator, replacement, probe]: Yield) => {
+  const push = ([mutator, replacement, probe, differ]: Yield) => {
     if (replacement !== ctx.source.slice(node.start, node.end)) {
-      result.push({ mutator, start: node.start, end: node.end, replacement, probe })
+      result.push({ mutator, start: node.start, end: node.end, replacement, probe, ...(differ ? { differ } : {}) })
     }
   }
   for (const mutator of byType[node.type] ?? []) {

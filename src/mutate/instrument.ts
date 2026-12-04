@@ -884,6 +884,8 @@ export function instrument(
   const active = `${RUNTIME_GLOBAL}.a`
   const hit = (site: Site) => `${RUNTIME_GLOBAL}.h[${site.id}]=1`
   const reached = `${RUNTIME_GLOBAL}.r=1`
+  const differed = `${RUNTIME_GLOBAL}.d=1`
+  let differs = false
 
   const renderRange = (from: number, to: number, children: Site[]): string => {
     let out = ''
@@ -910,13 +912,25 @@ export function instrument(
       const mutation = site.mutations[i]
       return source.slice(site.start, mutation.start) + mutation.replacement + source.slice(mutation.end, site.end)
     }
+    // The mutation made something the original would not have, or may have.
+    const differingText = (i: number) => {
+      const mutation = site.mutations[i]
+      const { differ } = mutation
+      if (!differ) return `(${differed},${named(mutatedText(i))})`
+      differs = true
+      const replacement =
+        differ.kind === 'nullish'
+          ? `__vitant_nn(${differ.object})${differ.rest}`
+          : `__vitant_op((${differ.left}),(${differ.right}),(l,r)=>l ${differ.replacement} r,(l,r)=>l ${differ.operator} r)`
+      return named(source.slice(site.start, mutation.start) + replacement + source.slice(mutation.end, site.end))
+    }
     const plain = `(${hit(site)},${site.name === undefined ? original : named(original)})`
     // The mutants of a site are numbered in a row, so one comparison says
     // whether any of them is on, which for all but one site of the program
     // none is.
     const n = site.mutations.length
-    let inner = named(mutatedText(n - 1))
-    for (let i = n - 2; i >= 0; i--) inner = `__vitant_t===${i}?${named(mutatedText(i))}:${inner}`
+    let inner = differingText(n - 1)
+    for (let i = n - 2; i >= 0; i--) inner = `__vitant_t===${i}?${differingText(i)}:${inner}`
     return `((__vitant_t=${active}-${site.firstMutant})>>>0<${n}?(${reached},${inner}):${plain})`
   }
 
@@ -929,12 +943,12 @@ export function instrument(
       // `var x` next to `function x() {}` would no longer be allowed.
       if (site.functionBody) {
         return (
-          `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};return}${hit(site)};` +
+          `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed};return}${hit(site)};` +
           `${range(site.bodyStart, site.end - 1, site.children)}}`
         )
       }
       return (
-        `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached}}else{${hit(site)};` +
+        `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end - 1, site.children)}}}`
       )
     }
@@ -942,7 +956,7 @@ export function instrument(
       const head = site.children.filter((child) => child.end <= site.bodyStart)
       const body = site.children.filter((child) => child.start >= site.bodyStart)
       return (
-        `${range(site.start, site.bodyStart, head)}if(${active}===${site.firstMutant}){${reached}}else{${hit(site)};` +
+        `${range(site.start, site.bodyStart, head)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end, body)}}`
       )
     }
@@ -1012,7 +1026,13 @@ export function instrument(
     // One for every time the module is loaded, as `vi.resetModules` can make it.
     return `function __vitant_r${index}(){if(!${G}.k())throw 0;${name}=(${renderRange(from, to, within(roots, from, to))})}(${G}.e[${bindings.get(name)}]??=[]).push(__vitant_r${index});`
   })
-  const code = `${body}\nvar __vitant_t;\n${again.length ? `${again.join('')}\n` : ''}${probes.length ? `${probes.join('\n')}\n${probeHelpers}\n` : ''}`
+  // A primitive's operators run no code of the project; anything else the original's might.
+  const differHelpers = differs
+    ? `function __vitant_nn(o){if(o==null)${differed};return o}\n` +
+      `function __vitant_pv(v){return v===null||(typeof v!=='object'&&typeof v!=='function')}\n` +
+      `function __vitant_op(l,r,m,o){var v=m(l,r);if(__vitant_pv(l)&&__vitant_pv(r)){try{if(!Object.is(o(l,r),v))${differed}}catch(e){${differed}}}else ${differed};return v}\n`
+    : ''
+  const code = `${body}\nvar __vitant_t;\n${differHelpers}${again.length ? `${again.join('')}\n` : ''}${probes.length ? `${probes.join('\n')}\n${probeHelpers}\n` : ''}`
   // A construct the placement gets wrong must not take the run down with
   // it, or pass for code no test reaches: the file is left out and named.
   // The check includes what a parser alone lets through, a name declared

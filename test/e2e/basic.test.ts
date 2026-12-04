@@ -35,6 +35,8 @@ let latch: Said[] = []
 let echo: Said[] = []
 /** What that run's workers wrote of `warmup.test.ts`. */
 let warmup: { type: string; site?: number; settles?: boolean; mutant?: number; by?: string; at: number }[] = []
+/** What that run's workers wrote of `inert.test.ts`. */
+let inert: { type: string; mutant?: number; verdict?: string; inert?: boolean }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -61,6 +63,7 @@ beforeAll(() => {
   latch = lines.filter((line) => line.includes('test/latch.test.ts')).map((line) => JSON.parse(line))
   echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
   warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
+  inert = lines.filter((line) => line.includes('test/inert.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -315,6 +318,18 @@ describe('running the fixture project', () => {
     const roundOf = (at: number) => rounds.find((round) => round.startedAt <= at && at <= round.at)!
     const found = Math.min(...held.map((record) => record.at))
     expect(runs.some((run) => run.by === 'copied before a test' && roundOf(run.at).startedAt > found)).toBe(true)
+  })
+
+  it('has a run say when its mutant changed nothing in it', () => {
+    expect(statusOf('src/inert.ts', 2, 'entry.label')).toBe('Survived')
+    expect(statusOf('src/inert.ts', 2, "entry?.label && 'none'")).toBe('Killed')
+    const id = (replacement: string) => result.mutants.find((m: MutantResult) => m.file === 'src/inert.ts' && m.replacement === replacement)!.id
+    const runs = (mutant: number) => inert.filter((record) => record.type === 'whole' && record.mutant === mutant)
+    // The object of the optional read is never null or undefined.
+    expect(runs(id('entry.label')).length).toBeGreaterThan(0)
+    expect(runs(id('entry.label')).every((record) => record.inert === true)).toBe(true)
+    // `'a' && 'none'` is not `'a'`.
+    expect(runs(id("entry?.label && 'none'")).every((record) => record.inert === undefined)).toBe(true)
   })
 
   it('judges code that only a hook after the last test reaches', () => {
