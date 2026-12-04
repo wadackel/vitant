@@ -163,6 +163,22 @@ function readsAsValue(ctx: MutatorContext): boolean {
   return true
 }
 
+/**
+ * Whether the object holds an optional link of the same chain, which ends
+ * the whole chain where it meets null: handed through a call, the object
+ * would end only itself, and `a?.b.c` with `a` null would throw.
+ */
+function shortCircuits(node: Node): boolean {
+  for (let link = node; link; ) {
+    if (link.optional) return true
+    if (link.type === 'MemberExpression') link = link.object
+    else if (link.type === 'CallExpression') link = link.callee
+    else if (link.type === 'TSNonNullExpression') link = link.expression
+    else return false
+  }
+  return false
+}
+
 function swapOperator(
   ctx: MutatorContext,
   node: Node,
@@ -321,7 +337,7 @@ const byType: Record<string, Mutator[]> = {
       if (at < 0) return
       const object = ctx.source.slice(node.start, at)
       const rest = (node.computed ? '' : '.') + ctx.source.slice(at + 2, node.end)
-      yield ['OptionalChaining', object + rest, undefined, readsAsValue(ctx) ? { kind: 'nullish', object, rest } : undefined]
+      yield ['OptionalChaining', object + rest, undefined, readsAsValue(ctx) && !shortCircuits(node.object) ? { kind: 'nullish', object, rest } : undefined]
     },
   ],
   BlockStatement: [

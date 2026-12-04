@@ -32,6 +32,8 @@ const samples: Record<string, string> = {
   loops: 'function f(n) { let t = 0; for (let i = 0; i < n; i++) { t += i } let j = n; while (j > 0) j--; do { t++ } while (t < 3); return t } return [f(0), f(4)]',
   strings: 'const f = (s) => `<${s.trim().toUpperCase()}>` + "!" + ""; return f("  ab ")',
   chains: 'const f = (o) => o?.items?.filter((x) => x > 1).slice(1).length ?? -1; return [f(null), f({ items: [1, 2, 3, 4] })]',
+  // A link after an optional one: with the object null the whole chain is undefined, mutated or not.
+  linkedChains: 'function f(e) { const run = e?.metadata?.run; const first = e?.list?.[0]; return [run, first] } return [f(null), f({ metadata: { run: 1 }, list: [2] })]',
   objects: 'const f = (n) => ({ list: [n, -n], flag: !n, count: n++ }); return JSON.stringify([f(0), f(2)])',
   switches: 'function f(k) { let r = ""; switch (k) { case 1: r += "one"; case 2: r += "two"; break; default: r += "other" } return r } return [f(1), f(2), f(3)]',
   assignment: 'let a = 5; a += 2; a -= 1; a *= 3; a ||= 9; let b = null; b ??= a; return [a, b]',
