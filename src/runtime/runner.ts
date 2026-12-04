@@ -2075,7 +2075,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private takeRoom(file: string): void {
       if (!cloner || !plan || cloned) return
       forkLock ??= fs.openSync(paths.config, 'r')
-      const room = roomFor(file, plan.rss[file] ?? 0)
+      // What a copy of it came to hold is no measure of a process that runs the file itself.
+      const room = { ...roomFor(file, plan.rss[file] ?? 0), need: plan.rss[file] ?? heldBefore(file) }
       const asked = preciseNow()
       cloner.room(forkLock, room)
       const waited = preciseNow() - asked
@@ -2223,7 +2224,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const ended = cloner!.supervise(pid, STUCK_MS, job.control || job.calm ? 0 : residentLimitOf(job))
       // Only a run that went to its end: one stopped for its memory is made
       // again alone, and one stopped as a loop held what no other run will.
-      if (ended === cloner!.Ended.Done) noteHeld(this.wholeFile!, cloner!.heldPeak())
+      if (ended === cloner!.Ended.Done) {
+        noteHeld(this.wholeFile!, cloner!.heldPeak())
+        emit({ type: 'held', file: this.wholeFile, bytes: cloner!.heldPeak() })
+      }
       if (copiedAt - asked >= 100) emit({ type: 'room', file: this.wholeFile, mutant: job.mutant, need: room.need, ms: copiedAt - asked })
       if (job.trial !== undefined) {
         if (ended !== cloner!.Ended.Done) untold(job, this.wholeFile!)
