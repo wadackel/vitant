@@ -274,6 +274,12 @@ export interface Runtime {
   m?: (first: number, end: number) => void
   /** Set when the active mutant's code runs. */
   r: number
+  /**
+   * Set when the active mutant's code made something the original would not
+   * have, or may have: see `NodeMutation.differ`. A run with it unset ran
+   * as the run without the mutant would.
+   */
+  d: number
   /** Guarded loop iterations since the attempt started. */
   n: number
   /** Iteration limit for the attempt. */
@@ -389,6 +395,7 @@ export function createRuntime(siteCount: number, mutantCount: number): Runtime {
     g: globalThis,
     s: null,
     r: 0,
+    d: 0,
     N: Set.prototype.has.bind(
       new Set<unknown>([
         ...Object.getOwnPropertyNames(Math)
