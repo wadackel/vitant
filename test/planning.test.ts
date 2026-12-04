@@ -261,3 +261,25 @@ describe('a mutant back for its tests after every file a test led to failed with
     expect(plan([]).tryOn).toEqual({})
   })
 })
+
+describe('a time-out beside other runs of a file that passes alone', () => {
+  // As on tailwindcss's `canonicalize-candidates.test.ts` on an AMD runner:
+  // a test of a second ran out of its five beside three other runs, busy all
+  // the while, and took under one alone; its collector and the memory the
+  // runs share made the difference, not anything one run did to another.
+  const file = '/project/heavy.test.ts'
+  const records = (outward?: boolean): SessionRecord[] => [
+    { type: 'file', file, tests: ['t1'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'whole', file, mutant: 0, verdict: 'timeout', test: 't1', tests: ['t1'], overran: ['t1'], spent: { t1: [5200, 4990, 100] }, alone: false, by: 'copied before a test', ...(outward === undefined ? {} : { outward }), at: 1 } as SessionRecord,
+    { type: 'whole', file, mutant: 0, verdict: 'passed', spent: { t1: [900, 880, 0] }, alone: true, quiet: true, by: 'started', ...(outward === undefined ? {} : { outward }), at: 2 } as SessionRecord,
+  ]
+
+  it('leaves the file side by side where no run of it reached outside its process', () => {
+    expect([...inspect(records(false)).exclusive]).toEqual([])
+  })
+
+  it('gives the file away by processor time where a run wrote outside the session or started a process, or that was not counted', () => {
+    expect([...inspect(records(true)).exclusive]).toEqual([file])
+    expect([...inspect(records()).exclusive]).toEqual([file])
+  })
+})

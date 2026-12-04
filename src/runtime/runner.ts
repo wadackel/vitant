@@ -3224,8 +3224,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeSpent[test.id] = [wall, ...(now ? [now[0] - began[1], now[1] - began[2]] : [])].map(Math.round)
     }
 
-    private spentFields(): { spent?: Record<string, number[]>; overran?: string[] } {
+    private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; outward?: boolean } {
       return {
+        // Counted only where the process may be copied, see `countWrites`.
+        ...(cloner ? { outward: writes > 0 || starts > 0 } : {}),
         ...(Object.keys(this.wholeSpent).length > 0 ? { spent: this.wholeSpent } : {}),
         ...(this.wholeOverrun.length > 0 ? { overran: this.wholeOverrun } : {}),
         ...(this.wholeOutside ? { outside: true } : {}),
