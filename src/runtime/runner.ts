@@ -3183,6 +3183,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (test.result?.state === 'fail' || (runtime.t && this.wholeFailure === undefined)) {
         if (!this.wholeFailure) this.wholeTest = test.id
         this.wholeTests.push(test.id)
+        emit({ type: 'diag-fail', file: this.wholeFile, mutant: this.whole?.mutant, test: test.id, by: this.wholeBy, error: firstError(test), stood, aged })
         this.wholeFailure ??= runtime.t || overran ? 'timeout' : 'failed'
         if (overran) {
           this.wholeOverran++
