@@ -2460,6 +2460,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeStartedAt = preciseNow()
       // A mutant that is only to be on for one test comes on at that test.
       runtime.a = job.control || job.trial !== undefined ? NO_MUTANT : job.mutant
+      runtime.d = 0
       // A module the file has not loaded yet makes the value as it loads, with the mutant on.
       if (!beforeLoad) for (const site of job.again ?? []) for (const remake of runtime.e[site] ?? []) remake()
       this.trialOver = false
@@ -2874,6 +2875,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           runtime.n = 0
           runtime.t = false
           runtime.a = this.whole.mutant
+          runtime.d = 0
         }
         return super.onBeforeTryTask?.(test, options)
       }
@@ -3224,8 +3226,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeSpent[test.id] = [wall, ...(now ? [now[0] - began[1], now[1] - began[2]] : [])].map(Math.round)
     }
 
-    private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; outward?: boolean } {
+    /** The run's mutant made nothing the original would not have: the run was the one without it, see `Runtime.d`. */
+    private inert(): boolean {
+      return this.whole !== undefined && this.whole.mutant >= 0 && !this.whole.control && runtime.d === 0
+    }
+
+    private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; outward?: boolean; inert?: boolean } {
       return {
+        ...(this.inert() ? { inert: true } : {}),
         // Counted only where the process may be copied, see `countWrites`.
         ...(cloner ? { outward: writes > 0 || starts > 0 } : {}),
         ...(Object.keys(this.wholeSpent).length > 0 ? { spent: this.wholeSpent } : {}),
@@ -3275,7 +3283,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cloner!.done()
         return cloner!.exit(0)
       }
-      if (this.wholeFailure) markFailed(this.whole!.mutant)
+      if (this.wholeFailure && !this.inert()) markFailed(this.whole!.mutant)
       // A copy starts its counts at nought, so these are what the run itself
       // cost, the pages it wrote of those it shares with its parent included.
       const usage = cloned ? process.resourceUsage() : undefined
@@ -3389,7 +3397,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })
         }
         for (const file of this.whole.pair || this.whole.calm ? [] : files) {
-          if (this.wholeFailure) markFailed(this.whole.mutant)
+          if (this.wholeFailure && !this.inert()) markFailed(this.whole.mutant)
           emit({
             type: 'whole',
             file: file.file.filepath,

@@ -410,3 +410,48 @@ describe('instrument', () => {
     expect(runtime.t).toBe(true)
   })
 })
+
+describe('whether a mutant made anything the original would not have', () => {
+  /** `Runtime.d` after `main` ran with the mutant of that mutator and replacement on, or the error it threw. */
+  function differed(body: string, mutator: string, replacement: string): number {
+    const result = mutantsOf(wrap(body), 'sample.js')
+    const mutant = result.mutants.find((m) => m.mutator === mutator && m.replacement === replacement)
+    if (!mutant) throw new Error(`no ${mutator} -> ${replacement} in ${result.mutants.map((m) => `${m.mutator} ${m.replacement}`).join(', ')}`)
+    const runtime = createRuntime(result.siteCount, 1000)
+    runtime.a = mutant.id
+    runtime.l = 10_000
+    try {
+      new Function(RUNTIME_GLOBAL, `${result.code}; return main()`)(runtime)
+    } catch {
+      // A mutant that throws where the original does not has made something else.
+    }
+    return runtime.d
+  }
+
+  it('says an optional read changed nothing while its object is never null or undefined', () => {
+    expect(differed('const o = { x: 1 }; return o?.x', 'OptionalChaining', 'o.x')).toBe(0)
+    expect(differed('const o = [7]; return o?.[0]', 'OptionalChaining', 'o[0]')).toBe(0)
+    expect(differed('const f = (o) => o?.x; return [f({ x: 1 }), f(null)]', 'OptionalChaining', 'o.x')).toBe(1)
+  })
+
+  it('takes a call through an optional member to have changed something once it runs, its receiver being the object', () => {
+    expect(differed('const o = { f() { return this === o } }; return o?.f()', 'OptionalChaining', 'o.f')).toBe(1)
+  })
+
+  it('works out a swapped operator on primitives from one evaluation of each side', () => {
+    expect(differed('const f = (a, b) => a < b; return [f(1, 2), f(3, 4)]', 'EqualityOperator', 'a <= b')).toBe(0)
+    expect(differed('const f = (a, b) => a < b; return [f(1, 2), f(2, 2)]', 'EqualityOperator', 'a <= b')).toBe(1)
+    // Each side is evaluated once, as the mutated source does.
+    expect(differed('let n = 0; const next = () => ++n; return next() < 10', 'EqualityOperator', 'next() <= 10')).toBe(0)
+  })
+
+  it('takes an operator on objects to have changed something, as their conversion runs code of the project', () => {
+    expect(differed('const one = { valueOf: () => 1 }; return one < 2', 'EqualityOperator', 'one <= 2')).toBe(1)
+  })
+
+  it('takes any other mutant to have changed something once its code runs, and nothing before', () => {
+    expect(differed('const f = () => "a"; return f()', 'StringLiteral', '""')).toBe(1)
+    expect(differed('const f = () => "a"; return 1', 'StringLiteral', '""')).toBe(0)
+    expect(differed('function f(n) { if (n) { return 1 } return 2 } return f(0)', 'BlockStatement', '{}')).toBe(1)
+  })
+})

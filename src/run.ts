@@ -426,6 +426,8 @@ interface WholeRecord {
    * another. Absent where that was not counted.
    */
   outward?: boolean
+  /** The mutant made nothing the original would not have in the run, which was then the run without it, see `Runtime.d`. */
+  inert?: boolean
 }
 
 interface WholeState {
@@ -448,6 +450,12 @@ interface WholeState {
   doubted: number
   /** Of those, the ones in runs made with nothing else running. */
   quietDoubted: number
+  /**
+   * Of `failed`, `timedOut` and `died`, the runs that failed as the run without
+   * the mutant, see `WholeRecord.inert`: what is planned on failures is planned
+   * on them too, and no verdict rests on them.
+   */
+  inert: number
   /** The failures counted, each by what failed in it, see `failureKeys`. */
   failures: { keys: string[]; quiet: boolean; how: string }[]
 }
@@ -538,14 +546,14 @@ function wholeVerdict(state: WholeState | undefined): WholeRecord['verdict'] | '
   if (state.passed > 0) return 'passed'
   // Nothing but failures that say nothing: another run would add one more
   // of them or pass by the same chance, so the file is left at that.
-  if (state.doubted > 0 && state.failed + state.timedOut + state.died === 0) return 'doubted'
+  if (state.doubted > 0 && state.failed + state.timedOut + state.died - state.inert === 0) return 'doubted'
   // So is a failure whose run made with nothing else running failed only in
   // such a test: one more such run would say the same, and the run that is
   // wanted would be planned for ever.
   if (state.repeated === 0 && state.quiet === 0 && state.quietDoubted > 0) return 'doubted'
   // A worker can die of something other than the mutant, and nothing a
   // test saw says otherwise: that counts when it has happened twice.
-  const failures = state.failed + state.timedOut + state.died
+  const failures = state.failed + state.timedOut + state.died - state.inert
   if (state.repeated === 0 && failures < 2) return undefined
   // Two failures in a row are made within milliseconds of each other, and
   // on a machine that is busy at that moment both can be the machine's: a
@@ -563,7 +571,8 @@ function wholeVerdict(state: WholeState | undefined): WholeRecord['verdict'] | '
   if (state.repeated === 0 && !failedTwice(state)) {
     return state.quiet + state.quietDoubted >= 2 && failures + state.doubted >= 3 ? 'scattered' : undefined
   }
-  return state.failed + state.died > 0 ? 'failed' : 'timeout'
+  // Of the failures that count: one that ran as the run without the mutant is in neither.
+  return state.failures.some((failure) => failure.how !== 'timed out') ? 'failed' : 'timeout'
 }
 
 /** A run of the file is still to say what the mutant does there: none has been made, or none so far has failed or settled it. */
@@ -909,6 +918,12 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         else restless.add(record.file)
       }
     }
+    // A run whose mutant changed nothing, with nothing else running, failed as such a run with no mutant on does.
+    if (record.type === 'whole' && record.inert && record.quiet && record.verdict !== 'passed') {
+      if (record.tests?.length) for (const test of record.tests) restive.add(test)
+      else if (record.test) restive.add(record.test)
+      else restless.add(record.file)
+    }
     if (record.type === 'apart') apart.set(record.test, record.verdict === 'passed' && apart.get(record.test) !== false)
     if (record.type === 'loading') unpaused.add(record.file)
     if (record.type === 'early') {
@@ -1133,6 +1148,16 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // mutant on.
   const shaky = new Set(restive)
   const shakyFiles = new Set(restless)
+  // A run whose mutant changed nothing failed as the suite does by itself:
+  // with the runner's own timers waking the event loop, hono's "Time in
+  // seconds" wrote `999ms` for one in ten runs of its file on a Linux runner,
+  // twice for one mutant, once with nothing else running, and two mutants
+  // the suite passes with were reported killed.
+  for (const record of counted) {
+    if (!record.inert || record.verdict === 'passed') continue
+    for (const test of record.tests ?? (record.test === undefined ? [] : [record.test])) shaky.add(test)
+    if (record.verdict === 'timeout' || record.died || (record.test ?? record.tests?.[0]) === undefined) shakyFiles.add(record.file)
+  }
   for (const test of restive) {
     const file = tests.get(test)?.file
     if (file) shakyFiles.add(file)
@@ -1214,11 +1239,21 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   for (const record of wholeRecords) {
     const key = wholeKey(record.mutant, record.file)
-    const entry = whole.get(key) ?? { runs: 0, repeated: 0, beside: 0, quiet: 0, knowing: 0, died: 0, failed: 0, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, failures: [] }
+    const entry = whole.get(key) ?? { runs: 0, repeated: 0, beside: 0, quiet: 0, knowing: 0, died: 0, failed: 0, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, inert: 0, failures: [] }
     whole.set(key, entry)
     entry.runs++
     if (uncopied.has(record.file) && record.by && record.by !== 'started') plain.add(key)
     if (!settled.has(record)) continue
+    // Failed as the run without the mutant, see `shaky`: a failure that says nothing of it, which no later such run would either.
+    if (record.inert && record.verdict !== 'passed') {
+      entry.inert++
+      if (record.died) entry.died++
+      else if (record.verdict === 'failed') entry.failed++
+      else entry.timedOut++
+      if (record.knew) entry.knowing++
+      if (record.by && !record.alone) entry.beside++
+      continue
+    }
     const named = record.test ?? record.tests?.[0]
     const failing = record.tests ?? (record.test === undefined ? [] : [record.test])
     // A worker the mutant had blocked under a test and a run of the file a limit ended say the same thing.

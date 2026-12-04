@@ -283,3 +283,23 @@ describe('a time-out beside other runs of a file that passes alone', () => {
     expect([...inspect(records()).exclusive]).toEqual([file])
   })
 })
+
+describe('failures of a run whose mutant changed nothing', () => {
+  // As hono's "Time in seconds" did: the test failed in two runs of its file
+  // with a mutant whose optional read never met null, one of them with
+  // nothing else running. Those runs were the run without the mutant.
+  const file = '/project/logger.test.ts'
+  const failed = (at: number, inert: boolean, quiet: boolean) =>
+    ({ type: 'whole', file, mutant: 0, verdict: 'failed', test: 't1', tests: ['t1'], alone: quiet, quiet, by: 'copied after load', ...(inert ? { inert: true } : {}), at }) as SessionRecord
+  const base: SessionRecord[] = [{ type: 'file', file, tests: ['t1'], staticSites: [], complete: true, at: 0 } as SessionRecord]
+
+  it('settle nothing', () => {
+    const status = inspect([...base, failed(1, true, false), failed(2, true, true)])
+    expect(status.detected.has(0)).toBe(false)
+  })
+
+  it('leave a run in which the mutant did change something to count as before', () => {
+    const status = inspect([...base, failed(1, false, false), failed(2, false, true)])
+    expect(status.detected.get(0)).toBeDefined()
+  })
+})
