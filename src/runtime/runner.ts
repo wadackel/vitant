@@ -399,6 +399,19 @@ function emit(record: unknown): void {
 }
 
 emit({ type: 'worker' })
+// Diagnostic only: live async resources by type, with where each was made, to see what a copy waits on.
+const diagLive = new Map<number, { type: string; at: number; stack: string }>()
+createHook({
+  init(id, type) {
+    if (type === 'PROMISE' || type === 'TickObject' || type === 'Microtask') return
+    const e: { stack?: string } = {}
+    Error.captureStackTrace(e)
+    diagLive.set(id, { type, at: realNow(), stack: (e.stack ?? '').split('\n').slice(2, 9).filter((l) => !l.includes('node:internal')).join(' | ').slice(0, 400) })
+  },
+  destroy(id) {
+    diagLive.delete(id)
+  },
+}).enable()
 
 /**
  * A mutant that blocks the event loop never yields back to the runner, so only
@@ -616,6 +629,7 @@ interface Cloner {
 }
 /** In a copy: the id of the process it was copied from. */
 let copiedFrom = 0
+let startedAtCopyDiagMs = 0
 /**
  * The addon, in every worker of a run whose workers are copied: one that
  * is not copied lists its threads with it, see `startedSince`.
@@ -1850,6 +1864,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       hosted = true
       copiedFrom = self
+      startedAtCopyDiagMs = preciseNow()
       Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
       process.exit = exitGuard
       workerResources = activeResources()
@@ -1898,6 +1913,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           succeeding ||= copies > handedAs
           triesCopied = true
           copiedFrom = self
+          startedAtCopyDiagMs = preciseNow()
           // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
           startedAtCopy = startedNow()
           this.startedAtLoad = startedAtCopy
@@ -2210,6 +2226,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cloned = true
         this.wholeBy = by
         copiedFrom = self
+        startedAtCopyDiagMs = preciseNow()
         startedAtCopy = startedNow()
         // Node read the process id when it started, which was in the process
         // this is a copy of; a signal the tests send themselves must not go there.
@@ -3181,6 +3198,20 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       this.wholeWaits.delete(test.id)
       const overran = test.result?.state === 'fail' && !runtime.t && /^Test timed out in \d+ms/.test(firstError(test) ?? '')
+      if (overran && cloned) {
+        const copiedAt = realNow() - (preciseNow() - startedAtCopyDiagMs)
+        emit({
+          type: 'diag-hang',
+          file: this.wholeFile,
+          test: test.id,
+          by: this.wholeBy,
+          resources: process.getActiveResourcesInfo(),
+          requests: addon?.requests(),
+          listed: (process as unknown as { _getActiveRequests(): unknown[] })._getActiveRequests().length,
+          beforeCopy: [...diagLive.values()].filter((r) => r.at <= copiedAt).map((r) => `${r.type} @ ${r.stack}`).slice(0, 30),
+          afterCopy: [...diagLive.values()].filter((r) => r.at > copiedAt).map((r) => r.type).slice(0, 40),
+        })
+      }
       this.noteSpent(test, overran)
       // A plain run never gets past a loop this runner ended, though the
       // test caught the error and passed.
