@@ -421,6 +421,13 @@ interface WholeRecord {
   outside?: boolean
   /** The mutant made nothing the original would not have in the run, which was then the run without it, see `Runtime.d`. */
   inert?: boolean
+  /**
+   * The process that ran the file had changed the file system outside this
+   * tool's session, or started a child process or a thread, at some point
+   * since it started: a way by which runs of the file can reach one
+   * another. Absent where that was not counted.
+   */
+  outward?: boolean
 }
 
 interface WholeState {
@@ -485,7 +492,7 @@ const SAME_WORK = 1.5
  * file given away for that took the job past its six hours. Where the
  * system does not say how long a process waited for a processor, no run is.
  */
-function slowOnly(failure: WholeRecord, passes: WholeRecord[]): boolean {
+function slowOnly(failure: WholeRecord, passes: WholeRecord[], closed: boolean): boolean {
   if (failure.verdict !== 'timeout' || failure.died || failure.outside || passes.length === 0) return false
   const failing = failure.tests ?? (failure.test === undefined ? [] : [failure.test])
   return (
@@ -493,6 +500,13 @@ function slowOnly(failure: WholeRecord, passes: WholeRecord[]): boolean {
     failing.every((test) => {
       const [wall, cpu, ready] = failure.spent?.[test] ?? []
       if (!failure.overran?.includes(test) || ready === undefined || cpu + ready < wall * AWAKE) return false
+      // Where no run of the file wrote outside the session or started a
+      // process or thread, another run had nothing to make it do other
+      // work with, and processor time says nothing more: on tailwindcss a
+      // test's collector, on the one thread a copy has, or memory shared
+      // with three other runs on an AMD runner, made it 2.5 to 5.7 times
+      // as long beside other runs, and the file given away cost hours.
+      if (closed) return true
       return passes.every((pass) => {
         const alone = pass.spent?.[test]?.[1]
         return alone !== undefined && Math.max(cpu, alone) <= Math.min(cpu, alone) * SAME_WORK
@@ -1070,6 +1084,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const unsteady = new Map<string, Set<number>>()
   /** Per file, when the last run of it was made that had the file to itself. */
   const lastAlone = new Map<string, number>()
+  /** Files no run of which reached outside its process, see `WholeRecord.outward`; every run was counted. */
+  const closed = new Set<string>()
+  const opened = new Set<string>()
+  for (const record of counted) (record.outward === false ? closed : opened).add(record.file)
+  for (const file of opened) closed.delete(file)
   for (const record of counted) {
     if (record.alone) lastAlone.set(record.file, Math.max(lastAlone.get(record.file) ?? 0, record.at))
     const key = wholeKey(record.mutant, record.file)
@@ -1079,7 +1098,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     // given away before its run alone showed that goes back, with what ran
     // beside: that run says no other run was in its way.
     if (!record.alone) {
-      if (!slowOnly(record, passedAlone.get(key) ?? [])) suspect(record.file, record.test)
+      if (!slowOnly(record, passedAlone.get(key) ?? [], closed.has(record.file))) suspect(record.file, record.test)
     } else if (!passedAlone.has(key)) suspect(record.file, record.test)
     else if (record.test) {
       unsteady.set(record.test, (unsteady.get(record.test) ?? new Set()).add(siteOf?.[record.mutant] ?? record.mutant))
@@ -1729,11 +1748,18 @@ function planPhase(
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
   // A copy that came to hold more of its own than a whole worker of the file
   // does shares nothing with the process it was copied from: its collector,
-  // on the one thread a copy has, rewrote the heap it inherited. Each such
-  // run takes more memory than a worker started for it, so fewer go at once,
-  // and on tailwindcss's `canonicalize-candidates.test.ts` a copy took up
-  // to 1.7 times as long; what it saves is the file's loading.
-  const outgrown = new Set([...status.copyHeld].filter(([file, held]) => held > (fileRss.get(file) ?? Infinity)).map(([file]) => file))
+  // on the one thread a copy has, rewrote the heap it inherited. That costs
+  // only where memory is what holds the runs back: on tailwindcss's
+  // `canonicalize-candidates.test.ts` copies of 3.7 to 4.3 GiB went two or
+  // three at a time where four started workers fit, and a copy took up to
+  // 1.7 times as long. Where every worker's copy fits, what a copy saves,
+  // the file's loading, still counts: a file of jotai whose copies held
+  // 682 MB against 455 MB took longer in started workers.
+  const outgrown = new Set(
+    [...status.copyHeld]
+      .filter(([file, held]) => held > (fileRss.get(file) ?? Infinity) && held * workers > usableMemory)
+      .map(([file]) => file),
+  )
   // What a run of a file may take is gone by its tests alone only where
   // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
   // test of a millisecond, every run of a mutant the suite passes ran into
@@ -2189,6 +2215,8 @@ let cloning = false
 let handing = false
 /** How many workers a round may have at once. */
 let workers = 1
+/** The memory the processes of a round may take together, as the room each waits for counts it: the machine's or `--memory-mb`, less a sixteenth kept spare. */
+let usableMemory = Infinity
 // A copy of a process has none of its other threads, so a worker that is
 // going to be copied must not leave work to any.
 const workerArgv: string[] = []
@@ -3029,6 +3057,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   cloning = addon !== undefined
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
+  usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
   workerArgv.length = 0
   if (addon) {
     workerArgv.push('--single-threaded', `--require=${paths.preload}`)
