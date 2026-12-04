@@ -696,6 +696,8 @@ export type SessionRecord = (
   | { type: 'statics'; file: string; sites: number[] }
   /** A round ended, for reading where a run's time went: `bench/spent.ts`. */
   | { type: 'round'; round: number; startedAt: number; workers: number }
+  /** A copy made for a run of the file held this many bytes of its own as it ended, shared with no other process. */
+  | { type: 'held'; file: string; bytes: number }
 ) & {
   at: number
 }
@@ -743,6 +745,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const staticMutants = new Map<string, Set<number>>()
   /** Test files that open something while they load which copies made afterwards would share. */
   const sharing = new Set<string>()
+  /** Per test file, the most a copy made for a run of it held of its own, see `HeldRecord`. */
+  const copyHeld = new Map<string, number>()
   /** Those of `sharing` that a process found holding a thread or a timer, which a later test does not let go of, see `EarlyRecord.settles`. */
   const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
@@ -860,6 +864,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       staticSites.set(record.file, set)
     }
     if (record.type === 'unhanded') unhanded.add(record.file)
+    if (record.type === 'held') copyHeld.set(record.file, Math.max(copyHeld.get(record.file) ?? 0, record.bytes))
     if (record.type === 'plain') {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
@@ -1310,7 +1315,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1722,6 +1727,13 @@ function planPhase(
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
   }
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
+  // A copy that came to hold more of its own than a whole worker of the file
+  // does shares nothing with the process it was copied from: its collector,
+  // on the one thread a copy has, rewrote the heap it inherited. Each such
+  // run takes more memory than a worker started for it, so fewer go at once,
+  // and on tailwindcss's `canonicalize-candidates.test.ts` a copy took up
+  // to 1.7 times as long; what it saves is the file's loading.
+  const outgrown = new Set([...status.copyHeld].filter(([file, held]) => held > (fileRss.get(file) ?? Infinity)).map(([file]) => file))
   // What a run of a file may take is gone by its tests alone only where
   // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
   // test of a millisecond, every run of a mutant the suite passes ran into
@@ -1923,6 +1935,7 @@ function planPhase(
       plain:
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
+        outgrown.has(file) ||
         hung ||
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
     })
