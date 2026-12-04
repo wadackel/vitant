@@ -703,6 +703,8 @@ export type SessionRecord = (
   | { type: 'round'; round: number; startedAt: number; workers: number }
   /** A copy made for a run of the file held this many bytes of its own as it ended, shared with no other process. */
   | { type: 'held'; file: string; bytes: number }
+  /** A process waited this long for room in the machine's memory before it ran the file; a copy made for a run names the run's mutant. */
+  | { type: 'room'; file: string; mutant?: number; need: number; ms: number }
 ) & {
   at: number
 }
@@ -752,6 +754,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const sharing = new Set<string>()
   /** Per test file, the most a copy made for a run of it held of its own, see `HeldRecord`. */
   const copyHeld = new Map<string, number>()
+  /** Test files a copy for a run of which waited for room in the machine's memory. */
+  const roomBound = new Set<string>()
   /** Those of `sharing` that a process found holding a thread or a timer, which a later test does not let go of, see `EarlyRecord.settles`. */
   const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
@@ -870,6 +874,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     }
     if (record.type === 'unhanded') unhanded.add(record.file)
     if (record.type === 'held') copyHeld.set(record.file, Math.max(copyHeld.get(record.file) ?? 0, record.bytes))
+    // Only a copy's wait names its mutant.
+    if (record.type === 'room' && record.mutant !== undefined) roomBound.add(record.file)
     if (record.type === 'plain') {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
@@ -1299,7 +1305,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1714,16 +1720,14 @@ function planPhase(
   // A copy that came to hold more of its own than a whole worker of the file
   // does shares nothing with the process it was copied from: its collector,
   // on the one thread a copy has, rewrote the heap it inherited. That costs
-  // only where memory is what holds the runs back: on tailwindcss's
-  // `canonicalize-candidates.test.ts` copies of 3.7 to 4.3 GiB went two or
-  // three at a time where four started workers fit, and a copy took up to
-  // 1.7 times as long. Where every worker's copy fits, what a copy saves,
-  // the file's loading, still counts: a file of jotai whose copies held
-  // 682 MB against 455 MB took longer in started workers.
+  // only where memory is what holds the runs back, as a copy's wait for room
+  // shows: on tailwindcss's `canonicalize-candidates.test.ts` copies of 3.6
+  // to 4.3 GiB waited and went two or three at a time where four started
+  // workers fit, and a copy took up to 1.7 times as long. Where no copy
+  // waits, what a copy saves, the file's loading, still counts: a file of
+  // jotai whose copies held 682 MB against 455 MB took longer in started workers.
   const outgrown = new Set(
-    [...status.copyHeld]
-      .filter(([file, held]) => held > (fileRss.get(file) ?? Infinity) && held * workers > usableMemory)
-      .map(([file]) => file),
+    [...status.copyHeld].filter(([file, held]) => held > (fileRss.get(file) ?? Infinity) && status.roomBound.has(file)).map(([file]) => file),
   )
   // What a run of a file may take is gone by its tests alone only where
   // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
@@ -2180,8 +2184,6 @@ let cloning = false
 let handing = false
 /** How many workers a round may have at once. */
 let workers = 1
-/** The memory the processes of a round may take together, as the room each waits for counts it: the machine's or `--memory-mb`, less a sixteenth kept spare. */
-let usableMemory = Infinity
 // A copy of a process has none of its other threads, so a worker that is
 // going to be copied must not leave work to any.
 const workerArgv: string[] = []
@@ -3022,7 +3024,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
   cloning = addon !== undefined
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
-  usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
   workerArgv.length = 0
   if (addon) {
     workerArgv.push('--single-threaded', `--require=${paths.preload}`)
