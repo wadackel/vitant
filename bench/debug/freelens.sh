@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Temporary: freelens download-logs "uses a fresh timestamp for each download" in copies.
 set -u
+exit 0
 ROOT=$PWD
 FL=$ROOT/bench/.work/freelens
 OUT=$ROOT/bench/debug/out

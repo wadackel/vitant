@@ -19,22 +19,20 @@ plain() { # label count parallel busy
   for p in "${busyp[@]}"; do kill "$p" 2>/dev/null; done
 }
 {
-  plain unmutated 20 1 0
+  plain unmutated-busy 25 4 "$(nproc)"
   mutate
-  plain seq 40 1 0
-  plain par4 10 4 0
-  plain busy 10 4 "$(nproc)"
+  plain mutant-busy 25 4 "$(nproc)"
   restore
 } | sort | uniq -c | tee "$OUT/plain-summary.txt"
 cd "$ROOT"
 export VITANT_PROBE_TEST="should close the Popconfirm when pressing Escape"
-for i in $(seq 1 "${NARROW:-20}"); do
+for i in $(seq 1 "${NARROW:-0}"); do
   node src/cli.ts --root "$E" --mutate "$F" --report "$OUT/narrow-$i.json" "$T" > "$OUT/narrow-$i.log" 2>&1
   status=$(jq -r '.mutants[] | select(.location.start.line==45 and .replacement=="{}") | .status' "$OUT/narrow-$i.json")
   echo "narrow $i $status" | tee -a "$OUT/vitant-summary.txt"
   mkdir -p "$OUT/narrow-$i-records" && cp "$E"/node_modules/.vitant/session/results/*.jsonl "$OUT/narrow-$i-records/"
 done
-for i in $(seq 1 "${WIDE:-2}"); do
+for i in $(seq 1 "${WIDE:-0}"); do
   node src/cli.ts --root "$E" --mutate "$F" --report "$OUT/wide-$i.json" > "$OUT/wide-$i.log" 2>&1
   status=$(jq -r '.mutants[] | select(.location.start.line==45 and .replacement=="{}") | .status' "$OUT/wide-$i.json")
   echo "wide $i $status" | tee -a "$OUT/vitant-summary.txt"
