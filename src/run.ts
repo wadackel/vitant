@@ -410,13 +410,15 @@ interface WholeRecord {
   quiet?: boolean
   /** The failure is the worker having gone without a word. */
   died?: boolean
-  /**
-   * How long the run took. Of a run in a worker started for it that the main
-   * process writes this record of, only where the worker was stopped: from
-   * the claim of the run to the stop. Nothing says when a worker that died
-   * by itself did.
-   */
+  /** How long the run took. */
   ms?: number
+  /**
+   * Of a run in a worker started for it that the main process writes this
+   * record of, stopped in a test: from the claim of the run, before the file
+   * loaded, to the stop. Kept apart from `ms`, which plans the rounds and
+   * starts later. Nothing says when a worker that died by itself did.
+   */
+  stoppedMs?: number
   /** Absent on a verdict taken over from an earlier run of the tool. */
   by?: keyof WholeRuns
   /** The tests of `tests` that ran out of the time Vitest gives them, with no loop this runner ended. */
@@ -695,14 +697,14 @@ export type SessionRecord = (
    * made no copy there: the mutant's code had run (`mutant`), or something
    * would have been shared with the copies (no `mutant`, for every run of the file).
    */
-  | { type: 'walk'; file: string; mutant?: number; why: string }
+  | { type: 'walk'; file: string; mutant?: number; why: string; held?: [string, number][] }
   /**
    * A process that ran the tests of a file it replays up to one that a
    * process cannot run twice, to copy itself there for that test's tries:
    * why it made no copy, or how many it made and how long it had run the
    * tests before (`ms`), see `anchor` in `src/runtime/runner.ts`.
    */
-  | { type: 'anchor'; file: string; test: string; why?: string; copies?: number; ms?: number }
+  | { type: 'anchor'; file: string; test: string; why?: string; held?: [string, number][]; copies?: number; ms?: number }
   | ApartRecord
   | CalmRecord
   | { type: 'worker' }
@@ -3336,9 +3338,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
         return stop && stop.by !== 'clock' && stop.id !== '' ? { test: stop.id, tests: [stop.id] } : {}
       }
       const lasted = (id: number, mutant: number, file: string) => {
-        const stop = stops.findLast((record) => record.mutant === mutant && (record.id === '' || status.tests.get(record.id)?.file === file))
+        const stop = stops.findLast((record) => record.mutant === mutant && status.tests.get(record.id)?.file === file)
         const claimed = stop && fs.statSync(path.join(paths.claims, `whole.${id}`), { throwIfNoEntry: false })
-        return claimed ? { ms: Math.round(stop.at - claimed.mtimeMs) } : {}
+        return claimed ? { stoppedMs: Math.round(stop.at - claimed.mtimeMs) } : {}
       }
       const stoppedForMemory = (mutant: number, file: string) =>
         stops.some((record) => record.mutant === mutant && record.by === 'memory' && (record.id === '' || status.tests.get(record.id)?.file === file))

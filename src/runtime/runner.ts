@@ -835,6 +835,21 @@ const HOST_STUCK_MS = 30_000
 /** How many copies one after another are given a file in a round. */
 const MAX_COPIES = 50
 
+/** Where a process that copied itself before a test says how many more copies than one it made, see `anchor`. */
+const madePath = (pid: number): string => path.join(paths.claims, `made.${pid}`)
+
+/** How many more copies than one the process with this id made before a test, counted in `MAX_COPIES` by the process it was copied from. */
+function madeBy(pid: number): number {
+  try {
+    const made = Number(fs.readFileSync(madePath(pid), 'utf8')) || 0
+    // A later process of the round may be given the same id.
+    fs.rmSync(madePath(pid))
+    return made
+  } catch {
+    return 0
+  }
+}
+
 /** How long a copy may go without a heartbeat while using no CPU time. */
 const STUCK_MS = 3000
 
@@ -1908,6 +1923,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         if (pid === 0) {
           succeeding ||= copies > handedAs
+          handedAs = copies
           triesCopied = true
           copiedFrom = self
           // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
@@ -1919,6 +1935,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           return
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
+        copies += madeBy(pid)
         // Another worker's copy of the file may have started a child process or a thread meanwhile.
         if (ended === RECYCLED && claimed(`reload.${index}`)) cloner!.exit(RECYCLED)
         if (ended === RECYCLED && copies < MAX_COPIES) continue
@@ -2440,18 +2457,23 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       forkLock ??= fs.openSync(paths.config, 'r')
       const self = process.pid
       const ranMs = preciseNow() - this.testsFrom
+      const first = handedAs
       freeze()
-      for (let copies = 1; ; copies++) {
+      for (let copies = first; ; copies++) {
         let pid: number
         try {
           pid = cloner!.fork(forkLock)
         } catch {
           // This process is still what each copy was as it was made, and goes on as one.
-          succeeding ||= copies > 1
+          succeeding ||= copies > first
+          handedAs = copies
+          this.fileStart += Math.round(preciseNow() - frozenAt)
+          if (copies > first) emit({ type: 'anchor', file, test: test.id, copies: copies - first, ms: ranMs })
           break
         }
         if (pid === 0) {
-          succeeding ||= copies > 1
+          succeeding ||= copies > first
+          handedAs = copies
           copiedFrom = self
           startedAtCopy = startedNow()
           this.startedAtLoad = startedAtCopy
@@ -2461,9 +2483,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           break
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
+        copies += madeBy(pid)
         // Past the test's tries, the next copy goes on from where the file loaded, as one would have without this.
         if (ended === RECYCLED && copies < MAX_COPIES && untaken(test.id) && !claimed(`reload.${index}`)) continue
-        emit({ type: 'anchor', file, test: test.id, copies, ms: ranMs })
+        emit({ type: 'anchor', file, test: test.id, copies: copies - first + 1, ms: ranMs })
+        // Counted with the copies of the process this one was copied from, the file's copies in the round stay within `MAX_COPIES`.
+        if (copies > first) fs.writeFileSync(madePath(process.pid), String(copies - first))
         // The process this one was copied from is told what it would have been told by the last copy.
         if (ended === 0 || ended === RECYCLED || ended === RELOAD) cloner!.exit(ended)
         const tried = triedBy(pid)
