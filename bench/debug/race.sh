@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Temporary: reproduces element-plus popconfirm's Escape race for mutant use-popper/index.ts:45:8 -> {}.
 set -u
+exit 0
 ROOT=$PWD
 E=$ROOT/bench/.work/element-plus
 OUT=$ROOT/bench/debug/out
