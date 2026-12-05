@@ -43,6 +43,7 @@ import {
   sessionPaths,
 } from './session.ts'
 import { sweep } from './runtime/turns.ts'
+import { batchDone, batchPlan, type Epoch, laneJob, laneReader, laneWork, signal, writeAtomic } from './span.ts'
 
 export type MutantStatus =
   | 'Killed'
@@ -3209,6 +3210,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const abandonedFiles: AbandonedFile[] = []
   const suiteErrors: string[] = []
   let rounds = 0
+  /** Spike: the Vitest call that spans rounds, while one is under way, see `src/span.ts`. */
+  let epoch: Epoch | undefined
+  let spanSweep: NodeJS.Timeout | undefined
   try {
     await (vitest.standalone ?? vitest.init).call(vitest)
     // A project that came from a config file of its own is given the runner
@@ -3300,11 +3304,34 @@ export async function run(options: RunOptions): Promise<RunResult> {
     let stalled = 0
     /** The plans of the last rounds, for saying what a file given up on had been given to do. */
     const lastPlans: { plan: RoundPlan; round: number; from: number }[] = []
+    // Spike: a Vitest call that spans rounds, see `src/span.ts`. Lanes need a
+    // worker that hands its file to a copy and stays as it started.
+    const spanning = process.env.VITANT_SPAN === '1' && handing
+    /** How long a template's copies may have their clocks stand still before it lets its worker go. */
+    const spanCapMs = Number(process.env.VITANT_SPAN_CAP_MS ?? 600_000)
+    /** Forced parking between batches, for fixtures that check what a long park does to verdicts. */
+    const spanHoldMs = Number(process.env.VITANT_SPAN_HOLD_MS ?? 0)
+    const lanes = laneReader(paths.results)
+    let epochs = 0
+    /** The files of the round about to be launched that start an epoch. */
+    let laneFiles = new Set<string>()
+    /** Whether the round about to be made is a batch of the epoch under way. */
+    let batchDue = false
+    const restoreWorkers = new Map<{ maxWorkers?: number }, number | undefined>()
+    const releaseEpoch = async () => {
+      if (!epoch) return
+      signal(paths.span, { epoch: epoch.id, batch: epoch.batch, release: true, capMs: spanCapMs })
+      await epoch.call
+      clearInterval(spanSweep)
+      for (const [config, value] of restoreWorkers) config.maxWorkers = value
+      restoreWorkers.clear()
+      epoch = undefined
+    }
     // Round one runs every test once, unmutated, and lets only fast tests try
     // their mutants. Later rounds follow a plan: first each mutant in the one
     // test most likely to kill it, then in every test that may still see it.
     for (;;) {
-      if (plan.length > 0) {
+      if (plan.length > 0 || batchDue) {
         fs.rmSync(paths.claims, { recursive: true, force: true })
         fs.mkdirSync(paths.claims)
         const roundStartedAt = performance.now()
@@ -3333,7 +3360,29 @@ export async function run(options: RunOptions): Promise<RunResult> {
         }
         // A worker stopped while it held a lock would keep the others waiting for good.
         const sweeping = setInterval(() => sweep(paths.locks), 100)
+        const startEpoch = async (part: typeof plan) => {
+          epochs++
+          for (const project of new Set(part.map((spec) => spec.project))) {
+            const config = project.config as { execArgv?: string[]; isolate?: boolean; maxWorkers?: number }
+            const own = (config.execArgv ?? []).filter((argument) => !workerArgv.includes(argument))
+            config.execArgv = [...own, ...workerArgv]
+            config.isolate = false
+            // A worker for each lane, most of them parked: the lanes take turns by tokens, see `takeToken`.
+            if (!restoreWorkers.has(config)) restoreWorkers.set(config, config.maxWorkers)
+            config.maxWorkers = Math.max(options.maxWorkers, part.length)
+          }
+          spanSweep = setInterval(() => sweep(paths.locks), 100)
+          const started: Epoch = { id: epochs, call: Promise.resolve(), done: false, specs: part.length, batch: 1, live: new Map() }
+          started.call = vitest.runTestSpecifications(part, true).finally(() => (started.done = true))
+          epoch = started
+          await batchDone(started, lanes)
+        }
         try {
+          if (batchDue && epoch) {
+            if (spanHoldMs > 0) await new Promise((resolve) => setTimeout(resolve, spanHoldMs))
+            signal(paths.span, { epoch: epoch.id, batch: epoch.batch, release: false, capMs: spanCapMs })
+            await batchDone(epoch, lanes)
+          } else
           // A round of runs made with nothing else running starts its
           // workers one after another too: started together they are each
           // other's load for as long as starting takes, which on four
@@ -3361,16 +3410,20 @@ export async function run(options: RunOptions): Promise<RunResult> {
           } else {
             // The pool shares the workers that hand their files over and starts
             // every other for its file, and one call takes one `isolate` for a project.
-            await launch(plan.filter((spec) => handed.has(spec.moduleId)))
+            await launch(plan.filter((spec) => handed.has(spec.moduleId) && !laneFiles.has(spec.moduleId)))
             await launch(plan.filter((spec) => !handed.has(spec.moduleId)))
+            // Last: a second call would wait for this one to end.
+            const part = plan.filter((spec) => laneFiles.has(spec.moduleId))
+            if (part.length > 0) await startEpoch(part)
           }
         } finally {
           clearInterval(sweeping)
         }
         rounds++
+        const spanned = epoch ? { epoch: epoch.id, batch: epoch.batch, lanes: epoch.live.size } : {}
         fs.appendFileSync(
           path.join(paths.results, 'main.jsonl'),
-          `${JSON.stringify({ type: 'round', round: rounds, startedAt: Date.now() - (performance.now() - roundStartedAt), workers, at: Date.now() })}\n`,
+          `${JSON.stringify({ type: 'round', round: rounds, startedAt: Date.now() - (performance.now() - roundStartedAt), workers, ...spanned, at: Date.now() })}\n`,
         )
         const seconds = ((performance.now() - roundStartedAt) / 1000).toFixed(1)
         const detected = fs.readFileSync(paths.state).filter((value) => value !== MUTANT_PENDING).length
@@ -3542,6 +3595,50 @@ export async function run(options: RunOptions): Promise<RunResult> {
         }
       }
       const next = planRound(status, state, files, killers, siteOf, sourceOf)
+      batchDue = false
+      if (epoch) {
+        const judged = headway(status, state)
+        const moved = judged.work !== progress?.work || judged.marked !== progress?.marked
+        const whole = laneWork(next.plan, new Set(epoch.live.values()))
+        if (moved && !epoch.done && Object.keys(whole).length > 0 && !next.plan.quiet && !next.plan.settling && rounds < options.maxRounds) {
+          progress = judged
+          stalled = 0
+          epoch.batch++
+          const batch = batchPlan(next.plan, whole, { epoch: epoch.id, batch: epoch.batch, files: [...new Set(epoch.live.values())], tokens: options.maxWorkers })
+          plannedAt = Date.now()
+          planned = Object.entries(whole).flatMap(([file, jobs]) =>
+            jobs.map(({ id, mutant, plain, roomy, exclusive, quiet, witnesses }) => ({
+              id,
+              mutant,
+              file,
+              plain,
+              roomy: roomy === true,
+              alone: exclusive === true || quiet === true,
+              quiet: quiet === true,
+              knew: (witnesses?.length ?? 0) > 0,
+              had: total(status.whole.get(wholeKey(mutant, file))),
+            })),
+          )
+          writeAtomic(paths.plan, JSON.stringify(batch))
+          lastPlans.push({ plan: batch, round: rounds + 1, from: plannedAt })
+          if (lastPlans.length > 3) lastPlans.shift()
+          plan = []
+          batchDue = true
+          options.log(`round ${rounds + 1}: batch ${epoch.batch} of epoch ${epoch.id}, ${Object.keys(whole).length} of ${epoch.live.size} lane(s), ${Object.values(whole).flat().length} run(s)`)
+          continue
+        }
+        if (process.env.VITANT_DEBUG) {
+          const live = new Set(epoch.live.values())
+          const jobs = Object.entries(next.plan.whole).flatMap(([file, list]) => list.map((job) => ({ file, job })))
+          const tried = new Set(Object.values(next.plan.tests).flatMap((test) => test.mutants ?? []))
+          options.log(
+            `  epoch ${epoch.id} ends: moved ${moved}, done ${epoch.done}, quiet ${next.plan.quiet}, settling ${next.plan.settling}, ${live.size} lane file(s); ` +
+              `jobs ${jobs.length}: in lanes ${jobs.filter(({ file }) => live.has(file)).length}, lane jobs there ${jobs.filter(({ file, job }) => live.has(file) && laneJob(job)).length}, ` +
+              `outside lanes ${jobs.filter(({ file }) => !live.has(file)).length}, not lane jobs ${jobs.filter(({ job }) => !laneJob(job)).length}, mutants tried ${tried.size}, kept ${Object.values(whole).flat().length}`,
+          )
+        }
+        await releaseEpoch()
+      }
       const pairing = Object.entries(next.plan.whole).filter(([, jobs]) => jobs.some((job) => job.pair))
       if (pairing.length > 0) {
         const lines = pairing.map(([file]) => JSON.stringify({ type: 'pairing', file, at: Date.now() }))
@@ -3722,6 +3819,32 @@ export async function run(options: RunOptions): Promise<RunResult> {
       next.plan.stoppedTries = next.plan.copiedTries.filter((file) => status.taints.has(file))
       const driven = new Set(Object.keys(next.plan.tests).map((id) => status.tests.get(id)?.file))
       next.plan.wholeOnly = [...unitsOf.keys()].filter((file) => !driven.has(file) && !(file in next.plan.probe))
+      laneFiles = new Set()
+      if (spanning && !next.plan.quiet && !next.plan.settling) {
+        const work = (file: string) => next.workByFile.get(file)!.wholeRuns * next.workByFile.get(file)!.wholeMs
+        const fit = [...unitsOf]
+          // The first batch is the file's round as it would be: what its worker copies before the file loads is made there too.
+          .filter(([file]) => handed.has(file) && next.plan.wholeOnly.includes(file) && (next.plan.whole[file] ?? []).length > 0 && next.plan.whole[file].every((job) => laneJob({ ...job, early: false })))
+          .sort(([a], [b]) => work(b) - work(a))
+        // Parked templates hold what they loaded, and their workers stay: on hono `router` 63 of them made
+        // copies wait for room, which sends a file's runs to started workers for good (`outgrown`). A quarter
+        // of the memory at most, an unmeasured file taken at a quarter of a gigabyte.
+        const laneCap = Number(process.env.VITANT_SPAN_LANES ?? 2 * options.maxWorkers)
+        let held = 0
+        let count = 0
+        for (const [file, units] of fit) {
+          const need = (next.plan.rss[file] || 256 * 1024 * 1024) * units
+          if (held + need > usableMemory / 4 || count + units > laneCap) continue
+          held += need
+          count += units
+          laneFiles.add(file)
+        }
+        if (laneFiles.size > 0) next.plan.span = { epoch: epochs + 1, batch: 1, files: [...laneFiles], tokens: options.maxWorkers }
+        if (process.env.VITANT_DEBUG) {
+          const why = [...unitsOf.keys()].map((file) => `${path.basename(file)}:${handed.has(file) ? 'h' : '-'}${next.plan.wholeOnly.includes(file) ? 'w' : '-'}${(next.plan.whole[file] ?? []).map((job) => (laneJob(job) ? '+' : job.early ? 'e' : job.plain ? 'p' : job.trial !== undefined ? 't' : job.pair ? 'P' : job.control || job.calm ? 'c' : '?')).join('')}`)
+          options.log(`  lanes: ${laneFiles.size} of ${why.join(' ')}`)
+        }
+      }
       fs.writeFileSync(paths.plan, JSON.stringify(next.plan))
       lastPlans.push({ plan: next.plan, round: rounds + 1, from: plannedAt })
       if (lastPlans.length > 3) lastPlans.shift()
@@ -3743,6 +3866,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
     }
   } finally {
+    if (epoch) {
+      signal(paths.span, { epoch: epoch.id, batch: epoch.batch, release: true, capMs: 0 })
+      await Promise.race([epoch.call, new Promise((resolve) => setTimeout(resolve, 15_000).unref())])
+      clearInterval(spanSweep)
+    }
     // A worker that does not end when asked keeps Vitest waiting, and once
     // nothing else is left to wait for, Node ends the process there, with
     // no word and no report. The wait gets a limit of its own, which is

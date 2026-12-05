@@ -31,6 +31,7 @@ import {
   type WholeJob,
   type Runtime,
   type SessionConfig,
+  type SpanSignal,
   sessionPaths,
 } from '../session.ts'
 import { countDraws, draws } from './draws.ts'
@@ -612,6 +613,8 @@ interface Cloner {
   supervise(pid: number, stuckMs: number, residentLimit: number): number
   /** Waits for a copy that watches itself; the code it ended itself with, -1, or -2 where it was stopped as stuck. */
   host(pid: number, stuckMs: number): number
+  /** Says that this hosted copy is parked, or no longer, so that `host` does not take it for stuck. */
+  park(on: boolean): void
   /** The threads of this process, the calling one included, each by a name no later thread has. */
   threads(): string[]
   /** Those of `threads` that are libuv's pool. */
@@ -1521,6 +1524,71 @@ function claimed(name: string): boolean {
   return fs.existsSync(path.join(paths.claims, name))
 }
 
+/** Blocks this thread, outside the event loop, for about `ms`. */
+const sleeper = new Int32Array(new SharedArrayBuffer(4))
+function sleepSync(ms: number): void {
+  Atomics.wait(sleeper, 0, 0, ms)
+}
+
+/** The lock this lane holds as one of the epoch's `tokens`, see `takeToken`. */
+let heldToken: string | undefined
+
+/**
+ * Takes one of `tokens` slots of the epoch, so that no more lanes run than
+ * the run has workers: an epoch's call has a worker for each lane, most of
+ * them parked. Blocks outside the event loop, flagged as parked for `host`.
+ * A slot whose holder is gone is cleared by the main process's `sweep`.
+ */
+function takeToken(tokens: number): void {
+  if (heldToken) return
+  const mine = path.join(paths.locks, `token.${process.pid}`)
+  fs.writeFileSync(mine, String(process.pid))
+  cloner!.park(true)
+  try {
+    for (;;) {
+      for (let slot = 0; slot < tokens; slot++) {
+        const lock = path.join(paths.locks, `token-${slot}`)
+        try {
+          fs.linkSync(mine, lock)
+          heldToken = lock
+          return
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      if (mainGone()) cloner!.exit(1)
+      sleepSync(10)
+    }
+  } finally {
+    cloner!.park(false)
+    fs.rmSync(mine, { force: true })
+  }
+}
+
+function giveToken(): void {
+  if (!heldToken || cloned) return
+  fs.rmSync(heldToken, { force: true })
+  heldToken = undefined
+}
+process.on('exit', giveToken)
+
+function mainGone(): boolean {
+  try {
+    process.kill(config.mainPid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+function readSpan(): SpanSignal | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(paths.span, 'utf8')) as SpanSignal
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Claims the next free chunk of a planned test's mutants, looking from `from`
  * on and then at the ones before it, which a recycled worker may have handed
@@ -1881,6 +1949,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // round after this one finds its work not done, and gives the file
           // workers of its own.
           emit({ type: 'unhanded', file, error: String(error) })
+          if (plan?.span?.files.includes(file)) emit({ type: 'lane-end', file, child: 0, code: -1, epoch: plan.span.epoch })
           return process.kill(process.pid, 'SIGKILL')
         }
         if (pid === 0) {
@@ -1890,6 +1959,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           break
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
+        if (plan?.span?.files.includes(file)) emit({ type: 'lane-end', file, child: pid, code: ended, epoch: plan.span.epoch })
         // A copy that a mutant left unfit for the tests that follow, or
         // that holds too much, ends itself with what it had taken handed
         // back. This process is still what a worker is before its first
@@ -2036,6 +2106,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       loadRound()
       const file = typeof paths[0] === 'string' ? paths[0] : paths[0]?.filepath
       if (cloner && !hosted && !cloned && !watching && plan?.handed.includes(file) && (await this.handOver(file))) return super.onBeforeCollect?.(paths)
+      if (cloner && hosted && !cloned && plan?.span?.files.includes(file)) takeToken(plan.span.tokens)
       loaded = false
       this.idle = false
       this.measuring = false
@@ -2188,6 +2259,101 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // A run asked for by name is made whatever a test has since written of the mutant.
       if (job.confirm === true || job.quiet === true) return true
       return (state === MUTANT_PENDING || state === MUTANT_STALLED) && !fs.existsSync(failedMark(job.mutant))
+    }
+
+    /** Whether this process, a template, is a lane of a spanning call, see `RoundPlan.span`. */
+    private laneHere(shares: boolean): boolean {
+      return cloner !== undefined && hosted && !cloned && this.forRuns && !this.hostsTries && !shares && plan?.span?.files.includes(this.wholeFile!) === true
+    }
+
+    /**
+     * Copies this template into a process that walks the file's tests, as a
+     * template walked them itself where it made its last copies. Returns
+     * whether this is the walker. The template hosts it; one that ended
+     * other than by itself may have done so in the middle of a message on
+     * the channel the two share, and the lane goes with it.
+     */
+    private async forkWalker(): Promise<boolean> {
+      await this.standStill()
+      if (threadsStarted(this.threadsBeforeLoad)) {
+        this.threaded = true
+        return false
+      }
+      forkLock ??= fs.openSync(paths.config, 'r')
+      let pid: number
+      try {
+        pid = cloner!.fork(forkLock, roomFor(this.wholeFile!, plan!.rss[this.wholeFile!] ?? 0))
+      } catch {
+        emit({ type: 'walk', file: this.wholeFile, why: 'fork' })
+        return false
+      }
+      if (pid === 0) {
+        Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
+        // What the template holds stays the template's.
+        heldLock = undefined
+        heldToken = undefined
+        this.roomTaken = true
+        // The thread that made the copy is its only one, under a name of its own: what it starts is counted from here.
+        this.threadsBeforeLoad = threadIds()
+        this.startedAtLoad = startedNow()
+        this.fileStart += Math.round(preciseNow() - frozenAt)
+        emit({ type: 'walker', file: this.wholeFile, batch: plan!.span!.batch })
+        return true
+      }
+      const ended = cloner!.host(pid, HOST_STUCK_MS)
+      if (ended === 0 || ended === RECYCLED) return false
+      emit({ type: 'walker-lost', file: this.wholeFile, code: ended })
+      return process.kill(process.pid, 'SIGKILL')
+    }
+
+    /**
+     * Parks this template between batches of its epoch, blocked outside the
+     * event loop and flagged so for `host`, until a batch with jobs for its
+     * file or the epoch's release. Only where a copy could be made: the file
+     * holds nothing it did not hold once loaded. Not past the epoch's cap on
+     * how long its copies' clocks may stand still. Returns whether a batch
+     * is to be made; a template whose main process is gone ends.
+     */
+    private async parkLane(): Promise<boolean> {
+      const file = this.wholeFile!
+      const { epoch } = plan!.span!
+      await this.standStill()
+      const open = openDescriptors()
+      const unfit =
+        !open ||
+        !this.openBeforeLoad ||
+        [...open].some((fd) => !this.openBeforeLoad!.has(fd)) ||
+        threadsStarted(this.threadsBeforeLoad) ||
+        exceeds(new Map([...activeResources()].filter(([kind]) => kind !== 'Immediate' && kind !== 'Timeout' && kind !== 'CloseReq')), this.heldBeforeLoad)
+      for (;;) {
+        const batch = plan!.span!.batch
+        const stoodMs = Math.round(stood + preciseNow() - frozenAt)
+        const capMs = readSpan()?.capMs ?? Infinity
+        if (unfit || stoodMs > capMs) {
+          emit({ type: 'lane', file, epoch, batch, why: unfit ? 'unfit' : 'cap', stood: stoodMs })
+          giveToken()
+          return false
+        }
+        emit({ type: 'parked', file, epoch, batch, stood: stoodMs, rss: process.memoryUsage.rss() })
+        giveToken()
+        cloner!.park(true)
+        const parkedAt = preciseNow()
+        let signal: SpanSignal | undefined
+        for (;;) {
+          signal = readSpan()
+          if (signal && signal.epoch === epoch && (signal.release || signal.batch > batch)) break
+          if (mainGone()) cloner!.exit(1)
+          sleepSync(20)
+        }
+        cloner!.park(false)
+        emit({ type: 'unparked', file, epoch, batch: signal.batch, ms: Math.round(preciseNow() - parkedAt), release: signal.release })
+        if (signal.release) return false
+        loadRound()
+        if (plan?.span?.epoch !== epoch || plan.span.batch !== signal.batch || !plan.span.files.includes(file)) return false
+        if ((plan.whole[file] ?? []).length === 0) continue
+        takeToken(plan.span.tokens)
+        return true
+      }
     }
 
     /**
@@ -2730,6 +2896,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if ((task as { concurrent?: boolean }).concurrent) concurrent = true
         })
         if (concurrent && (plan?.whole[this.wholeFile!] ?? []).some((job) => job.before !== undefined)) emit({ type: 'walk', file: this.wholeFile, why: 'concurrent' })
+        // A lane of a spanning call makes each batch's copies from here and parks in between, see `RoundPlan.span`.
+        const lane = this.laneHere(shares)
+        let ahead: WholeJob[] = []
+        for (;;) {
         for (const job of shares ? [] : (plan?.whole[this.wholeFile!] ?? [])) {
           if (job.plain || (job.early && !job.loading) || !this.open(job)) continue
           // The mutant's code did run while this process loaded the file, so
@@ -2755,12 +2925,24 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if (this.threaded) break
           copied = true
         }
-        const ahead =
+        ahead =
           (shares && !settles) || concurrent
             ? []
             : (plan?.whole[this.wholeFile!] ?? []).filter(
                 (job) => job.before !== undefined && !job.plain && !told.has(job.site) && runtime.h[job.site] !== 1 && this.open(job) && !claimed(`whole.${job.id}`),
               )
+        if (!lane || this.threaded) break
+        // The walk is a copy's, so that this process stays as the file left it once loaded.
+        if (ahead.length > 0 && (await this.forkWalker())) {
+          thaw()
+          runtime.a = -1
+          this.walk(ahead)
+          return super.onCollected?.(files)
+        }
+        ahead = []
+        copied = true
+        if (!(await this.parkLane())) break
+        }
         // Where the tests are run here, on to the copies before a test or as a worker the file's tries can have.
         if (ahead.length > 0 || (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!))) this.retakeRoom()
         if (this.hostsTries && ahead.length === 0 && !copied && !shares) await this.handTries()
@@ -3495,7 +3677,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         by: this.wholeBy,
         ms: preciseNow() - this.wholeStartedAt,
         ...this.spentFields(),
-        ...(usage ? { faults: usage.minorPageFault, userMs: usage.userCPUTime / 1000, systemMs: usage.systemCPUTime / 1000 } : {}),
+        ...(usage ? { faults: usage.minorPageFault, userMs: usage.userCPUTime / 1000, systemMs: usage.systemCPUTime / 1000, stood } : {}),
       })
       cloner!.done()
       return cloner!.exit(0)
@@ -3552,7 +3734,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // which the process this was copied from does.
         // An answer that never comes must not keep the file from ending:
         // ended as one that failed, this copy takes the worker with it.
-        if (hosted && !cloned) cloner!.exit((await inTime(quiet())) ? 0 : 1)
+        if (hosted && !cloned) {
+          giveToken()
+          cloner!.exit((await inTime(quiet())) ? 0 : 1)
+        }
       }
     }
 

@@ -91,6 +91,8 @@ struct Alive {
     turns: AtomicU64,
     /// What the event loop of the one of them that last waited waits for, see `waiting`.
     wait: AtomicU64,
+    /// Not 0 while the copy is parked between batches of copies, see `park`.
+    parked: AtomicU64,
 }
 
 static ALIVE: AtomicPtr<Alive> = AtomicPtr::new(ptr::null_mut());
@@ -736,6 +738,16 @@ pub fn watch_loop(beat: Float64Array, stretch: Float64Array, clock: Float64Array
     Ok(())
 }
 
+/// Says that this process, a hosted copy that has loaded a test file, stands
+/// parked between batches of copies of itself, or no longer: blocked outside
+/// its event loop with no child and no processor time, it is exactly what
+/// `host` takes for one stuck at a lock.
+#[napi]
+pub fn park(on: bool) -> Result<()> {
+    alive()?.parked.store(u64::from(on), Ordering::Release);
+    Ok(())
+}
+
 /// Records a turn of the event loop now, as each turn does by itself once `watch_loop` was called.
 #[napi]
 pub fn heartbeat() {
@@ -1130,7 +1142,8 @@ pub fn host(pid: i32, stuck_ms: f64) -> Result<i32> {
         // nothing; a hundredth of the time it sat is not code of its running.
         let busy = matches!((now_cpu, cpu), (Some(now), Some(then)) if now - then > still_ms / 100.0);
         let wait = f64::from_bits(shared.wait.load(Ordering::Acquire));
-        if now_turns != turns || busy || has_child(pid) || waiting(wait, wall_ms(), -wait + stuck_ms) {
+        let parked = shared.parked.load(Ordering::Acquire) != 0;
+        if parked || now_turns != turns || busy || has_child(pid) || waiting(wait, wall_ms(), -wait + stuck_ms) {
             turns = now_turns;
             cpu = now_cpu;
             still_since = Instant::now();

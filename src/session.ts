@@ -125,6 +125,24 @@ export interface RoundPlan {
   wholeOnly: string[]
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */
   rss: Record<string, number>
+  /**
+   * Spike, `VITANT_SPAN=1`: the round is a batch of a Vitest call that spans
+   * rounds. The workers of `files` hand each to a copy that loads it once,
+   * makes the batch's copies and parks until the next batch or its release,
+   * see `SpanSignal`.
+   */
+  span?: { epoch: number; batch: number; files: string[]; tokens: number }
+}
+
+/** What the main process writes to `paths.span` for the parked templates of an epoch. */
+export interface SpanSignal {
+  epoch: number
+  /** The batch the templates are to make the copies of, from the plan written for it. */
+  batch: number
+  /** Every template of the epoch is to let its worker go. */
+  release: boolean
+  /** How long a template's copies may have their clocks stand still before it lets its worker go instead of parking. */
+  capMs: number
 }
 
 export interface WholeJob {
@@ -484,6 +502,8 @@ export function sessionPaths(dir: string) {
     state: path.join(dir, 'state.bin'),
     /** The `RoundPlan` of the current round; absent in the first. */
     plan: path.join(dir, 'plan.json'),
+    /** The `SpanSignal` of the epoch under way, see `RoundPlan.span`. */
+    span: path.join(dir, 'span.json'),
     results: path.join(dir, 'results'),
     /** One empty file per test, or chunk of a test's mutants, a worker took on in the current round. */
     claims: path.join(dir, 'claims'),
