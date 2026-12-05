@@ -253,7 +253,7 @@ jobs:
           # of a process slowing down where nothing else does: what a copy pays
           # here, and the processes and memory as the run goes, are kept with the records.
           ${{ inputs.records && 'node --max-old-space-size=4096 bench/forkcost.mjs build/fork.*.node > machine.log 2>&1 || true' || '' }}
-          ${{ inputs.records && 'bench/machine.sh 2>&1 | tee -a machine.log &' || '' }}
+          ${{ inputs.records && 'bench/machine.sh >> machine.log 2>&1 &' || '' }}
           node bench/run.ts "${{ matrix.bench.target }}" "${{ matrix.bench.scope }}" --tool "$TOOLS" --runs "$RUNS" --limit "$LIMIT" ${SHARD:+--shard "$SHARD"} ${{ inputs.records && '--records' || '' }}
       - name: Keep the machine's log
         if: ${{ always() && inputs.records }}
