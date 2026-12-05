@@ -188,6 +188,31 @@ describe('test files whose runs do not stand each other, or that fail now and th
 // made in such workers too, and these checks hold there as well.
 const startedOnly = ['--no-clone']
 
+// The file is replayed, and its last test cannot run twice in one process.
+// Once a process has found that, the processes after it run the tests before
+// it once and copy themselves before it for each of its tries; each copy is
+// one that had run them.
+it.skipIf(!addonTarget())('copies a process before a test it cannot run twice for each of its tries', () => {
+  const report = reportPath('banner')
+  const cli = tool(['--root', fixture('basic'), '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  const statusOf = (line: number, replacement: string) => result.mutants.find((m) => m.location.start.line === line && m.replacement === replacement)?.status
+  expect(statusOf(19, 'n / 2')).toBe('Killed')
+  expect(statusOf(17, 'n <= 0')).toBe('Survived')
+  expect(statusOf(15, 'printed -= 1')).toBe('Survived')
+  const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
+  const said = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
+    .filter((line) => line.includes('test/banner.test.ts')).map((line) => JSON.parse(line) as { type: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number })
+  const anchors = said.filter((record) => record.type === 'anchor')
+  expect(anchors.filter((record) => record.why !== undefined)).toEqual([])
+  expect(anchors.length).toBeGreaterThan(0)
+  // The copies made there came to the test without running the 85 ms of tests before it.
+  const found = said.filter((record) => record.type === 'test' && record.nonRepeatable)
+  expect(found.filter((record) => (record.replayMs ?? Infinity) < 50).length).toBeGreaterThan(0)
+  expect(found.filter((record) => (record.replayMs ?? 0) >= 85).length).toBeGreaterThan(0)
+}, 120_000)
+
 describe('a test file that fails outside its tests with no mutant on', () => {
   const givenUp = (name: string, options: string[]) => {
     const report = reportPath(name)
