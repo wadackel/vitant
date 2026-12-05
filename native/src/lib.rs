@@ -919,10 +919,11 @@ pub enum Ended {
     /// holds that much and then ends passes there.
     Memory,
     /// Without a verdict. It ended on its own, as it does once it is over
-    /// its time by the clock, or waited in its event loop past that time and
-    /// was stopped (`late`); or it sat without using CPU time, turning its
-    /// event loop or waiting in it, as one waiting for a thread it does not
-    /// have would, and was stopped (`still`).
+    /// its time by the clock, or waited in its event loop, or slept and woke
+    /// in a callback, past that time and was stopped (`late`); or it sat
+    /// without using CPU time, turning its event loop, waiting in it or being
+    /// woken, as one waiting for a thread it does not have would, and was
+    /// stopped (`still`).
     Lost,
 }
 
@@ -969,8 +970,9 @@ pub fn lost_how() -> String {
 /// Waits for a copy to end, without running this process's event loop: a
 /// message on a channel both share has to reach the copy. The copy has no
 /// thread to watch it, so the watching is done here. A copy is stuck when,
-/// for `stuck_ms`, its loop neither turned nor waited (see `waiting`) and
-/// it used no CPU time to speak of.
+/// for `stuck_ms`, its loop neither turned nor waited (see `waiting`), it
+/// used no CPU time to speak of, and its threads were not woken more than
+/// once a second, see `woken`.
 #[napi]
 pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> {
     // Zero and below name groups of processes to `waitpid` and `kill`.
@@ -982,6 +984,9 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     let mut beats = 0;
     let mut beat_at = started;
     let mut beat_cpu = 0.0;
+    // How often the copy's threads had been woken when it was first seen to
+    // show no other sign of life since `beat_at`; read only from then on.
+    let mut beat_woken: Option<u64> = None;
     // When a heartbeat was first seen here, which is after it was made: the
     // stretch since reads as shorter than it is, and is ended later.
     let mut beat_seen = started;
@@ -1076,7 +1081,31 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             beats = count;
             beat_at = Instant::now();
             beat_cpu = cpu;
-        } else if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
+            beat_woken = None;
+            continue;
+        }
+        // A copy that sleeps and wakes, using next to no CPU time, looks for
+        // something: a lock file another copy of the test file holds, in
+        // mikro-orm, whose setup lets one process at a time run a file. One
+        // waiting on a lock no thread of it will let go of is not woken. Its
+        // loop does not turn, so nothing ends it by the clock but this: past
+        // its time, or in a test's body past the time the last turn gave it.
+        let now_woken = woken(pid);
+        match (beat_woken, now_woken) {
+            (Some(then), Some(woke)) if (woke.saturating_sub(then) as f64) > stuck_ms / 1000.0 => {
+                if deadline > 0.0 && now > deadline {
+                    stop(pid);
+                    set_lost_how("late".to_owned());
+                    break Ended::Lost;
+                }
+                beat_at = Instant::now();
+                beat_cpu = cpu;
+                beat_woken = Some(woke);
+            }
+            (None, _) => beat_woken = now_woken,
+            _ => {}
+        }
+        if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
             stop(pid);
             set_lost_how("still".to_owned());
             break Ended::Lost;
@@ -1347,6 +1376,35 @@ fn cpu_ms(pid: i32) -> Option<f64> {
     // SAFETY: plain system call.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     Some((user + system) * 1000.0 / per_second)
+}
+
+/// How many times the threads of a process have slept and been woken: on
+/// macOS by an interrupt, as the end of a timed wait is; on Linux at all.
+/// Not the switches between threads, which macOS counts with those a thread
+/// that never sleeps is taken off the processor for: 60 a second in a loop
+/// that ran for good, 20 in one that slept 50 ms at a time.
+#[cfg(target_os = "macos")]
+fn woken(pid: i32) -> Option<u64> {
+    // SAFETY: the kernel fills the structure, which is plain numbers.
+    unsafe {
+        let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) != 0 {
+            return None;
+        }
+        Some(usage.ri_interrupt_wkups)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn woken(pid: i32) -> Option<u64> {
+    let mut total = 0;
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
+        // A thread that ended since the directory was read has no status left.
+        let Ok(status) = std::fs::read_to_string(task.path().join("status")) else { continue };
+        let line = status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+        total += line.and_then(|count| count.trim().parse::<u64>().ok()).unwrap_or(0);
+    }
+    Some(total)
 }
 
 /// The time this process has spent on a processor and the time it has spent
