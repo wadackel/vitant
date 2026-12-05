@@ -319,6 +319,12 @@ interface TestRecord {
   stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
   replayed: boolean
+  /**
+   * On the first test a process drove in a file it replays: how long it ran
+   * the tests before that one first, from when it began the file's tests or
+   * was copied before one, see `anchor` in `src/runtime/runner.ts`.
+   */
+  replayMs?: number
   ms: number
   /** CPU time of the worker process over the same span. */
   cpuMs: number
@@ -404,7 +410,12 @@ interface WholeRecord {
   quiet?: boolean
   /** The failure is the worker having gone without a word. */
   died?: boolean
-  /** How long the run took. */
+  /**
+   * How long the run took. Of a run in a worker started for it that the main
+   * process writes this record of, only where the worker was stopped: from
+   * the claim of the run to the stop. Nothing says when a worker that died
+   * by itself did.
+   */
   ms?: number
   /** Absent on a verdict taken over from an earlier run of the tool. */
   by?: keyof WholeRuns
@@ -594,6 +605,8 @@ interface CalmRecord {
   verdict: 'failed' | 'passed'
   /** The tests that failed in it. */
   tests?: string[]
+  /** How long the run took. */
+  ms?: number
 }
 
 interface ControlRecord {
@@ -683,6 +696,13 @@ export type SessionRecord = (
    * would have been shared with the copies (no `mutant`, for every run of the file).
    */
   | { type: 'walk'; file: string; mutant?: number; why: string }
+  /**
+   * A process that ran the tests of a file it replays up to one that a
+   * process cannot run twice, to copy itself there for that test's tries:
+   * why it made no copy, or how many it made and how long it had run the
+   * tests before (`ms`), see `anchor` in `src/runtime/runner.ts`.
+   */
+  | { type: 'anchor'; file: string; test: string; why?: string; copies?: number; ms?: number }
   | ApartRecord
   | CalmRecord
   | { type: 'worker' }
@@ -3315,6 +3335,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const stop = stops.findLast((record) => record.mutant === mutant && status.tests.get(record.id)?.file === file)
         return stop && stop.by !== 'clock' && stop.id !== '' ? { test: stop.id, tests: [stop.id] } : {}
       }
+      const lasted = (id: number, mutant: number, file: string) => {
+        const stop = stops.findLast((record) => record.mutant === mutant && (record.id === '' || status.tests.get(record.id)?.file === file))
+        const claimed = stop && fs.statSync(path.join(paths.claims, `whole.${id}`), { throwIfNoEntry: false })
+        return claimed ? { ms: Math.round(stop.at - claimed.mtimeMs) } : {}
+      }
       const stoppedForMemory = (mutant: number, file: string) =>
         stops.some((record) => record.mutant === mutant && record.by === 'memory' && (record.id === '' || status.tests.get(record.id)?.file === file))
       // A whole-file run that blocks is stopped by the watchdog, which marks
@@ -3355,13 +3380,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
         (job) => !job.plain && !heard.has(job.file) && !fs.existsSync(path.join(paths.claims, `whole.${job.id}`)) && !stopped.includes(job),
       )
       const lines = [
-        ...stopped.map(({ mutant, file, alone, quiet, knew }) => ({ type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started' })),
-        ...silent.map(({ mutant, file, plain, alone, quiet, knew, roomy }) =>
+        ...stopped.map(({ id, mutant, file, alone, quiet, knew }) => ({ type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started', ...lasted(id, mutant, file) })),
+        ...silent.map(({ id, mutant, file, plain, alone, quiet, knew, roomy }) =>
           // Stopped for its memory, which the suite sets no limit on: made
           // again alone with the machine's memory to hold, and past that a timeout.
           stoppedForMemory(mutant, file)
             ? roomy
-              ? { type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started' }
+              ? { type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started', ...lasted(id, mutant, file) }
               : { type: 'plain', file, mutant, memory: true }
             : plain
               ? { type: 'whole', file, mutant, verdict: 'failed', died: true, alone, quiet, knew, by: 'started' }

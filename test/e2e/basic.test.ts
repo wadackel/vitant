@@ -37,6 +37,8 @@ let echo: Said[] = []
 let warmup: { type: string; site?: number; settles?: boolean; mutant?: number; by?: string; at: number }[] = []
 /** What that run's workers wrote of `inert.test.ts`. */
 let inert: { type: string; mutant?: number; verdict?: string; inert?: boolean }[] = []
+/** What that run's workers wrote of `banner.test.ts`. */
+let banner: { type: string; name?: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number; at: number }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -64,6 +66,7 @@ beforeAll(() => {
   echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
   warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
   inert = lines.filter((line) => line.includes('test/inert.test.ts')).map((line) => JSON.parse(line))
+  banner = lines.filter((line) => line.includes('test/banner.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -533,12 +536,38 @@ describe('running the fixture project', () => {
       (name) => !/^test\/(pool|depth|warm|latch)\.test\.ts/.test(name) && name !== 'test/echo.test.ts > shares out while it holds the latch',
     )
     expect(elsewhere.sort()).toEqual([
+      'test/banner.test.ts > prints the banner once',
       'test/sequence.test.ts > starts at one',
       'test/words.test.ts > reads the first word from the start of the file',
     ])
     // Re-running the test in place fails with or without the mutant; a worker
     // running the file once shows the mutant breaks it.
     expect(statusOf('src/sequence.ts', 5, 'next -= 1')).toBe('Killed')
+  })
+
+  // The file is replayed, and its last test cannot run twice in one process.
+  it('judges the code only a test that cannot run twice in a replayed file reaches', () => {
+    expect(statusOf('src/banner.ts', 19, '``')).toBe('Killed')
+    expect(statusOf('src/banner.ts', 19, 'n / 2')).toBe('Killed')
+    expect(statusOf('src/banner.ts', 18, 'n % 2 !== 0')).toBe('Killed')
+    expect(statusOf('src/banner.ts', 17, 'n <= 0')).toBe('Survived')
+    expect(statusOf('src/banner.ts', 17, 'n >= 0')).toBe('Killed')
+    // With it the test passes however often it runs, and so does the suite.
+    expect(statusOf('src/banner.ts', 15, 'printed -= 1')).toBe('Survived')
+  })
+
+  // Once a process has found that it cannot run the test twice, the processes
+  // after it run the tests before it once and copy themselves before it for
+  // each of its tries, each copy one that had run them.
+  it.skipIf(!addonTarget())('copies a process before a test it cannot run twice for each of its tries', () => {
+    const found = banner.filter((record) => record.type === 'test' && record.nonRepeatable).sort((a, b) => a.at - b.at)
+    expect(found.length).toBeGreaterThan(1)
+    const anchors = banner.filter((record) => record.type === 'anchor')
+    expect(anchors.filter((record) => record.why !== undefined)).toEqual([])
+    expect(anchors.length).toBeGreaterThan(0)
+    // The copies made there went on to the test without running the 85 ms of tests before it.
+    const copied = found.filter((record) => (record.replayMs ?? Infinity) < 50)
+    expect(copied.length).toBeGreaterThan(0)
   })
 
   it('keeps the modules Vitest hands its workers out of reach of a test that removes the temp directory, and says it was removed', () => {
