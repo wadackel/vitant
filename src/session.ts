@@ -1,6 +1,7 @@
 // Files the main process and the test workers share. Workers are separate
 // processes, so everything they exchange goes through this directory.
 
+import fs from 'node:fs'
 import path from 'node:path'
 import { types } from 'node:util'
 import vm from 'node:vm'
@@ -501,12 +502,38 @@ export function sessionPaths(dir: string) {
     held: path.join(dir, 'held'),
     /** The copies made for whole-file runs that are under way, with what each is expected to hold, and the processes waiting for room to make one. */
     room: path.join(dir, 'room'),
+    /** What the main process holds and the most it has held, in bytes, as JSON, see `roomSpare`. */
+    main: path.join(dir, 'main'),
     runner: path.join(dir, 'runner.mjs'),
     /** Loaded by a worker that is to be copied before anything else, see `channelWatch`. */
     preload: path.join(dir, 'preload.cjs'),
     /** The temp directory of this process while Vitest is created, where Vitest from version 4 keeps the modules it hands the workers. */
     temp: path.join(dir, 'temp'),
   }
+}
+
+/**
+ * What a process waiting for room is to leave to the rest of the machine: a
+ * sixteenth of it, and what the main process may take on again on top of
+ * what it holds, as it goes back up to the most it has held. The machine's
+ * available memory counts only what it holds: ComfyUI's main process went
+ * between 1.9 and 3 GB, and a 16 GB runner came to 15 GB.
+ */
+export function roomSpare(totalBytes: number, main: MainMemory): number {
+  return totalBytes / 16 + Math.max(0, main.peak - main.now)
+}
+
+export interface MainMemory {
+  peak: number
+  now: number
+}
+
+/** Writes what the main process holds for the processes waiting for room, see `roomSpare`. */
+export function noteMainMemory(file: string): void {
+  const now = process.memoryUsage.rss()
+  const memory: MainMemory = { peak: Math.max(now, process.resourceUsage().maxRSS * 1024), now }
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(memory))
+  fs.renameSync(`${file}.tmp`, file)
 }
 
 /**
