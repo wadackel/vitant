@@ -336,6 +336,8 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     const after = JSON.parse(fs.readFileSync(heldReport, 'utf8')) as RunResult
     expect(after.counts.Pending).toBe(0)
     expect(statuses(after)).toEqual(statuses(before))
-    expect(after.wholeRuns).toEqual(before.wholeRuns)
+    // Where memory binds, a file whose copies hold more than a fresh worker costs may run in started workers instead.
+    const total = (run: RunResult) => Object.values(run.wholeRuns).reduce((sum, count) => sum + count, 0)
+    expect(total(after)).toBe(total(before))
   }, 120_000)
 })

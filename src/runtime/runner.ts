@@ -2075,8 +2075,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private takeRoom(file: string): void {
       if (!cloner || !plan || cloned) return
       forkLock ??= fs.openSync(paths.config, 'r')
-      // What a copy of it came to hold is no measure of a process that runs the file itself.
-      const room = { ...roomFor(file, plan.rss[file] ?? 0), need: plan.rss[file] ?? heldBefore(file) }
+      // The worker's size at the end of a test misses the peak within it: four
+      // started workers of a tailwindcss file each reserved 3.37 GB, grew past
+      // 3.7 GB together and left a 16 GB runner thrashing, while a copy of it
+      // had been seen to hold 3.96 GB.
+      const room = roomFor(file, plan.rss[file] ?? 0)
       const asked = preciseNow()
       cloner.room(forkLock, room)
       const waited = preciseNow() - asked
