@@ -19,7 +19,18 @@ use napi_derive::napi;
 unsafe extern "C" {
     fn uv_default_loop() -> *mut c_void;
     fn uv_loop_fork(event_loop: *mut c_void) -> libc::c_int;
+    fn uv_backend_timeout(event_loop: *const c_void) -> libc::c_int;
+    fn uv_handle_size(kind: libc::c_int) -> libc::size_t;
+    fn uv_prepare_init(event_loop: *mut c_void, handle: *mut c_void) -> libc::c_int;
+    fn uv_prepare_start(handle: *mut c_void, callback: extern "C" fn(*mut c_void)) -> libc::c_int;
+    fn uv_check_init(event_loop: *mut c_void, handle: *mut c_void) -> libc::c_int;
+    fn uv_check_start(handle: *mut c_void, callback: extern "C" fn(*mut c_void)) -> libc::c_int;
+    fn uv_unref(handle: *mut c_void);
 }
+
+// `uv_handle_type` in `uv.h`.
+const UV_CHECK: libc::c_int = 2;
+const UV_PREPARE: libc::c_int = 9;
 
 /// What a copy tells the process it was copied from. The page is mapped
 /// shared, so both see it; a copy has its own of everything else. Two
@@ -34,6 +45,12 @@ struct Beat {
     /// How long by the clock a stretch must also last before it is ended; 0 for no such floor.
     floor_ms: AtomicU64,
     beats: AtomicU64,
+    /// The runner's `wallDeadline` as of the copy's last wait: when, by the
+    /// clock, its run has to have moved on, and how far each turn puts that off.
+    deadline_ms: AtomicU64,
+    body_ms: AtomicU64,
+    /// What the copy's event loop waits for, see `Wait`.
+    wait: AtomicU64,
     /// 1 once the copy has written its verdict.
     done: AtomicU64,
     /// What the copy held that no other process shares as it ended, in
@@ -47,6 +64,9 @@ impl Beat {
         self.limit_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.floor_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.beats.store(0, Ordering::Relaxed);
+        self.deadline_ms.store(0f64.to_bits(), Ordering::Relaxed);
+        self.body_ms.store(0f64.to_bits(), Ordering::Relaxed);
+        self.wait.store(0f64.to_bits(), Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         self.held.store(0f64.to_bits(), Ordering::Relaxed);
     }
@@ -65,6 +85,8 @@ fn beat() -> Result<&'static Beat> {
 #[repr(C)]
 struct Alive {
     turns: AtomicU64,
+    /// What the event loop of the one of them that last waited waits for, see `Wait`.
+    wait: AtomicU64,
 }
 
 static ALIVE: AtomicPtr<Alive> = AtomicPtr::new(ptr::null_mut());
@@ -142,6 +164,7 @@ pub fn fork(lock: i32, room: Option<Room>) -> Result<i32> {
     alive()?;
     // No copy exists that could be writing: the one before was waited for.
     shared.clear();
+    alive()?.wait.store(0f64.to_bits(), Ordering::Relaxed);
     let room = room.filter(|room| room.need > 0.0);
     let mut listed = match &room {
         Some(room) => find_room(lock, room)?,
@@ -607,16 +630,221 @@ pub fn echo(value: u32) -> AsyncTask<Echo> {
     AsyncTask::new(Echo { value })
 }
 
-/// In a copy: its CPU time so far, how much more it may use before it says
-/// so again, and how long by the clock that stretch must at least last.
+/// Two numbers of the runner's, `f64`, in memory its watchdog thread shares.
+#[derive(Clone, Copy)]
+struct Pair(*const AtomicU64);
+
+// SAFETY: the memory is a `SharedArrayBuffer` the runner keeps for the
+// life of the process, made to be read and written from several threads.
+unsafe impl Send for Pair {}
+unsafe impl Sync for Pair {}
+
+impl Pair {
+    fn get(self, index: usize) -> f64 {
+        // SAFETY: see `watch_loop`, which checked the length.
+        f64::from_bits(unsafe { &*self.0.add(index) }.load(Ordering::Relaxed))
+    }
+
+    fn set(self, index: usize, value: f64) {
+        // SAFETY: as above.
+        unsafe { &*self.0.add(index) }.store(value.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The runner's `beat`, `stretch` and `wallDeadline`, see `watch_loop`.
+struct Seen {
+    beat: Pair,
+    stretch: Pair,
+    clock: Pair,
+}
+
+static SEEN: AtomicPtr<Seen> = AtomicPtr::new(ptr::null_mut());
+
+fn seen() -> Option<&'static Seen> {
+    // SAFETY: set by `watch_loop` to a `Seen` that is never freed.
+    unsafe { SEEN.load(Ordering::Acquire).as_ref() }
+}
+
+/// Whether `watch_loop` has started the handles on the event loop.
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a copy's turns are told to, see `watch_as`: `supervise` reads `Beat`.
+const SUPERVISED: u32 = 1;
+/// `host` reads `Alive`.
+const HOSTED: u32 = 2;
+static ROLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// When `turned` last recorded a turn, by `monotonic_ns`.
+static TURNED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Has every turn of this process's event loop, and of every copy made of
+/// it later, recorded as `heartbeat` does: right before the loop waits for
+/// what comes next, and right after the callbacks of what came. A handle the
+/// loop runs on each turn and that keeps nothing alive does it, so a loop
+/// that waits is never woken for it. A timer that woke it every 50 ms made
+/// Node fire the timers of a test up to 1 ms before their full delay, since
+/// each wake has it wait next for the millisecond a timer is due: hono's
+/// logger, which times a sleep of a second, wrote `999ms`.
+///
+/// `beat`: CPU time at the last turn and how much more one stretch may use;
+/// `stretch`: the time by the clock at the last turn and how long a stretch
+/// must at least last; `clock`: the runner's `wallDeadline`. Each a
+/// `Float64Array` of at least two over a `SharedArrayBuffer` that is never let go.
 #[napi]
-pub fn heartbeat(cpu_ms: f64, limit_ms: f64, floor_ms: f64) -> Result<()> {
-    let shared = beat()?;
-    shared.cpu_ms.store(cpu_ms.to_bits(), Ordering::Relaxed);
-    shared.limit_ms.store(limit_ms.to_bits(), Ordering::Relaxed);
-    shared.floor_ms.store(floor_ms.to_bits(), Ordering::Relaxed);
-    shared.beats.fetch_add(1, Ordering::Relaxed);
+pub fn watch_loop(beat: Float64Array, stretch: Float64Array, clock: Float64Array) -> Result<()> {
+    let pair = |array: &Float64Array| -> Result<Pair> {
+        if array.len() < 2 {
+            return Err(Error::from_reason("each array of watchLoop holds two numbers"));
+        }
+        Ok(Pair(array.as_ptr().cast()))
+    };
+    let seen = Seen { beat: pair(&beat)?, stretch: pair(&stretch)?, clock: pair(&clock)? };
+    SEEN.store(Box::into_raw(Box::new(seen)), Ordering::Release);
+    if WATCHING.swap(true, Ordering::Relaxed) {
+        turned(true);
+        return Ok(());
+    }
+    // SAFETY: handles of the size libuv asks for, never freed, initialised and
+    // started on the default loop from the thread that runs it.
+    unsafe {
+        let event_loop = uv_default_loop();
+        let prepare = libc::calloc(1, uv_handle_size(UV_PREPARE));
+        let check = libc::calloc(1, uv_handle_size(UV_CHECK));
+        if prepare.is_null() || check.is_null() {
+            return Err(Error::from_reason("no memory for the handles of watchLoop"));
+        }
+        if uv_prepare_init(event_loop, prepare) != 0 || uv_check_init(event_loop, check) != 0 {
+            return Err(Error::from_reason("libuv refused the handles of watchLoop"));
+        }
+        uv_unref(prepare);
+        uv_unref(check);
+        uv_prepare_start(prepare, before_wait);
+        uv_check_start(check, after_wait);
+    }
+    turned(true);
     Ok(())
+}
+
+/// Records a turn of the event loop now, as each turn does by itself once `watch_loop` was called.
+#[napi]
+pub fn heartbeat() {
+    turned(true);
+}
+
+/// In a copy: from here on, its turns are told to the process that waits
+/// for it, which `host`s it (`hosted`) or `supervise`s it. A copy of a hosted
+/// copy that is supervised tells both, as the runner's copies of those do.
+#[napi]
+pub fn watch_as(hosted: bool) {
+    ROLE.fetch_or(if hosted { HOSTED } else { SUPERVISED }, Ordering::Relaxed);
+}
+
+extern "C" fn before_wait(_: *mut c_void) {
+    turned(false);
+    // SAFETY: the default loop, on the thread that runs it, in its prepare phase.
+    let timeout = unsafe { uv_backend_timeout(uv_default_loop()) };
+    let now = wall_ms();
+    publish_wait(if timeout < 0 { -now } else { now + f64::from(timeout) });
+}
+
+extern "C" fn after_wait(_: *mut c_void) {
+    turned(false);
+    publish_wait(0.0);
+}
+
+/// What an event loop that waits is known to wait for, as an `f64`: until
+/// the time by the clock it holds if above 0, or, below 0, since the time it
+/// holds less than 0 for whatever comes, with no timer due; 0 where it does
+/// not wait. A loop that waits is alive, but only as long as it waits: in the
+/// callbacks of what woke it nothing is recorded until they are over, so a
+/// copy stuck in one looks as if it still waited. A wait with no end is
+/// taken at its word for `stuck_ms` and then judged as any stretch.
+fn waiting(wait: f64, now: f64, stuck_ms: f64) -> bool {
+    if wait > 0.0 {
+        now < wait
+    } else {
+        wait < 0.0 && now < -wait + stuck_ms
+    }
+}
+
+fn publish_wait(wait: f64) {
+    let role = ROLE.load(Ordering::Relaxed);
+    if let (Some(shared), Some(seen)) = (supervised(role), seen()) {
+        shared.deadline_ms.store(seen.clock.get(0).to_bits(), Ordering::Relaxed);
+        shared.body_ms.store(seen.clock.get(1).to_bits(), Ordering::Relaxed);
+        shared.wait.store(wait.to_bits(), Ordering::Relaxed);
+    }
+    if let Some(shared) = hosted(role) {
+        shared.wait.store(wait.to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn supervised(role: u32) -> Option<&'static Beat> {
+    (role & SUPERVISED != 0).then(beat).and_then(Result::ok)
+}
+
+fn hosted(role: u32) -> Option<&'static Alive> {
+    (role & HOSTED != 0).then(alive).and_then(Result::ok)
+}
+
+/// Records that the event loop turned: the CPU time and the time by the
+/// clock, which the watchdog thread and the runner measure stretches from; the
+/// runner's deadline put off where a test's body runs that Vitest limits; and
+/// in a copy, what the process that waits for it reads. Each turn at most once
+/// a millisecond, unless `now`: reading the CPU time is a system call.
+fn turned(now: bool) {
+    let Some(seen) = seen() else { return };
+    let at = monotonic_ns();
+    if !now && at.saturating_sub(TURNED_AT.load(Ordering::Relaxed)) < 1_000_000 {
+        return;
+    }
+    TURNED_AT.store(at, Ordering::Relaxed);
+    let cpu = own_cpu_ms();
+    let wall = wall_ms();
+    seen.beat.set(0, cpu);
+    seen.stretch.set(0, wall);
+    let body = seen.clock.get(1);
+    if body > 0.0 {
+        seen.clock.set(0, wall + body);
+    }
+    let role = ROLE.load(Ordering::Relaxed);
+    if let Some(shared) = supervised(role) {
+        // A copy over its time ends without a verdict, rather than with a
+        // timeout as a worker does: it can wait for good on a thread it does
+        // not have, and a worker started for the job decides.
+        let deadline = seen.clock.get(0);
+        if deadline > 0.0 && wall > deadline {
+            // SAFETY: nothing of this process is used afterwards.
+            unsafe { libc::_exit(1) };
+        }
+        shared.cpu_ms.store(cpu.to_bits(), Ordering::Relaxed);
+        shared.limit_ms.store(seen.beat.get(1).to_bits(), Ordering::Relaxed);
+        shared.floor_ms.store(seen.stretch.get(1).to_bits(), Ordering::Relaxed);
+        shared.beats.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(shared) = hosted(role) {
+        shared.turns.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// This process's CPU time, as `process.cpuUsage` reads it.
+fn own_cpu_ms() -> f64 {
+    // SAFETY: the kernel fills the structure.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
+        usage
+    };
+    let ms = |time: libc::timeval| time.tv_sec as f64 * 1000.0 + time.tv_usec as f64 / 1000.0;
+    ms(usage.ru_utime) + ms(usage.ru_stime)
+}
+
+/// The time by the clock, as `Date.now()` reads it, with its fraction.
+fn wall_ms() -> f64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the kernel fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut now) };
+    now.tv_sec as f64 * 1000.0 + now.tv_nsec as f64 / 1e6
 }
 
 /// In a copy: its verdict is written. One that ran long enough to be
@@ -710,7 +938,9 @@ pub fn lost_how() -> String {
 
 /// Waits for a copy to end, without running this process's event loop: a
 /// message on a channel both share has to reach the copy. The copy has no
-/// thread to watch it, so the watching is done here.
+/// thread to watch it, so the watching is done here. A copy is stuck when,
+/// for `stuck_ms`, its loop neither turned nor waited (see `waiting`) and
+/// it used no CPU time to speak of.
 #[napi]
 pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> {
     // Zero and below name groups of processes to `waitpid` and `kill`.
@@ -778,6 +1008,19 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             stop(pid);
             break Ended::Memory;
         }
+        let now = wall_ms();
+        let waits = waiting(f64::from_bits(shared.wait.load(Ordering::Relaxed)), now, stuck_ms);
+        // A copy over its time ends itself at its next turn, see `turned`; one
+        // that waits is ended here as it would end had it woken. Where a test's
+        // body runs that Vitest limits, each turn puts the time off, so a wait
+        // there is not over it.
+        let deadline = f64::from_bits(shared.deadline_ms.load(Ordering::Relaxed));
+        let body = f64::from_bits(shared.body_ms.load(Ordering::Relaxed));
+        if waits && body == 0.0 && deadline > 0.0 && now > deadline {
+            stop(pid);
+            set_lost_how("late".to_owned());
+            break Ended::Lost;
+        }
         // Without its CPU time the copy cannot be judged here; it ends itself by the clock.
         let Some(cpu) = cpu_ms(pid) else { continue };
         let at_beat = f64::from_bits(shared.cpu_ms.load(Ordering::Relaxed));
@@ -792,7 +1035,7 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             stop(pid);
             break Ended::Blocked;
         }
-        if count != beats || cpu - beat_cpu > stuck_ms / 20.0 {
+        if count != beats || cpu - beat_cpu > stuck_ms / 20.0 || waits {
             beats = count;
             beat_at = Instant::now();
             beat_cpu = cpu;
@@ -806,20 +1049,13 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     Ok(ended)
 }
 
-/// In a copy that runs a test file as a worker would, or one it made: its
-/// event loop has turned.
-#[napi]
-pub fn turned() -> Result<()> {
-    alive()?.turns.fetch_add(1, Ordering::Relaxed);
-    Ok(())
-}
-
 /// Waits for a copy that runs a test file as a worker would. It watches
 /// itself and the copies it makes, as a worker Vitest started does; what it
 /// cannot see is itself stuck where no code of its own runs, on a lock
 /// another thread held when it was made, which once kept a run waiting for
 /// a night. So it is stopped when, for `stuck_ms`, it has no child, uses no
-/// CPU time and neither it nor anything it copied turned an event loop. A copy
+/// CPU time and neither it nor anything it copied turned an event loop or
+/// waited in one (see `waiting`). A copy
 /// that waits for one it made has a child, and one that waits on the main
 /// process turns its loop. Like `supervise` this does not run the event
 /// loop, for the same reason. Returns the code the copy ended itself with,
@@ -855,7 +1091,7 @@ pub fn host(pid: i32, stuck_ms: f64) -> Result<i32> {
         // Node's own threads use a little CPU time in a process that runs
         // nothing; a hundredth of the time it sat is not code of its running.
         let busy = matches!((now_cpu, cpu), (Some(now), Some(then)) if now - then > still_ms / 100.0);
-        if now_turns != turns || busy || has_child(pid) {
+        if now_turns != turns || busy || has_child(pid) || waiting(f64::from_bits(shared.wait.load(Ordering::Relaxed)), wall_ms(), stuck_ms) {
             turns = now_turns;
             cpu = now_cpu;
             still_since = Instant::now();
