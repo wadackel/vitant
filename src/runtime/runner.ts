@@ -1761,6 +1761,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private fileStart = 0
     /** Whether a test stopped passing unmutated in this worker, which ends the worker. */
     private tainted = false
+    /** Tries with a mutant made in this process since its memory was last looked at. */
+    private triesUnchecked = 0
     /** Whether a mutant has been on in this worker. */
     private attempted = false
     /**
@@ -3110,8 +3112,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const next = this.nextMutant(run)
         run.mutant = next
         const exhausted = next === -1
-        const recycle =
-          this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
+        // Counted over the process, not the test: a copy of ComfyUI's
+        // `AgentPanelRoot.test.ts` made 538 tries over 360 tests of at most
+        // four each and grew from 0.4 to 3.7 GB with the count never reaching
+        // eight, until four such copies took the runner's 16 GB.
+        if (run.attempts > 0) this.triesUnchecked++
+        const due = !exhausted && this.triesUnchecked >= 8
+        if (due) this.triesUnchecked = 0
+        const recycle = this.tainted || (due && memoryExceeded())
         if (exhausted || recycle) {
           // The test's record goes out here, before its hooks after: a thread it started is looked for first.
           if (triesCopied && startedSince(startedAtCopy!)) return this.withdrawTries(false)
