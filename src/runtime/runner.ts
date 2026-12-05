@@ -1346,13 +1346,20 @@ new PerformanceObserver((list) => {
   }
 }).observe({ entryTypes: ['gc'] })
 
+/** What the process held as it made its first try with a mutant, see `memoryExceeded`. */
+let triesFrom: { heap: number; rss: number } | undefined
+
 /**
- * Whether the worker should hand over to a fresh one. The live heap catches
- * leaks; the resident size also catches a heap that grows without a major GC
- * and memory held outside it, such as jsdom's native allocations.
+ * Whether the worker should hand over to a fresh one, for what its tries
+ * leaked. The live heap catches leaks; the resident size also catches a heap
+ * that grows without a major GC and memory held outside it, such as jsdom's
+ * native allocations. Counted from the first try, not from nothing: a copy of
+ * ComfyUI's `AgentPanelRoot.test.ts` held 3.6 GB of the file's own by its
+ * test, and 30 copies in a row were each let go after eight tries.
  */
 function memoryExceeded(): boolean {
-  return liveHeap > config.recycleHeapBytes || process.memoryUsage.rss() > config.recycleHeapBytes * 1.5
+  triesFrom ??= { heap: liveHeap, rss: process.memoryUsage.rss() }
+  return liveHeap - triesFrom.heap > config.recycleHeapBytes || process.memoryUsage.rss() - triesFrom.rss > config.recycleHeapBytes * 1.5
 }
 
 function forEachTask(tasks: TaskLike[], fn: (task: TaskLike) => void): void {
@@ -1984,6 +1991,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           succeeding ||= copies > handedAs
           handedAs = copies
           triesCopied = true
+          triesFrom = undefined
           // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
           startedAtCopy = startedNow()
           this.startedAtLoad = startedAtCopy
@@ -2299,6 +2307,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       if (pid === 0) {
         cloned = true
+        triesFrom = undefined
         cloner!.watchAs(false)
         this.wholeBy = by
         startedAtCopy = startedNow()
@@ -3141,7 +3150,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // `AgentPanelRoot.test.ts` made 538 tries over 360 tests of at most
         // four each and grew from 0.4 to 3.7 GB with the count never reaching
         // eight, until four such copies took the runner's 16 GB.
-        if (run.attempts > 0) this.triesUnchecked++
+        if (run.attempts > 0) {
+          this.triesUnchecked++
+          triesFrom ??= { heap: liveHeap, rss: process.memoryUsage.rss() }
+        }
         const due = !exhausted && this.triesUnchecked >= 8
         if (due) this.triesUnchecked = 0
         const recycle = this.tainted || (due && memoryExceeded())

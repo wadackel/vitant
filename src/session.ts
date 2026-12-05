@@ -20,7 +20,7 @@ export interface SessionConfig {
   /** A mutant run may take `baselineMs * timeoutFactor + timeoutMs` before it is abandoned. */
   timeoutFactor: number
   timeoutMs: number
-  /** Heap size at which a worker hands its file over to a fresh one. */
+  /** Growth of the heap since its first try at which a worker hands its file over to a fresh one. */
   recycleHeapBytes: number
   /** The most the whole-file runs in copies may be expected to hold together, in bytes; 0 for what the machine has available. */
   memoryBytes: number

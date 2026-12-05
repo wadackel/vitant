@@ -332,6 +332,11 @@ fn find_room(lock: i32, room: &Room) -> Result<Vec<Entry>> {
         unlock();
         let held: Vec<(i32, f64)> = others.into_iter().map(|pid| (pid, held_bytes(pid).unwrap_or(0.0))).collect();
         let mut listed = lock_registry();
+        // A process that has come to hold more than it was let in on is taken
+        // to hold that much again, not to stop at what it was let in on: four
+        // started workers of ComfyUI's `AgentPanelRoot.test.ts`, let in on
+        // 3.5 GB, held 3.6 to 3.8 GB, and a 16 GB runner came to 15.8 GB.
+        raise_needs(&mut listed, &held);
         if has_room(&listed, me, room, Some(&held)) {
             return Ok(listed);
         }
@@ -343,6 +348,16 @@ fn find_room(lock: i32, room: &Room) -> Result<Vec<Entry>> {
         unlock();
         alive()?.turns.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Raises the need of each process that holds room to the most it has been
+/// read to hold, see `find_room`.
+fn raise_needs(listed: &mut [Entry], held: &[(i32, f64)]) {
+    for entry in listed.iter_mut().filter(|entry| !entry.waiting) {
+        if let Some((_, bytes)) = held.iter().find(|(pid, _)| *pid == entry.pid) {
+            entry.need = entry.need.max(*bytes);
+        }
     }
 }
 
