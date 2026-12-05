@@ -22,6 +22,7 @@ import {
   readGlobalBinding,
   HOOK_GLOBAL,
   type HookObserver,
+  type MainMemory,
   MUTANT_KILLED,
   MUTANT_PENDING,
   MUTANT_STALLED,
@@ -30,6 +31,7 @@ import {
   type RoundPlan,
   type WholeJob,
   type Runtime,
+  roomSpare,
   type SessionConfig,
   sessionPaths,
 } from '../session.ts'
@@ -1391,6 +1393,15 @@ function noteHeld(file: string, bytes: number): void {
   fs.renameSync(`${named}.${process.pid}`, named)
 }
 
+/** What the main process last wrote it holds; nothing before it has written. */
+function mainMemory(): MainMemory {
+  try {
+    return JSON.parse(fs.readFileSync(paths.main, 'utf8'))
+  } catch {
+    return { peak: 0, now: 0 }
+  }
+}
+
 /**
  * The room a process that is to run a test file, a copy made for a run of
  * it included, is to find in the machine's memory before it starts. As many
@@ -1405,7 +1416,7 @@ function noteHeld(file: string, bytes: number): void {
 function roomFor(file: string, fileRss: number): Room {
   return {
     need: Math.max(heldBefore(file), fileRss),
-    spare: os.totalmem() / 16,
+    spare: roomSpare(os.totalmem(), mainMemory()),
     ceiling: config.memoryBytes,
     registry: paths.room,
   }

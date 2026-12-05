@@ -39,6 +39,7 @@ import {
   type SessionConfig,
   channelWatch,
   globalBinding,
+  noteMainMemory,
   relative,
   sessionPaths,
 } from './session.ts'
@@ -3257,6 +3258,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
         }
         // A worker stopped while it held a lock would keep the others waiting for good.
         const sweeping = setInterval(() => sweep(paths.locks), 100)
+        noteMainMemory(paths.main)
+        const noting = setInterval(() => noteMainMemory(paths.main), 1000)
         try {
           // A round of runs made with nothing else running starts its
           // workers one after another too: started together they are each
@@ -3290,6 +3293,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
           }
         } finally {
           clearInterval(sweeping)
+          clearInterval(noting)
         }
         rounds++
         fs.appendFileSync(
