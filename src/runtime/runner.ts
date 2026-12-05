@@ -197,6 +197,8 @@ interface TestRun {
   drew?: boolean
   /** What the unmutated attempt had reached when the test itself was over. */
   reached?: { sites: number[]; mutants: number[] }
+  /** See `TestRecord.replayMs` in `src/run.ts`. */
+  replayMs?: number
   /**
    * Mutants that could only make a difference once the test itself was
    * over, in the hooks that clean up after it. Those run unmutated here, so
@@ -892,9 +894,9 @@ let calls = 0
 let counting = false
 /**
  * This process runs a file's tests only to copy itself before some of
- * them, see `walk`: nothing reads what they print, and a call to print it
- * still out when a copy is due keeps the copy from being made, 575 times in
- * a run of jotai on a Linux runner.
+ * them, see `walk` and `anchor`: nothing reads what they print, and a
+ * call to print it still out when a copy is due keeps the copy from being
+ * made, 575 times in a run of jotai on a Linux runner.
  */
 let walking = false
 /**
@@ -1690,7 +1692,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // Replacing process listeners changes handlers owned by the project
       // and can invoke its patched listener-management methods.
       const unhandled = () => {
-        if (this.walking) this.walkFailed = true
+        if (this.walking || this.anchoring) this.walkFailed = true
         if (this.whole && !config.dangerouslyIgnoreUnhandledErrors) {
           this.wholeFailure ??= runtime.t ? 'timeout' : 'failed'
         }
@@ -1794,10 +1796,20 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private loadStart = 0
     /** This process walked the file, see `walk`. */
     private walked = false
-    /** A test failed, or an error nothing handled came, while walking. */
+    /** A test failed, or an error nothing handled came, while walking or `anchoring`. */
     private walkFailed = false
-    /** `writes` as the walk began. */
+    /** `writes` as the walk began, or as the tests began in a process `anchoring`. */
     private walkWrites = 0
+    /**
+     * In a copy made for the tries of a loaded file that replays the file,
+     * while it has driven no test: before a later test that a process could
+     * not run twice it copies itself for the test's tries, see `anchor`.
+     */
+    private anchoring = false
+    /** When this process began the file's tests, or was copied before one; see `TestRecord.replayMs` in `src/run.ts`. */
+    private testsFrom = 0
+    /** Whether this process has driven a test of its file. */
+    private drove = false
     /** The teardowns of fixtures scoped to the worker, each made to run once, see `onCleanupWorkerContext`. */
     private workerCleanups: (() => Promise<unknown>)[] = []
     /** This copy repeats a run that failed where no test had failed while trying the mutant. */
@@ -2379,24 +2391,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * this is a copy.
      */
     private copyBefore(jobs: WholeJob[]): boolean {
-      const open = openDescriptors()
-      const why = this.walkFailed
-        ? 'failed'
-        : writes !== this.walkWrites
-          ? 'wrote'
-          : calls > 0 || unanswered.size > 0
-            ? 'calls'
-            : open === undefined || this.openBeforeLoad === undefined || [...open].some((fd) => !this.openBeforeLoad!.has(fd))
-              ? 'descriptors'
-              : threadsStarted(this.threadsBeforeLoad)
-                ? 'threads'
-                : // A close under way finishes in this process and never in the
-                // copy, which keeps the descriptor and is told nothing: in immer
-                // Vitest's reading of a file's snapshots left one under way for
-                // the whole file, in every file that has snapshots.
-                exceeds(new Map([...activeResources()].filter(([kind]) => kind !== 'Immediate' && kind !== 'Timeout' && kind !== 'CloseReq')), this.heldBeforeLoad)
-                ? 'held'
-                : undefined
+      const why = this.unfitBefore(() => threadsStarted(this.threadsBeforeLoad))
       if (why) {
         // What an earlier test failed or wrote stays for the tests after it,
         // and so does a thread, as a pool's do; a call or a file under way,
@@ -2437,6 +2432,106 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.walking && this.walking.size > 0) this.retakeRoom()
       thaw()
       return false
+    }
+
+    /**
+     * Why a copy of this process made before the test about to run would not
+     * be what a process that ran the tests before it is at that point, if it
+     * would not: an earlier test failed or changed the file system, or
+     * something is open or under way that was not before loading, or a
+     * thread has started (`threaded`).
+     */
+    private unfitBefore(threaded: () => boolean): string | undefined {
+      const open = openDescriptors()
+      return this.walkFailed
+        ? 'failed'
+        : writes !== this.walkWrites
+          ? 'wrote'
+          : calls > 0 || unanswered.size > 0
+            ? 'calls'
+            : open === undefined || this.openBeforeLoad === undefined || [...open].some((fd) => !this.openBeforeLoad!.has(fd))
+              ? 'descriptors'
+              : threaded()
+                ? 'threads'
+                : // A close under way finishes in this process and never in the
+                // copy, which keeps the descriptor and is told nothing: in immer
+                // Vitest's reading of a file's snapshots left one under way for
+                // the whole file, in every file that has snapshots.
+                exceeds(new Map([...activeResources()].filter(([kind]) => kind !== 'Immediate' && kind !== 'Timeout' && kind !== 'CloseReq')), this.heldBeforeLoad)
+                ? 'held'
+                : undefined
+    }
+
+    /**
+     * Copies this process, which has run the tests before this one and
+     * driven none, for the test's tries, and copies it again each time a copy
+     * ends itself for another to take its place while the test has tries
+     * left. A process cannot run the test twice, so each copy has one try of
+     * it that counts, and a copy that went on from where the file loaded ran
+     * every test before it again first: in a round of freelens's `utils`, 353
+     * such copies spent 3,672 s of a processor on the tests before their
+     * one try and 530 s on the tries. Each copy is what such a copy is as
+     * it comes to the test, its clocks and the timers the tests before set
+     * put off for the copies before it, as in a copy made for a loaded
+     * file's tries. Without a pause, for the reason `copyBefore` gives.
+     * Returns in the copy, and here where no copy is made.
+     */
+    private anchor(test: TaskLike): void {
+      const file = this.wholeFile!
+      const index = plan!.copiedTries.indexOf(file)
+      // The threads of a copy are its own: those of the process that loaded the file are no measure.
+      const why = this.unfitBefore(() => startedSince(startedAtCopy!))
+      if (why) {
+        // The file's processes go on as they would have, each running the tests before its first one itself.
+        claim(`unanchored.${index}`)
+        emit({ type: 'anchor', file, test: test.id, why, held: why === 'held' ? [...activeResources()] : undefined })
+        this.stopAnchoring()
+        return
+      }
+      forkLock ??= fs.openSync(paths.config, 'r')
+      const self = process.pid
+      const ranMs = preciseNow() - this.testsFrom
+      freeze()
+      for (let copies = 1; ; copies++) {
+        let pid: number
+        try {
+          pid = cloner!.fork(forkLock)
+        } catch {
+          // This process is still what each copy was as it was made, and goes on as one.
+          succeeding ||= copies > 1
+          break
+        }
+        if (pid === 0) {
+          succeeding ||= copies > 1
+          copiedFrom = self
+          startedAtCopy = startedNow()
+          this.startedAtLoad = startedAtCopy
+          Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
+          this.fileStart += Math.round(preciseNow() - frozenAt)
+          this.testsFrom = preciseNow()
+          break
+        }
+        const ended = cloner!.host(pid, HOST_STUCK_MS)
+        // Past the test's tries, the next copy goes on from where the file loaded, as one would have without this.
+        if (ended === RECYCLED && copies < MAX_COPIES && untaken(test.id) && !claimed(`reload.${index}`)) continue
+        emit({ type: 'anchor', file, test: test.id, copies, ms: ranMs })
+        // The process this one was copied from is told what it would have been told by the last copy.
+        if (ended === 0 || ended === RECYCLED || ended === RELOAD) cloner!.exit(ended)
+        const tried = triedBy(pid)
+        if (tried !== -1) trying(tried)
+        process.kill(process.pid, 'SIGKILL')
+      }
+      thaw()
+      this.stopAnchoring()
+    }
+
+    /** Ends `anchoring`: this process goes on as a copy for the file's tries does. */
+    private stopAnchoring(): void {
+      if (!this.anchoring) return
+      this.anchoring = false
+      walking = false
+      timerHook.disable()
+      watch()
     }
 
     /**
@@ -2657,7 +2752,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // 76 s of rea's `ExecFileOutput.ts`.
         if (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!)) {
           this.template = false
-          watch()
+          // A copy that is to copy itself has no thread of its own until it is done with that, see `anchoring` below.
+          if (!triesCopied) watch()
           workerResources = this.heldBeforeLoad
         } else {
           forEachTask(files, (task) => {
@@ -2710,6 +2806,22 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           })
         }
       }
+      if (triesCopied) {
+        // Which tests a process cannot run twice is known once a process of the round has found one, see `settle`.
+        this.anchoring =
+          plan !== undefined &&
+          replayFiles.has(file) &&
+          !this.probes(file) &&
+          !claimed(`unanchored.${plan.copiedTries.indexOf(file)}`) &&
+          this.ahead.some((id) => claimed(`once.${id}`))
+        if (this.anchoring) {
+          walking = true
+          this.walkWrites = writes
+          // What the tests before set off is put off in the copies, as a timer set while the file loaded is.
+          timerHook.enable()
+        } else watch()
+      }
+      this.testsFrom = preciseNow()
       return super.onCollected?.(files)
     }
 
@@ -2785,7 +2897,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.ignored++
         return
       }
+      if (this.anchoring && !this.through && claimed(`once.${test.id}`) && this.untakenHere(test.id)) this.anchor(test)
       const run = this.through ? undefined : this.admit(test)
+      if (run) {
+        this.stopAnchoring()
+        if (!this.drove && plan && replays(test.file.filepath)) run.replayMs = preciseNow() - this.testsFrom
+        this.drove = true
+      }
       if (!run) {
         if (!replays(test.file.filepath)) test.mode = 'skip'
         // A replayed file runs its tests unmutated only to bring the ones
@@ -3176,6 +3294,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (test.result?.state === 'fail') this.walkFailed = true
         return
       }
+      if (this.anchoring && test.result?.state === 'fail') this.walkFailed = true
       if (!this.whole) {
         const driven = this.active?.test === test
         // Threads are listed only after a test this process drives: after every test they would cost more than the copies save.
@@ -3325,7 +3444,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return cloner!.exit(0)
       }
       if (this.whole!.calm) {
-        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests })
+        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
         cloner!.done()
         return cloner!.exit(0)
       }
@@ -3442,7 +3561,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         })
         if (cloned) return this.leave()
         for (const file of this.whole.calm ? files : []) {
-          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests })
+          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
         }
         for (const file of this.whole.pair && !this.whole.calm ? files : []) {
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })
@@ -3660,6 +3779,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.attempt = 'mutant'
         } else if (failed && replayed) {
           run.nonRepeatable = true
+          // The processes of the round that come to the test after this one copy themselves before it, see `anchor`.
+          claim(`once.${test.id}`)
           run.unverified.push(run.mutant)
           run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
@@ -3749,6 +3870,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         nonRepeatable: run.nonRepeatable,
         needsReplay: run.needsReplay,
         replayed: replays(test.file.filepath),
+        replayMs: run.replayMs,
         ms: preciseNow() - run.startedAt,
         cpuMs: cpuMs() - run.startedCpu,
         rss: process.memoryUsage().rss,
