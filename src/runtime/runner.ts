@@ -1398,8 +1398,8 @@ function noteHeld(file: string, bytes: number): void {
  * runs of tailwindcss's `canonicalize-candidates.test.ts`, each holding
  * 3.5 GB of its own, had a runner of 16 GB out of memory. What it will hold
  * is what the file's processes have been seen to: the most a copy for a run
- * of it held that it shared with no other process, and no less than what a
- * worker held at the end of one of its tests with no mutant on. One held
+ * of it held that it shared with no other process, and no less than the most a
+ * worker had held by the end of one of its tests with no mutant on. One held
  * back waits for the others; nothing is left out.
  */
 function roomFor(file: string, fileRss: number): Room {
@@ -3715,7 +3715,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         replayed: replays(test.file.filepath),
         ms: preciseNow() - run.startedAt,
         cpuMs: cpuMs() - run.startedCpu,
-        rss: process.memoryUsage().rss,
+        // The most the process has held, not what it holds as the test ends: a
+        // run of ComfyUI's `AgentPanelRoot.test.ts` held 3.5 GB where its
+        // tests ended at 2.3 GB, and four such runs let in on that took a 16 GB runner.
+        rss: Math.max(process.memoryUsage().rss, process.resourceUsage().maxRSS * 1024),
         attempts: run.attempts,
         drew: run.drew || undefined,
         sites: run.sites,

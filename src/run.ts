@@ -301,7 +301,7 @@ interface TestRecord {
   baseline?: 'pass' | 'fail' | 'skip'
   baselineMs: number
   baselineLoops: number
-  /** Resident memory of the worker when the test ended. */
+  /** The most resident memory the worker had held by the time the test ended. */
   rss?: number
   baselineRetry: boolean
   /** The project retries the test when it fails; the worker's attempts were one each. */
