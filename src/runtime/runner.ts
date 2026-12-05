@@ -837,6 +837,21 @@ function noteTest(id?: string): void {
   }
 }
 
+/** Where in `testSlot`, past the test, a copy says its run timed out. */
+const RAN_OUT_AT = 256
+
+/** Says whether this copy's run timed out, for the process it was copied from to read, see `copy`. */
+function noteRanOut(ranOut: boolean): void {
+  if (testSlot !== undefined) fs.writeSync(testSlot, new Uint8Array([ranOut ? 1 : 0]), 0, 1, RAN_OUT_AT)
+}
+
+/** Whether the copy this process made last said its run timed out, see `noteRanOut`. */
+function ranOutThere(): boolean {
+  if (testSlot === undefined) return false
+  const byte = new Uint8Array(1)
+  return fs.readSync(testSlot, byte, 0, 1, RAN_OUT_AT) === 1 && byte[0] === 1
+}
+
 /** The test the copy this process stopped was in, see `testSlot`. */
 function stoppedIn(): string | undefined {
   if (testSlot === undefined) return undefined
@@ -1738,6 +1753,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** In a copy made for one test to try a mutant: the test is through, or one before it failed. */
     private trialOver = false
     private trialSaid = false
+    /** The test a copy tried a mutant in timed out, see `noteRanOut`. */
+    private trialRanOut = false
     /** How many tests a pass that measures the file left out for failing with no mutant on. */
     private ignored = 0
     /** Time this worker has spent on mutants its tests tried in passing. */
@@ -2098,6 +2115,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private takeRoom(file: string): void {
       if (!cloner || !plan || cloned) return
       forkLock ??= fs.openSync(paths.config, 'r')
+      // The worker's size at the end of a test misses the peak within it: four
+      // started workers of a tailwindcss file each reserved 3.37 GB, grew past
+      // 3.7 GB together and left a 16 GB runner thrashing, while a copy of it
+      // had been seen to hold 3.96 GB.
       const room = roomFor(file, plan.rss[file] ?? 0)
       const asked = preciseNow()
       cloner.room(forkLock, room)
@@ -2219,6 +2240,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const asked = preciseNow()
       // Made or not, what this process was to take on is no longer kept for it.
       this.roomTaken = false
+      noteRanOut(false)
       let pid: number
       try {
         pid = cloner!.fork(forkLock, room)
@@ -2246,7 +2268,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const ended = cloner!.supervise(pid, STUCK_MS, job.control || job.calm ? 0 : residentLimitOf(job))
       // Only a run that went to its end: one stopped for its memory is made
       // again alone, and one stopped as a loop held what no other run will.
-      if (ended === cloner!.Ended.Done) noteHeld(this.wholeFile!, cloner!.heldPeak())
+      // So did one that timed out: on element-plus a copy whose mutant
+      // looped for 12 s held 3.76 GB where no other held 0.5 GB, and every
+      // later process for the file waited for room for that much.
+      if (ended === cloner!.Ended.Done && !ranOutThere()) {
+        noteHeld(this.wholeFile!, cloner!.heldPeak())
+        emit({ type: 'held', file: this.wholeFile, bytes: cloner!.heldPeak() })
+      }
       if (copiedAt - asked >= 100) emit({ type: 'room', file: this.wholeFile, mutant: job.mutant, need: room.need, ms: copiedAt - asked })
       if (job.trial !== undefined) {
         if (ended !== cloner!.Ended.Done) untold(job, this.wholeFile!)
@@ -2484,6 +2512,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (!beforeLoad) for (const site of job.again ?? []) for (const remake of runtime.e[site] ?? []) remake()
       this.trialOver = false
       this.trialSaid = false
+      this.trialRanOut = false
       // The loops of the whole file share one count, with room for those
       // that run while it loads.
       if (beforeLoad) runtime.n = 0
@@ -3174,6 +3203,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (test.id === this.whole.trial) {
           runtime.a = NO_MUTANT
           const mutant = this.whole.mutant
+          const overran = failed && !runtime.t && /^Test timed out in \d+ms/.test(firstError(test) ?? '')
+          this.trialRanOut = runtime.t || overran
           if (mutant < 0) emit({ type: 'apart', file: test.file.filepath, test: test.id, verdict: failed ? 'failed' : 'passed' })
           else {
             emit({
@@ -3186,7 +3217,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
               attempts: 1,
               copied: true,
               sole: !plan || plan.sole.includes(test.file.filepath) || plan.exclusive.includes(test.file.filepath),
-              overran: failed && !runtime.t && /^Test timed out in \d+ms/.test(firstError(test) ?? ''),
+              overran,
               killed: failed ? [mutant] : [],
               survived: failed ? [] : [mutant],
             })
@@ -3250,9 +3281,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       return this.whole !== undefined && this.whole.mutant >= 0 && !this.whole.control && runtime.d === 0
     }
 
-    private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; inert?: boolean } {
+    private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; outward?: boolean; inert?: boolean } {
       return {
         ...(this.inert() ? { inert: true } : {}),
+        // Counted only where the process may be copied, see `countWrites`.
+        ...(cloner ? { outward: writes > 0 || starts > 0 } : {}),
         ...(Object.keys(this.wholeSpent).length > 0 ? { spent: this.wholeSpent } : {}),
         ...(this.wholeOverrun.length > 0 ? { overran: this.wholeOverrun } : {}),
         ...(this.wholeOutside ? { outside: true } : {}),
@@ -3285,6 +3318,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // verdict is read once nothing is.
       await quiet()
       if (stood > 0 && startedSince(startedAtCopy!)) return this.withdraw()
+      if (this.wholeFailure === 'timeout' || this.trialRanOut) noteRanOut(true)
       if (this.whole!.trial !== undefined) {
         if (!this.trialSaid) untold(this.whole!, this.wholeFile!)
         cloner!.done()

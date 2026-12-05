@@ -336,6 +336,43 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     const after = JSON.parse(fs.readFileSync(heldReport, 'utf8')) as RunResult
     expect(after.counts.Pending).toBe(0)
     expect(statuses(after)).toEqual(statuses(before))
-    expect(after.wholeRuns).toEqual(before.wholeRuns)
+    // Where memory binds, a file whose copies hold more than a fresh worker costs may run in started workers instead.
+    const total = (run: RunResult) => Object.values(run.wholeRuns).reduce((sum, count) => sum + count, 0)
+    expect(total(after)).toBe(total(before))
+  }, 120_000)
+
+  // With `step--` the loop of `hoard.ts` keeps 192 MB until the copy's run
+  // of the file times out; other runs hold next to nothing.
+  it.skipIf(!addonTarget())('do not count what a copy held in a run that timed out toward the room the file needs', () => {
+    const project = fixture('hoard')
+    const report = reportPath('hoard')
+    const cli = tool(['--root', project, '--report', report])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const session = path.join(project, 'node_modules/.vitant/session')
+    const records = fs
+      .readdirSync(path.join(session, 'results'))
+      .flatMap((name) => fs.readFileSync(path.join(session, 'results', name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; verdict?: string; by?: string; bytes?: number; need?: number })
+    expect(records.filter((record) => record.type === 'whole' && record.verdict === 'timeout' && record.by?.startsWith('copied'))).toHaveLength(1)
+    const most = 100 * 1024 * 1024
+    expect(records.filter((record) => record.type === 'held').length).toBeGreaterThan(0)
+    expect(records.filter((record) => (record.type === 'held' && record.bytes! >= most) || (record.type === 'room' && record.need! >= most))).toEqual([])
+    const kept = fs.readdirSync(path.join(session, 'held')).map((name) => Number(fs.readFileSync(path.join(session, 'held', name), 'utf8')))
+    expect(kept.filter((bytes) => bytes >= most)).toEqual([])
+    expect(statuses(JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult)).toEqual([
+      '2:61 {} Killed',
+      '3:21 step <= steps Killed',
+      '3:21 step >= steps Killed',
+      '3:21 false Killed',
+      '3:35 step-- Timeout',
+      '3:43 {} Killed',
+      '4:8 kept.length <= 48 Survived',
+      '4:8 kept.length >= 48 Killed',
+      '4:8 true Survived',
+      '4:8 false Killed',
+      '4:49 4 * 1024 / 1024 Survived',
+      '4:49 4 / 1024 Survived',
+    ])
   }, 120_000)
 })

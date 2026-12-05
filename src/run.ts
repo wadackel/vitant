@@ -421,6 +421,13 @@ interface WholeRecord {
   outside?: boolean
   /** The mutant made nothing the original would not have in the run, which was then the run without it, see `Runtime.d`. */
   inert?: boolean
+  /**
+   * The process that ran the file had changed the file system outside this
+   * tool's session, or started a child process or a thread, at some point
+   * since it started: a way by which runs of the file can reach one
+   * another. Absent where that was not counted.
+   */
+  outward?: boolean
 }
 
 interface WholeState {
@@ -485,7 +492,7 @@ const SAME_WORK = 1.5
  * file given away for that took the job past its six hours. Where the
  * system does not say how long a process waited for a processor, no run is.
  */
-function slowOnly(failure: WholeRecord, passes: WholeRecord[]): boolean {
+function slowOnly(failure: WholeRecord, passes: WholeRecord[], closed: boolean): boolean {
   if (failure.verdict !== 'timeout' || failure.died || failure.outside || passes.length === 0) return false
   const failing = failure.tests ?? (failure.test === undefined ? [] : [failure.test])
   return (
@@ -493,6 +500,13 @@ function slowOnly(failure: WholeRecord, passes: WholeRecord[]): boolean {
     failing.every((test) => {
       const [wall, cpu, ready] = failure.spent?.[test] ?? []
       if (!failure.overran?.includes(test) || ready === undefined || cpu + ready < wall * AWAKE) return false
+      // Where no run of the file wrote outside the session or started a
+      // process or thread, another run had nothing to make it do other
+      // work with, and processor time says nothing more: on tailwindcss a
+      // test's collector, on the one thread a copy has, or memory shared
+      // with three other runs on an AMD runner, made it 2.5 to 5.7 times
+      // as long beside other runs, and the file given away cost hours.
+      if (closed) return true
       return passes.every((pass) => {
         const alone = pass.spent?.[test]?.[1]
         return alone !== undefined && Math.max(cpu, alone) <= Math.min(cpu, alone) * SAME_WORK
@@ -696,6 +710,10 @@ export type SessionRecord = (
   | { type: 'statics'; file: string; sites: number[] }
   /** A round ended, for reading where a run's time went: `bench/spent.ts`. */
   | { type: 'round'; round: number; startedAt: number; workers: number }
+  /** A copy made for a run of the file held this many bytes of its own as it ended, shared with no other process. */
+  | { type: 'held'; file: string; bytes: number }
+  /** A process waited this long for room in the machine's memory before it ran the file; a copy made for a run names the run's mutant. */
+  | { type: 'room'; file: string; mutant?: number; need: number; ms: number }
 ) & {
   at: number
 }
@@ -743,6 +761,14 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const staticMutants = new Map<string, Set<number>>()
   /** Test files that open something while they load which copies made afterwards would share. */
   const sharing = new Set<string>()
+  /** Per test file, the most a copy made for a run of it held of its own, see `HeldRecord`. */
+  const copyHeld = new Map<string, number>()
+  /** Test files a copy for a run of which waited for room in the machine's memory. */
+  const roomBound = new Set<string>()
+  /** Per test file, how long workers took from starting to having loaded it as their first file, see `outgrown`. */
+  const toLoad = new Map<string, number[]>()
+  const workerStart = new Map<number, number>()
+  const loadedOnce = new Set<number>()
   /** Those of `sharing` that a process found holding a thread or a timer, which a later test does not let go of, see `EarlyRecord.settles`. */
   const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
@@ -860,6 +886,15 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       staticSites.set(record.file, set)
     }
     if (record.type === 'unhanded') unhanded.add(record.file)
+    if (record.type === 'held') copyHeld.set(record.file, Math.max(copyHeld.get(record.file) ?? 0, record.bytes))
+    const pid = (record as { pid?: number }).pid
+    if (record.type === 'worker' && pid !== undefined) workerStart.set(pid, record.at)
+    if (record.type === 'loaded' && pid !== undefined && !loadedOnce.has(pid) && workerStart.has(pid)) {
+      loadedOnce.add(pid)
+      toLoad.set(record.file, [...(toLoad.get(record.file) ?? []), record.at - workerStart.get(pid)!])
+    }
+    // Only a copy's wait names its mutant.
+    if (record.type === 'room' && record.mutant !== undefined) roomBound.add(record.file)
     if (record.type === 'plain') {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
@@ -1065,6 +1100,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const unsteady = new Map<string, Set<number>>()
   /** Per file, when the last run of it was made that had the file to itself. */
   const lastAlone = new Map<string, number>()
+  /** Files no run of which reached outside its process, see `WholeRecord.outward`; every run was counted. */
+  const closed = new Set<string>()
+  const opened = new Set<string>()
+  for (const record of counted) (record.outward === false ? closed : opened).add(record.file)
+  for (const file of opened) closed.delete(file)
   for (const record of counted) {
     if (record.alone) lastAlone.set(record.file, Math.max(lastAlone.get(record.file) ?? 0, record.at))
     const key = wholeKey(record.mutant, record.file)
@@ -1074,7 +1114,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     // given away before its run alone showed that goes back, with what ran
     // beside: that run says no other run was in its way.
     if (!record.alone) {
-      if (!slowOnly(record, passedAlone.get(key) ?? [])) suspect(record.file, record.test)
+      if (!slowOnly(record, passedAlone.get(key) ?? [], closed.has(record.file))) suspect(record.file, record.test)
     } else if (!passedAlone.has(key)) suspect(record.file, record.test)
     else if (record.test) {
       unsteady.set(record.test, (unsteady.get(record.test) ?? new Set()).add(siteOf?.[record.mutant] ?? record.mutant))
@@ -1310,7 +1350,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1722,6 +1762,25 @@ function planPhase(
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
   }
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
+  // Where memory holds a file's runs back, as a copy's wait for room says or a
+  // copy beside the process it came from would, a started worker takes less
+  // memory and more time, and wins where what a copy holds over a run is worth
+  // more than starting: tailwindcss's 3.6 GiB copies of one file went two or
+  // three at a time where four started workers fit, and on an AMD runner failed
+  // beside each other before any waited. jotai's copies of 682 MB never wait.
+  const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  const outgrown = new Set(
+    [...status.copyHeld]
+      .filter(([file, held]) => {
+        const took = status.wholeTook.get(file)
+        const loads = status.toLoad.get(file)
+        const rss = fileRss.get(file)
+        const binds = status.roomBound.has(file) || (rss !== undefined && (held + rss) * workers > usableMemory)
+        if (!binds || !took || !loads?.length || !rss) return false
+        return held * (took.ms / took.runs) > rss * median(loads)
+      })
+      .map(([file]) => file),
+  )
   // What a run of a file may take is gone by its tests alone only where
   // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
   // test of a millisecond, every run of a mutant the suite passes ran into
@@ -1923,6 +1982,7 @@ function planPhase(
       plain:
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
+        outgrown.has(file) ||
         hung ||
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
     })
@@ -2176,6 +2236,8 @@ let cloning = false
 let handing = false
 /** How many workers a round may have at once. */
 let workers = 1
+/** The memory the processes of a round may take together, as the room each waits for counts it: the machine's or `--memory-mb`, less a sixteenth kept spare. */
+let usableMemory = Infinity
 // A copy of a process has none of its other threads, so a worker that is
 // going to be copied must not leave work to any.
 const workerArgv: string[] = []
@@ -3016,6 +3078,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   cloning = addon !== undefined
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
+  usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
   workerArgv.length = 0
   if (addon) {
     workerArgv.push('--single-threaded', `--require=${paths.preload}`)
