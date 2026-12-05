@@ -1253,8 +1253,10 @@ fn held_bytes(pid: i32) -> Option<f64> {
     let mut seen = false;
     loop {
         let mut region = RegionInfo::default();
-        // A copy reads itself with a timer of `end_with` going off every
-        // second; a call that signal cut short would end the count early.
+        // A copy reads itself with a timer of `end_with` going off after
+        // every second of its processor time, which this walk, mostly in the
+        // kernel, uses its share of; a call that signal cut short would end
+        // the count early. A signal a second cuts no call short three times.
         let mut tries = 0;
         let got = loop {
             // SAFETY: errno is this thread's; the kernel fills at most `size` bytes of the structure, which is plain numbers.
