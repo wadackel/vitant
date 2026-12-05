@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { bump } from '../src/again'
+import { bump, reached } from '../src/again'
 
 let runs = 0
 
@@ -14,4 +14,10 @@ let tries = 0
 it('bumps once it gets through', { retry: 1 }, () => {
   if (tries++ === 0) throw new Error('not yet')
   expect(bump(2)).toBe(3)
+})
+
+// Its first attempt passes, and `tries > wanted` fails only that attempt,
+// which the suite then retries.
+it('gets there on its first try', { retry: 1 }, ({ task }) => {
+  expect(reached(task.result?.retryCount ?? 0, 0)).toBe(true)
 })

@@ -48,6 +48,12 @@ export interface RoundPlan {
    * made again without them in the same worker failed.
    */
   unprobed: string[]
+  /**
+   * Tests the project retries whose unmutated first attempt failed. The
+   * project would try them again, so they run as it has them, retries
+   * included, and what they reach is left to runs of whole files.
+   */
+  retriedByProject: string[]
   tests: Record<string, PlannedTest>
   /**
    * Per mutant, the test files whose tests, failing or looping with it, leave

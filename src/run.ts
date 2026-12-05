@@ -304,6 +304,8 @@ interface TestRecord {
   /** Resident memory of the worker when the test ended. */
   rss?: number
   baselineRetry: boolean
+  /** The project retries the test when it fails; the worker's attempts were one each. */
+  retries?: boolean
   /**
    * No other process ran the file at the time, as in the first round. What a
    * test fails next to other runs of its file may be their doing: tests that
@@ -726,6 +728,8 @@ interface TestState {
   done: boolean
   /** Its unmutated run failed for good. */
   failed: boolean
+  /** The project retries it when it fails. */
+  retries?: boolean
 }
 
 /** Works out from what the workers wrote what each test still has to do. */
@@ -734,6 +738,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const replay = new Set<string>()
   const retried = new Set<string>()
   const unprobed = new Set<string>()
+  const retriedByProject = new Set<string>()
   const finished = new Map<string, string[][]>()
   /** Per test file, the shortest complete run of it, from taking it on to its end. */
   const fileWall = new Map<string, number>()
@@ -944,6 +949,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       }
       tests.set(record.id, test)
     }
+    if (record.retries) test.retries = true
     for (const mutant of record.survived) test.judged.add(mutant)
     for (const mutant of [...record.killed, ...record.timedOut]) {
       test.judged.add(mutant)
@@ -1013,6 +1019,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         test.coverage.cleanup = cleanup
         test.coverage.reached = reachedSites
       }
+    } else if (record.baseline === 'fail' && record.retries) {
+      retriedByProject.add(record.id)
+      test.retry = true
+      replay.add(record.file)
     } else if (record.baseline === 'fail') {
       test.retry = record.baselineRetry
       if (!record.baselineRetry) {
@@ -1196,7 +1206,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     suspects.set(mutant, files)
     // Eight of nine leads that `--led` took wrongly over 28 scopes had other
     // runs of their file under way: a test that times itself failed by chance.
-    if (!failedAgain && !refuted.has(test) && (!fastLeads || passedAgain)) {
+    // A test the project retries failed one attempt there, where the suite would try it again.
+    if (!failedAgain && !refuted.has(test) && !tests.get(test)?.retries && (!fastLeads || passedAgain)) {
       const entry = led.get(mutant) ?? { tests: new Set(), sole: false }
       entry.tests.add(test)
       entry.sole ||= passedAgain
@@ -1310,7 +1321,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, retriedByProject, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1621,6 +1632,7 @@ function planPhase(
     replay: [...status.replay],
     retried: [...status.retried],
     unprobed: [...status.unprobed],
+    retriedByProject: [...status.retriedByProject],
     tests: {},
     tryOn,
     probe: {},

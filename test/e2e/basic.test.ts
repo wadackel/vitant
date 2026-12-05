@@ -345,6 +345,18 @@ describe('running the fixture project', () => {
     // The first try throws before the call and the first run does not look at the result.
     expect(statusOf('src/again.ts', 2, 'value - 1')).toBe('Killed')
     expect(result.failedBaselines).toEqual([])
+    // Retried, the first attempt with no mutant on failing, it runs as the project has it.
+    const retried = tests.filter((record) => record.name === 'bumps once it gets through').map((record) => record.baseline)
+    expect(retried).toContain('fail')
+    expect(retried).toContain('skip')
+  })
+
+  it('tries mutants on a test the project retries whose first attempt passes, and leaves the retries to runs of its file', () => {
+    const probes = tests.filter((record) => record.name === 'gets there on its first try' && record.mode === 'probe')
+    expect(probes.map((record) => record.baseline)).toContain('pass')
+    // Fails the first attempt only, which the suite tries again.
+    expect(statusOf('src/again.ts', 6, 'tries > wanted')).toBe('Survived')
+    expect(statusOf('src/again.ts', 6, 'false')).toBe('Killed')
   })
 
   // A test stubs the variable, which the module reads only where Vitest has

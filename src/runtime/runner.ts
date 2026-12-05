@@ -177,6 +177,8 @@ interface TestRun {
   baselineError?: string
   /** The unmutated run failed but gets another try in a fresh worker. */
   baselineRetry: boolean
+  /** The project retries the test when it fails; here its attempts are one each. */
+  retries?: boolean
   killed: number[]
   timedOut: number[]
   survived: number[]
@@ -1167,6 +1169,7 @@ let loaded = false
 let plan: RoundPlan | undefined
 let retried = new Set<string>()
 let unprobedTests = new Set<string>()
+let retriedByProject = new Set<string>()
 let replayFiles = new Set<string>()
 let probed = new Set<string>()
 
@@ -1179,6 +1182,7 @@ function loadRound(): void {
   plan = fs.existsSync(paths.plan) ? JSON.parse(fs.readFileSync(paths.plan, 'utf8')) : undefined
   retried = new Set(plan?.retried)
   unprobedTests = new Set(plan?.unprobed)
+  retriedByProject = new Set(plan?.retriedByProject)
   replayFiles = new Set([...(plan?.replay ?? []), ...Object.keys(plan?.probe ?? {})])
   probed = new Set(Object.values(plan?.probe ?? {}).flat())
 }
@@ -2741,8 +2745,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // is taken by other workers, that is for nothing: in rea five workers
         // of `ExecFileOutput.test.ts` ran on for 32 s each at the end of a
         // round. A chunk a recycled worker hands back after this is left to
-        // the next round.
-        else if (plan && !this.probes(test.file.filepath) && (this.through || !this.ahead.slice(this.ahead.indexOf(test.id) + 1).some((id) => this.untakenHere(id)))) {
+        // the next round. A test run as the project has it is what the
+        // file is replayed for.
+        else if (plan && !retriedByProject.has(test.id) && !this.probes(test.file.filepath) && (this.through || !this.ahead.slice(this.ahead.indexOf(test.id) + 1).some((id) => this.untakenHere(id)))) {
           this.through = true
           test.mode = 'skip'
         }
@@ -2754,19 +2759,23 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // mutants to try is still unknown; the loop is ended from
       // `onBeforeTryTask` instead.
       test.repeats = NEVER_ENDING
+      run.retries = retries(test) > 0
       test.retry = 0
     }
 
     /** Decides whether this worker drives the test, and how. */
     private admit(test: TaskLike): TestRun | undefined {
-      // A test that is expected to fail, that only passes on a later try
-      // or that is asked to run several times cannot be run again and again
-      // with one mutant each: what it does on its first run is not what it
-      // does on the others. It runs as the project has it, and what it
-      // reaches is settled by runs of the whole file.
-      if (test.fails || retries(test) > 0 || (test.repeats ?? 0) > 0) {
+      // A test that is expected to fail, that is asked to run several times
+      // or that the project retries and whose first attempt failed with no
+      // mutant on cannot be run again and again with one mutant each: what it
+      // does on its first run is not what it does on the others. It runs as
+      // the project has it, and what it reaches is settled by runs of the
+      // whole file.
+      const asProject = retriedByProject.has(test.id)
+      if (test.fails || asProject || (test.repeats ?? 0) > 0) {
         this.apart.add(test.id)
-        if (!plan) emit({ type: 'test', file: test.file.filepath, id: test.id, name: test.name, mode: 'probe', ...noMutants })
+        // Said where it is to run, for the main process to count it done.
+        if (!plan || (asProject && replays(test.file.filepath))) emit({ type: 'test', file: test.file.filepath, id: test.id, name: test.name, mode: 'probe', ...noMutants })
         return undefined
       }
       if (!plan) return newRun('probe')
@@ -3526,13 +3535,16 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (failed) {
           this.upset = true
           run.baselineError = error
+          // A test the project retries is not one that fails by itself: the
+          // suite would have tried it again. It runs as the project has it.
+          const asProject = run.retries === true
           // Earlier mutant runs in this worker, or skipped tests, may be what
           // broke the test. A fresh worker replays the tests before it instead.
           // One made again after an attempt ran out of its time meets what
           // that attempt left: Vitest aborts the test's signal for good, and
           // Effect's tests end at once on such a signal. The fresh worker
           // makes it with the probes off from the start.
-          run.baselineRetry = run.overran === true || !(replayed && retried.has(test.id))
+          run.baselineRetry = asProject || run.overran === true || !(replayed && retried.has(test.id))
         } else {
           run.drew = draws() !== run.drawsBefore
           const all = (reached: { sites: number[]; mutants: number[] }) =>
@@ -3688,6 +3700,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         baselineLoops: run.baselineLoops,
         baselineError: run.baselineError,
         baselineRetry: run.baselineRetry,
+        retries: run.retries || undefined,
         probedOverran: run.overran,
         nonRepeatable: run.nonRepeatable,
         needsReplay: run.needsReplay,
