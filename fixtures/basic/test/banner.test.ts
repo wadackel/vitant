@@ -24,6 +24,6 @@ it('waits a while', async () => {
 // themselves before it for each of its tries rather than each running the
 // tests before it again.
 it('prints the banner once', async () => {
-  await sleep(260)
+  await sleep(130)
   expect(banner(3, 'x')).toBe('x:6:odd')
 })
