@@ -14,11 +14,15 @@ const pid = addon.fork(fs.openSync(addonPath, 'r'))
 if (pid === 0) {
   addon.watchAs(false)
   if (mode === 'timer') {
-    // Waits, with nothing but a timer due, for longer than a copy may sit still.
-    setTimeout(() => {
-      addon.done()
-      addon.exit(0)
-    }, 2_500)
+    // Waits, with nothing but a timer due, for longer than a copy may sit
+    // still, once its loop has turned: the first wait after `fork` has no
+    // known end, see `before_wait`.
+    setImmediate(() =>
+      setTimeout(() => {
+        addon.done()
+        addon.exit(0)
+      }, 2_500),
+    )
   }
   if (mode === 'late') {
     // Waits for what never comes, with no timer due, past its time.

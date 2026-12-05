@@ -34,8 +34,9 @@ if (pid === 0) {
     }, 2_500)
   }
   if (mode === 'sleeps') {
-    // Waits, with nothing but a timer due, for longer than it may sit still.
-    setTimeout(() => addon.exit(6), 2_500)
+    // Waits, with nothing but a timer due, for longer than it may sit still,
+    // once its loop has turned (see `waits.mjs`).
+    setImmediate(() => setTimeout(() => addon.exit(6), 2_500))
   }
   if (mode === 'idles') {
     // Waits for what never comes, with no timer due.

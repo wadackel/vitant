@@ -49,7 +49,7 @@ struct Beat {
     /// clock, its run has to have moved on, and how far each turn puts that off.
     deadline_ms: AtomicU64,
     body_ms: AtomicU64,
-    /// What the copy's event loop waits for, see `Wait`.
+    /// What the copy's event loop waits for, see `waiting`.
     wait: AtomicU64,
     /// 1 once the copy has written its verdict.
     done: AtomicU64,
@@ -85,7 +85,7 @@ fn beat() -> Result<&'static Beat> {
 #[repr(C)]
 struct Alive {
     turns: AtomicU64,
-    /// What the event loop of the one of them that last waited waits for, see `Wait`.
+    /// What the event loop of the one of them that last waited waits for, see `waiting`.
     wait: AtomicU64,
 }
 
@@ -744,7 +744,10 @@ extern "C" fn before_wait(_: *mut c_void) {
     // SAFETY: the default loop, on the thread that runs it, in its prepare phase.
     let timeout = unsafe { uv_backend_timeout(uv_default_loop()) };
     let now = wall_ms();
-    publish_wait(if timeout < 0 { -now } else { now + f64::from(timeout) });
+    // libuv answers 0 while descriptors wait to be handed to the kernel, as
+    // they all do after `fork`, however long the wait then is. A loop that
+    // truly does not wait has `after_wait` take this back at once.
+    publish_wait(if timeout <= 0 { -now } else { now + f64::from(timeout) });
 }
 
 extern "C" fn after_wait(_: *mut c_void) {
