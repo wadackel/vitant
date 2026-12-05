@@ -416,10 +416,12 @@ const ANSWER_MS = 1000
  * scheduled, and that must not read as a mutant that never returns.
  *
  * The event loop records each of its turns where the addon is loaded (see
- * `heartbeat`); without it, only when this thread asks, which wakes it. It is
- * asked once it has used `ASK_CPU_MS` since it last said, or where its clock
- * ran out in a test's body, which each turn puts off: a loop that only waits
- * did not turn. Where it does not answer within `ANSWER_MS` it is not waiting.
+ * `heartbeat`), and otherwise only when this thread asks, which wakes it. It
+ * is asked, addon or not, once the process has used `ASK_CPU_MS` since the
+ * last record, which with the addon is a loop that is stuck or waits while
+ * other threads work, or where its clock ran out in a test's body, which each
+ * turn puts off: a loop that only waits did not turn. Where it does not
+ * answer within `ANSWER_MS` it is not waiting.
  */
 const watchdogSource = `
 const { workerData } = require('node:worker_threads')
@@ -591,7 +593,7 @@ interface Cloner {
   fork(lock: number, room?: Room): number
   /** What the copy `supervise` last waited for held that no other process shares, in bytes: the most it was seen to, or on macOS what it held as it ended. */
   heldPeak(): number
-  /** How the copy `supervise` last waited for ended where it was lost: `exited <code>`, `signal <number>` or `waitpid <error>`, each with `after <n> beats`, or `still`. */
+  /** How the copy `supervise` last waited for ended where it was lost: `exited <code>`, `signal <number>` or `waitpid <error>`, each with `after <n> beats`, `still` or `late`. */
   lostHow(): string
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
@@ -857,7 +859,7 @@ const HOST_STUCK_MS = 30_000
 /** How many copies one after another are given a file in a round. */
 const MAX_COPIES = 50
 
-/** How long a copy may go without a heartbeat while using no CPU time. */
+/** How long a copy may go without turning its event loop or waiting in it while using no CPU time. */
 const STUCK_MS = 3000
 
 type CopiedBy = 'copied before load' | 'copied while loading' | 'copied after load' | 'copied before a test'

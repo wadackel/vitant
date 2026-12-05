@@ -49,8 +49,11 @@ struct Beat {
     /// clock, its run has to have moved on, and how far each turn puts that off.
     deadline_ms: AtomicU64,
     body_ms: AtomicU64,
-    /// What the copy's event loop waits for, see `waiting`.
+    /// What the copy's event loop waits for, see `waiting`, written after
+    /// the rest of what is told of a wait and read before it.
     wait: AtomicU64,
+    /// The copy's CPU time as its loop began that wait, in milliseconds.
+    wait_cpu_ms: AtomicU64,
     /// 1 once the copy has written its verdict.
     done: AtomicU64,
     /// What the copy held that no other process shares as it ended, in
@@ -67,6 +70,7 @@ impl Beat {
         self.deadline_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.body_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.wait.store(0f64.to_bits(), Ordering::Relaxed);
+        self.wait_cpu_ms.store(0f64.to_bits(), Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         self.held.store(0f64.to_bits(), Ordering::Relaxed);
     }
@@ -190,7 +194,6 @@ pub fn fork(lock: i32, room: Option<Room>) -> Result<i32> {
     // that no other thread is needed and none is in the middle of anything
     // (see the runner); what follows in the copy is plain system calls.
     unsafe {
-        #[cfg(not(target_os = "linux"))]
         let copied_from = libc::getpid();
         let pid = libc::fork();
         if pid == 0 {
@@ -200,11 +203,18 @@ pub fn fork(lock: i32, room: Option<Room>) -> Result<i32> {
                 libc::_exit(70);
             }
             COPIED_AT.store(monotonic_ns(), Ordering::Relaxed);
+            COPIED_FROM.store(copied_from, Ordering::Relaxed);
             // A copy must not outlive the process that watches it.
             #[cfg(target_os = "linux")]
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // One gone before the call above sends no signal.
+                if libc::getppid() != copied_from {
+                    libc::_exit(1);
+                }
+            }
             #[cfg(not(target_os = "linux"))]
-            end_with(copied_from);
+            end_with();
             return Ok(0);
         }
         // Read before the next call replaces it.
@@ -393,8 +403,7 @@ fn started(pid: i32) -> Option<u64> {
     fields.nth(18)?.parse().ok()
 }
 
-/// The process this one is a copy of.
-#[cfg(not(target_os = "linux"))]
+/// The process this one is a copy of; 0 in one that is not a copy.
 static COPIED_FROM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[cfg(not(target_os = "linux"))]
@@ -408,17 +417,18 @@ extern "C" fn end_if_orphaned(_: libc::c_int) {
 }
 
 /// Has this process, a copy, end once the process it was copied from is
-/// gone. Only Linux has a call for that. A check the copy makes in its
-/// event loop is not made by one a mutant keeps in a loop, which is the copy
-/// that then runs for good on a core of its own, and a thread that looks
+/// gone. Only Linux has a call for that. Each turn of the copy's event loop
+/// checks (see `turned`), but not one a mutant keeps in a loop, which is the
+/// copy that then runs for good on a core of its own, and a thread that looks
 /// would be one more a copy of the copy is without: the kernel interrupts
-/// the copy on a timer instead, whatever it is doing.
+/// the copy after each second of processor time instead. A timer by the
+/// clock would wake a copy that waits, and that has Node fire its timers
+/// early, as `watch_loop` says; a copy that only waits for good outlives it.
 ///
 /// # Safety
 /// For the copy, straight after `fork`.
 #[cfg(not(target_os = "linux"))]
-unsafe fn end_with(copied_from: libc::pid_t) {
-    COPIED_FROM.store(copied_from, Ordering::Relaxed);
+unsafe fn end_with() {
     // SAFETY: plain system calls; the structures are plain numbers, valid
     // when zeroed, and a system call the signal cuts short is started again.
     unsafe {
@@ -426,10 +436,10 @@ unsafe fn end_with(copied_from: libc::pid_t) {
         action.sa_sigaction = end_if_orphaned as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGALRM, &action, ptr::null_mut());
+        libc::sigaction(libc::SIGVTALRM, &action, ptr::null_mut());
         let second = libc::timeval { tv_sec: 1, tv_usec: 0 };
         // A copy does not get the timer of the process it was copied from.
-        libc::setitimer(libc::ITIMER_REAL, &libc::itimerval { it_interval: second, it_value: second }, ptr::null_mut());
+        libc::setitimer(libc::ITIMER_VIRTUAL, &libc::itimerval { it_interval: second, it_value: second }, ptr::null_mut());
     }
 }
 
@@ -745,8 +755,9 @@ extern "C" fn before_wait(_: *mut c_void) {
     let timeout = unsafe { uv_backend_timeout(uv_default_loop()) };
     let now = wall_ms();
     // libuv answers 0 while descriptors wait to be handed to the kernel, as
-    // they all do after `fork`, however long the wait then is. A loop that
-    // truly does not wait has `after_wait` take this back at once.
+    // they all do after `fork` or once a child process or a socket is set
+    // up, however long the wait then is. A loop that truly does not wait has
+    // `after_wait` take this back at once.
     publish_wait(if timeout <= 0 { -now } else { now + f64::from(timeout) });
 }
 
@@ -755,30 +766,33 @@ extern "C" fn after_wait(_: *mut c_void) {
     publish_wait(0.0);
 }
 
-/// What an event loop that waits is known to wait for, as an `f64`: until
-/// the time by the clock it holds if above 0, or, below 0, since the time it
-/// holds less than 0 for whatever comes, with no timer due; 0 where it does
-/// not wait. A loop that waits is alive, but only as long as it waits: in the
-/// callbacks of what woke it nothing is recorded until they are over, so a
-/// copy stuck in one looks as if it still waited. A wait with no end is
-/// taken at its word for `stuck_ms` and then judged as any stretch.
-fn waiting(wait: f64, now: f64, stuck_ms: f64) -> bool {
-    if wait > 0.0 {
-        now < wait
-    } else {
-        wait < 0.0 && now < -wait + stuck_ms
-    }
+/// Whether a copy, whose loop's last word was `wait`, is waiting at `now`:
+/// until the time it holds where above 0. Where below 0, what ends the wait
+/// is not known, and it is taken at its word until `open_until`.
+fn waiting(wait: f64, now: f64, open_until: f64) -> bool {
+    if wait > 0.0 { now < wait } else { wait < 0.0 && now < open_until }
 }
 
+/// Tells what the event loop waits for, as an `f64`: until the time by the
+/// clock it holds if above 0, or, below 0, since the time it holds less than
+/// 0 for whatever comes, its end not known; 0 where it does not wait. A loop
+/// that waits is alive, but only as long as it waits: in the callbacks of what
+/// woke it nothing is recorded until they are over, so a copy stuck in one
+/// looks as if it still waited. Where it uses CPU time it does not wait, see
+/// `supervise`; a wait with no known end lasts at most until the copy's time
+/// is over, or `stuck_ms` where it has no such time, see `waiting`.
 fn publish_wait(wait: f64) {
     let role = ROLE.load(Ordering::Relaxed);
     if let (Some(shared), Some(seen)) = (supervised(role), seen()) {
         shared.deadline_ms.store(seen.clock.get(0).to_bits(), Ordering::Relaxed);
         shared.body_ms.store(seen.clock.get(1).to_bits(), Ordering::Relaxed);
-        shared.wait.store(wait.to_bits(), Ordering::Relaxed);
+        if wait != 0.0 {
+            shared.wait_cpu_ms.store(own_cpu_ms().to_bits(), Ordering::Relaxed);
+        }
+        shared.wait.store(wait.to_bits(), Ordering::Release);
     }
     if let Some(shared) = hosted(role) {
-        shared.wait.store(wait.to_bits(), Ordering::Relaxed);
+        shared.wait.store(wait.to_bits(), Ordering::Release);
     }
 }
 
@@ -802,6 +816,13 @@ fn turned(now: bool) {
         return;
     }
     TURNED_AT.store(at, Ordering::Relaxed);
+    // A copy whose watcher is gone has nobody to hand a verdict to, and one
+    // that runs a file nobody to end it.
+    let parent = COPIED_FROM.load(Ordering::Relaxed);
+    // SAFETY: plain system calls.
+    if parent != 0 && unsafe { libc::getppid() } != parent {
+        unsafe { libc::_exit(1) };
+    }
     let cpu = own_cpu_ms();
     let wall = wall_ms();
     seen.beat.set(0, cpu);
@@ -893,9 +914,10 @@ pub enum Ended {
     /// holds that much and then ends passes there.
     Memory,
     /// Without a verdict. It ended on its own, as it does once it is over
-    /// its time by the clock; or it sat without using CPU time or returning
-    /// to its event loop, as one waiting for a thread it does not have
-    /// would, and was stopped.
+    /// its time by the clock, or waited in its event loop past that time and
+    /// was stopped (`late`); or it sat without using CPU time, turning its
+    /// event loop or waiting in it, as one waiting for a thread it does not
+    /// have would, and was stopped (`still`).
     Lost,
 }
 
@@ -925,8 +947,8 @@ pub fn held_peak() -> f64 {
 
 /// How the copy `supervise` last waited for ended where it was `Lost`: the
 /// code it exited with, the signal that ended it or the error `waitpid`
-/// gave, each with how many heartbeats it had made, or `still` where it was
-/// stopped for sitting still.
+/// gave, each with how many heartbeats it had made, `still` where it was
+/// stopped for sitting still, or `late` where it waited past its time.
 static LOST_HOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 fn set_lost_how(how: String) {
@@ -1012,20 +1034,27 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             break Ended::Memory;
         }
         let now = wall_ms();
-        let waits = waiting(f64::from_bits(shared.wait.load(Ordering::Relaxed)), now, stuck_ms);
+        let wait = f64::from_bits(shared.wait.load(Ordering::Acquire));
+        let deadline = f64::from_bits(shared.deadline_ms.load(Ordering::Relaxed));
+        let body = f64::from_bits(shared.body_ms.load(Ordering::Relaxed));
+        let wait_cpu = f64::from_bits(shared.wait_cpu_ms.load(Ordering::Relaxed));
+        let cpu = cpu_ms(pid);
+        // One in the callbacks of what woke it uses CPU time, or, where it
+        // does not, is left to the clock its loop gave or to its time.
+        let in_wait = wait != 0.0 && cpu.is_none_or(|cpu| cpu - wait_cpu <= stuck_ms / 20.0);
+        let open_until = if deadline > 0.0 { deadline } else { -wait + stuck_ms };
+        let waits = in_wait && waiting(wait, now, open_until);
         // A copy over its time ends itself at its next turn, see `turned`; one
         // that waits is ended here as it would end had it woken. Where a test's
         // body runs that Vitest limits, each turn puts the time off, so a wait
         // there is not over it.
-        let deadline = f64::from_bits(shared.deadline_ms.load(Ordering::Relaxed));
-        let body = f64::from_bits(shared.body_ms.load(Ordering::Relaxed));
-        if waits && body == 0.0 && deadline > 0.0 && now > deadline {
+        if in_wait && (wait < 0.0 || now < wait) && body == 0.0 && deadline > 0.0 && now > deadline {
             stop(pid);
             set_lost_how("late".to_owned());
             break Ended::Lost;
         }
         // Without its CPU time the copy cannot be judged here; it ends itself by the clock.
-        let Some(cpu) = cpu_ms(pid) else { continue };
+        let Some(cpu) = cpu else { continue };
         let at_beat = f64::from_bits(shared.cpu_ms.load(Ordering::Relaxed));
         let limit = f64::from_bits(shared.limit_ms.load(Ordering::Relaxed));
         let floor = f64::from_bits(shared.floor_ms.load(Ordering::Relaxed));
@@ -1049,6 +1078,10 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
         }
     };
     PEAK.store(peak.to_bits(), Ordering::Relaxed);
+    // What it waited for is no longer this process's, which `host` reads.
+    if let Some(alive) = hosted(ROLE.load(Ordering::Relaxed)) {
+        alive.wait.store(0f64.to_bits(), Ordering::Release);
+    }
     Ok(ended)
 }
 
@@ -1078,6 +1111,7 @@ pub fn host(pid: i32, stuck_ms: f64) -> Result<i32> {
         // SAFETY: plain system call on a child of this process.
         let ended = unsafe { uninterrupted(|| libc::waitpid(pid, &mut status, libc::WNOHANG)) };
         if ended != 0 {
+            shared.wait.store(0f64.to_bits(), Ordering::Release);
             return Ok(if ended == pid && libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 });
         }
         // The end of a copy is seen within milliseconds: a worker hands it
@@ -1094,7 +1128,8 @@ pub fn host(pid: i32, stuck_ms: f64) -> Result<i32> {
         // Node's own threads use a little CPU time in a process that runs
         // nothing; a hundredth of the time it sat is not code of its running.
         let busy = matches!((now_cpu, cpu), (Some(now), Some(then)) if now - then > still_ms / 100.0);
-        if now_turns != turns || busy || has_child(pid) || waiting(f64::from_bits(shared.wait.load(Ordering::Relaxed)), wall_ms(), stuck_ms) {
+        let wait = f64::from_bits(shared.wait.load(Ordering::Acquire));
+        if now_turns != turns || busy || has_child(pid) || waiting(wait, wall_ms(), -wait + stuck_ms) {
             turns = now_turns;
             cpu = now_cpu;
             still_since = Instant::now();

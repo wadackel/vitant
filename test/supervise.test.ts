@@ -36,6 +36,14 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(waits('timer')).toBe('Done')
   }, 30_000)
 
+  it('leaves a copy alone within its time while it waits with no end libuv can give', () => {
+    expect(waits('unknown')).toBe('Done')
+  }, 30_000)
+
+  it('stops a copy that goes on in a callback past its time for its CPU time, not as one that waits', () => {
+    expect(waits('spins')).toBe('Blocked')
+  }, 30_000)
+
   it('stops a copy that waits past its time, as it would stop itself had it woken', () => {
     expect(waits('late')).toBe('Lost late')
   }, 30_000)
@@ -81,10 +89,13 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(host('idles')).toBe('-2')
   }, 30_000)
 
-  it('ends a copy whose process is gone, though the copy is in a loop', async () => {
+  it.each([
+    ['though the copy is in a loop', 'loops'],
+    ['though the copy uses next to no CPU time', 'turns'],
+  ])('ends a copy whose process is gone, %s', async (_, mode) => {
     const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vitant-orphan-')), 'pid')
     // Nothing of the copy's is waited for: it would hold a pipe open for as long as it lives.
-    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'orphan.mjs'), addon!, out], { stdio: 'ignore' })
+    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'orphan.mjs'), addon!, out, mode], { stdio: 'ignore' })
     const pid = Number(fs.readFileSync(out, 'utf8'))
     expect(pid).toBeGreaterThan(0)
     const alive = () => {
