@@ -11,6 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        target: [element-plus, freelens]
         job: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
@@ -28,11 +29,11 @@ jobs:
       - run: |
           pnpm install --frozen-lockfile
           pnpm build:native
-      - run: node bench/setup.ts element-plus > setup.log 2>&1 || { tail -n 80 setup.log; exit 1; }
-      - run: bench/debug/race.sh
+      - run: node bench/setup.ts ${{ matrix.target }} > setup.log 2>&1 || { tail -n 80 setup.log; exit 1; }
+      - run: ${{ matrix.target == 'freelens' && 'bench/debug/freelens.sh' || 'bench/debug/race.sh' }}
         timeout-minutes: 120
       - uses: actions/upload-artifact@v7.0.1
         if: ${{ always() }}
         with:
-          name: race-${{ matrix.job }}
+          name: race-${{ matrix.target }}-${{ matrix.job }}
           path: bench/debug/out

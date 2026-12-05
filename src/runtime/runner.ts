@@ -964,7 +964,8 @@ function timersNow(): unknown {
     if (timer._destroyed) { probeTimers.delete(timer); continue }
     list.push({ due: timer._idleStart !== undefined && timer._idleTimeout !== undefined && now !== undefined ? +(timer._idleStart + timer._idleTimeout - now).toFixed(2) : null, timeout: timer._idleTimeout, repeat: timer._repeat ?? null, load: loadTimers.includes(timer), frozen: frozen.some(([t]) => t === timer), fn: (timer._onTimeout?.name || '') + ':' + String(timer._onTimeout).replace(/\s+/g, ' ').slice(0, 90) })
   }
-  return { now, stood, aged, list }
+  const D = globalThis.Date as DateConstructor & { isFake?: boolean }
+  return { now, stood, aged, list, date: { fake: D.isFake === true, now: D.now(), iso: new D().toISOString(), perf: performance.now() } }
 }
 function probe(record: Record<string, unknown>): void {
   if (PROBE) emit({ type: 'probe', ...record, cloned, at: Date.now(), pid: process.pid })
