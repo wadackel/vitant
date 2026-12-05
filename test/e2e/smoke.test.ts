@@ -341,6 +341,35 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     expect(total(after)).toBe(total(before))
   }, 120_000)
 
+  // The file's tests leave a worker holding what a worker holds and 32 MB;
+  // with `mb * 4` a run of it holds 512 MB, far past its share of 300 MB.
+  it.skipIf(!addonTarget())('stop a run that holds past the room it was let in on, raise what the file needs, and make it again alone', () => {
+    const project = fixture('swell')
+    const report = reportPath('swell')
+    const cli = tool(['--root', project, '--report', report, '--max-workers', '2', '--memory-mb', '600'])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const session = path.join(project, 'node_modules/.vitant/session')
+    const records = fs
+      .readdirSync(path.join(session, 'results'))
+      .flatMap((name) => fs.readFileSync(path.join(session, 'results', name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; mutant?: number; memory?: boolean; stopped?: boolean; bytes?: number; quiet?: boolean; verdict?: string })
+    const share = 300 * 1024 * 1024
+    const stopped = records.filter((record) => record.type === 'plain' && record.memory)
+    expect(stopped).toHaveLength(1)
+    expect(records.filter((record) => record.type === 'held' && record.stopped && record.bytes! >= share)).toHaveLength(1)
+    const kept = fs.readdirSync(path.join(session, 'held')).map((name) => Number(fs.readFileSync(path.join(session, 'held', name), 'utf8')))
+    expect(kept.filter((bytes) => bytes >= share)).toHaveLength(1)
+    expect(records.filter((record) => record.type === 'whole' && record.mutant === stopped[0].mutant && record.quiet && record.verdict === 'failed').length).toBeGreaterThan(0)
+    expect(statuses(JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult)).toEqual([
+      '2:44 {} Killed',
+      '3:20 {} Killed',
+      '3:30 mb * 4 Killed',
+      '3:40 () => undefined Survived',
+      '3:59 1024 / 1024 Survived',
+    ])
+  }, 120_000)
+
   // With `step--` the loop of `hoard.ts` keeps 192 MB until the copy's run
   // of the file times out; other runs hold next to nothing.
   it.skipIf(!addonTarget())('do not count what a copy held in a run that timed out toward the room the file needs', () => {

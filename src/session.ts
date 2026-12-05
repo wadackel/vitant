@@ -1,6 +1,7 @@
 // Files the main process and the test workers share. Workers are separate
 // processes, so everything they exchange goes through this directory.
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { types } from 'node:util'
@@ -23,6 +24,8 @@ export interface SessionConfig {
   recycleHeapBytes: number
   /** The most the whole-file runs in copies may be expected to hold together, in bytes; 0 for what the machine has available. */
   memoryBytes: number
+  /** What one of as many runs at once as there are workers may hold of the machine's memory, see `residentBound`. */
+  memoryShareBytes: number
   /** In the first round, tests faster than this run their mutants right away. */
   cheapMs: number
   /** A mutant run may execute `baselineLoops * loopFactor + loopSlack` guarded loop iterations. */
@@ -521,6 +524,35 @@ export function sessionPaths(dir: string) {
  */
 export function roomSpare(totalBytes: number, main: MainMemory): number {
   return totalBytes / 16 + Math.max(0, main.peak - main.now)
+}
+
+/**
+ * The most memory a run of a whole file may hold before it is stopped and
+ * made again alone. Four times what the file's processes were seen to hold,
+ * and a gigabyte, bounds a runaway mutant; but where that is more than the
+ * run was let in on, runs let in on too little grow past the machine
+ * together. Four runs of ComfyUI's `AgentPanelRoot.test.ts`, let in on
+ * 2.4 GB, held 3.5 GB each and took a 16 GB runner.
+ */
+export function residentBound(run: { seen: number; need: number; share: number }): number {
+  return Math.min(run.seen * 4 + 1024 ** 3, Math.max(run.need * 1.25, run.share))
+}
+
+/** Where the most a run of `file` was seen to hold is kept, see `RoundPlan`'s room. */
+export function heldFile(dir: string, file: string): string {
+  return path.join(dir, createHash('sha1').update(file).digest('hex').slice(0, 16))
+}
+
+/** Raises what a run of `file` is taken to need to `bytes`, where that is more than was kept. */
+export function noteHeld(dir: string, file: string, bytes: number): void {
+  const named = heldFile(dir, file)
+  let kept = 0
+  try {
+    kept = Number(fs.readFileSync(named, 'utf8')) || 0
+  } catch {}
+  if (bytes <= kept) return
+  fs.writeFileSync(`${named}.${process.pid}`, String(bytes))
+  fs.renameSync(`${named}.${process.pid}`, named)
 }
 
 export interface MainMemory {

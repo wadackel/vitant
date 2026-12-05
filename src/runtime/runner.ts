@@ -22,6 +22,7 @@ import {
   readGlobalBinding,
   HOOK_GLOBAL,
   type HookObserver,
+  heldFile,
   type MainMemory,
   MUTANT_KILLED,
   MUTANT_PENDING,
@@ -31,6 +32,8 @@ import {
   type RoundPlan,
   type WholeJob,
   type Runtime,
+  noteHeld,
+  residentBound,
   roomSpare,
   type SessionConfig,
   sessionPaths,
@@ -487,7 +490,7 @@ for (;;) {
     // A run with no mutant on that what a try left made endless is stopped as such.
     const cold = mutant[1] === 2
     const by = clock ? 'clock' : memory ? 'memory' : 'cpu'
-    fs.appendFileSync(workerData.resultsPath, JSON.stringify({ type: 'stall', id, mutant: stalled, cold, whole: mutant[1] === 1, by, at: Date.now(), pid: process.pid }) + String.fromCharCode(10))
+    fs.appendFileSync(workerData.resultsPath, JSON.stringify({ type: 'stall', id, mutant: stalled, cold, whole: mutant[1] === 1, by, rss: memory ? process.memoryUsage.rss() : undefined, at: Date.now(), pid: process.pid }) + String.fromCharCode(10))
     // In a whole-file run the stall is the verdict. Either way it must not
     // replace what another worker has already found out.
     const current = new Uint8Array(1)
@@ -1428,29 +1431,24 @@ function hardLimitMs(run: { baselineMs: number }): number {
  * measured, and for a file that takes most of its memory while it loads,
  * what this process holds stands in.
  */
-function residentLimitOf(job: { fileRss: number; roomy?: boolean }): number {
+function residentLimitOf(job: { fileRss: number; roomy?: boolean }, file: string): number {
   // Made alone with the machine's memory to hold: the suite has no limit of its own, and
   // past three quarters of the machine's it is the machine that is at stake.
   if (job.roomy) return os.totalmem() * 0.75
-  return Math.max(job.fileRss, process.memoryUsage.rss()) * 4 + 1024 ** 3
+  return residentBound({
+    seen: Math.max(job.fileRss, process.memoryUsage.rss()),
+    need: Math.max(heldBefore(file), job.fileRss),
+    share: config.memoryShareBytes,
+  })
 }
 
-const heldPath = (file: string): string => path.join(paths.held, createHash('sha1').update(file).digest('hex').slice(0, 16))
-
-/** The most a whole-file run of the file in a copy has been seen to hold that no other process shares, or 0. */
+/** The most a whole-file run of the file has been seen to hold that no other process shares, or 0. */
 function heldBefore(file: string): number {
   try {
-    return Number(fs.readFileSync(heldPath(file), 'utf8')) || 0
+    return Number(fs.readFileSync(heldFile(paths.held, file), 'utf8')) || 0
   } catch {
     return 0
   }
-}
-
-function noteHeld(file: string, bytes: number): void {
-  if (bytes <= heldBefore(file)) return
-  const named = heldPath(file)
-  fs.writeFileSync(`${named}.${process.pid}`, String(bytes))
-  fs.renameSync(`${named}.${process.pid}`, named)
 }
 
 /** What the main process last wrote it holds; nothing before it has written. */
@@ -2315,7 +2313,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // event loop and never ends stops itself by the clock, and one that
       // waits is stopped by it, see `turned` and `supervise` in the addon.
       const copiedAt = preciseNow()
-      const ended = cloner!.supervise(pid, STUCK_MS, job.control || job.calm ? 0 : residentLimitOf(job))
+      const limit = job.control || job.calm ? 0 : residentLimitOf(job, this.wholeFile!)
+      const ended = cloner!.supervise(pid, STUCK_MS, limit)
       // It may have waited for another process of the file; once two copies
       // have, the main process makes the file's runs one after another, see `runsInLine`.
       if (cloner!.polled()) emit({ type: 'polling', file: this.wholeFile })
@@ -2325,7 +2324,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // looped for 12 s held 3.76 GB where no other held 0.5 GB, and every
       // later process for the file waited for room for that much.
       if (ended === cloner!.Ended.Done && !ranOutThere()) {
-        noteHeld(this.wholeFile!, cloner!.heldPeak())
+        noteHeld(paths.held, this.wholeFile!, cloner!.heldPeak())
         emit({ type: 'held', file: this.wholeFile, bytes: cloner!.heldPeak() })
       }
       if (copiedAt - asked >= 100) emit({ type: 'room', file: this.wholeFile, mutant: job.mutant, need: room.need, ms: copiedAt - asked })
@@ -2354,7 +2353,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         })
       } else if (ended === cloner!.Ended.Memory) {
         // The suite sets no limit on memory: a run that holds this much and
-        // then ends passes there. It is made again alone, with the machine's memory to hold.
+        // then ends passes there. It is made again alone, with the machine's
+        // memory to hold, and the file's other runs are let in on at least the
+        // limit it went past: on macOS what a copy held is read only as it ends.
+        const reached = Math.max(cloner!.heldPeak(), limit)
+        noteHeld(paths.held, this.wholeFile!, reached)
+        emit({ type: 'held', file: this.wholeFile, bytes: reached, stopped: true })
         emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant, memory: true })
       } else if (ended === cloner!.Ended.Lost) {
         // The copy ended without a verdict, by this process's hand or its
@@ -2681,7 +2685,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeBodies = 0
       wallDeadline[1] = 0
       this.clockOn()
-      residentLimit[0] = cloned || job.control || job.calm ? 0 : residentLimitOf(job)
+      // The two halves of a pair take no room, so as to start together, and hold what any other run of the file does.
+      residentLimit[0] = cloned || (job.control && !job.pair) || job.calm ? 0 : residentLimitOf(job, this.wholeFile!)
       // A count of iterations says a loop is long, not that it does not
       // end: a mutant can send a loop over a few million elements that it
       // is through with in milliseconds, and the suite passes. Here, where

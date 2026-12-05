@@ -39,6 +39,7 @@ import {
   type SessionConfig,
   channelWatch,
   globalBinding,
+  noteHeld,
   noteMainMemory,
   relative,
   sessionPaths,
@@ -393,6 +394,8 @@ interface StallRecord {
   whole?: boolean
   /** What ran out: time on the processor, memory, or time by the clock. */
   by?: 'cpu' | 'memory' | 'clock'
+  /** For memory, what the process held when it was stopped. */
+  rss?: number
 }
 
 /** Outcome of running a whole file with a mutant always on, see `RoundPlan.whole`. */
@@ -2492,6 +2495,8 @@ function writeSession(
     timeoutMs: options.timeoutMs,
     recycleHeapBytes: options.recycleHeapMb * 1024 * 1024,
     memoryBytes: options.memoryMb * 1024 * 1024,
+    // A quarter of the machine is left to the main process, the processes the runs are copied from and the system.
+    memoryShareBytes: (options.memoryMb > 0 ? options.memoryMb * 1024 * 1024 : os.totalmem() * 0.75) / options.maxWorkers,
     cheapMs: options.cheapMs,
     loopFactor: options.loopFactor,
     loopSlack: options.loopSlack,
@@ -3466,6 +3471,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
       const stoppedForMemory = (mutant: number, file: string) =>
         stops.some((record) => record.mutant === mutant && record.by === 'memory' && (record.id === '' || status.tests.get(record.id)?.file === file))
+      // A worker started for a run says what it held as it was stopped; the file's other runs are let in on that.
+      for (const job of planned) {
+        const stop = stops.findLast((record) => record.mutant === job.mutant && record.by === 'memory' && record.rss !== undefined && (record.id === '' || status.tests.get(record.id)?.file === job.file))
+        if (stop) noteHeld(paths.held, job.file, stop.rss!)
+      }
       // A whole-file run that blocks is stopped by the watchdog, which marks
       // the mutant and kills the worker before it can write its verdict.
       const total = (entry?: WholeState) => entry?.runs ?? 0
