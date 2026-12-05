@@ -421,7 +421,8 @@ extern "C" fn end_if_orphaned(_: libc::c_int) {
 /// checks (see `turned`), but not one a mutant keeps in a loop, which is the
 /// copy that then runs for good on a core of its own, and a thread that looks
 /// would be one more a copy of the copy is without: the kernel interrupts
-/// the copy after each second of processor time instead. A timer by the
+/// the copy after each second of user processor time instead, which a
+/// loop of system calls uses little of. A timer by the
 /// clock would wake a copy that waits, and that has Node fire its timers
 /// early, as `watch_loop` says; a copy that only waits for good outlives it.
 ///
