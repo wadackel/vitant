@@ -2508,7 +2508,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return
       }
       forkLock ??= fs.openSync(paths.config, 'r')
-      const self = process.pid
       const ranMs = preciseNow() - this.testsFrom
       const first = handedAs
       freeze()
