@@ -2043,8 +2043,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.startedAtLoad = addon ? startedNow() : undefined
       const jobs = plan?.whole[file] ?? []
       // Before anything of the file runs here, loading it included.
-      if (plan?.quiet) await alone(plan.together?.includes(file) ? file : '')
-      else if (plan?.exclusive.includes(file)) await alone(file)
+      if (plan?.quiet && !plan.together?.includes(file)) await alone('')
+      else if (plan?.together?.includes(file) || plan?.exclusive.includes(file)) await alone(file)
       const plain = jobs.find((job) => job.plain && this.open(job) && claim(`whole.${job.id}`))
       this.hostsTries = !plain && this.triesHere(file)
       this.forRuns = false

@@ -87,9 +87,11 @@ export interface RoundPlan {
   /** The round is of runs made one at a time with nothing else running, see `WholeJob.quiet`. */
   quiet: boolean
   /**
-   * In such a round, the files whose runs are made next to other files'
-   * runs, one of each file at a time: every file but those whose runs have
-   * got in each other's way, unless `--strict`.
+   * The files whose runs are made with nothing else of the file running,
+   * next to other files' runs, one of each file at a time. In such a round,
+   * every file but those whose runs have got in each other's way, unless
+   * `--strict`; in any other round, the files that have only such runs to
+   * make in it.
    */
   together?: string[]
   /** Test files that one worker has to itself in the round, as every file has in the first. */

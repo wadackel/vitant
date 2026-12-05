@@ -204,6 +204,47 @@ describe('a test that, with its file to itself, does not reach the mutant it is 
   })
 })
 
+describe('a run made with nothing else of its file running, while other files have work left', () => {
+  // As es-toolkit's `deburr` loop, which timed out while its file loaded
+  // and waited three rounds for the run that confirms it, until nothing
+  // else was left.
+  const busy = `${others[0]}:busy`
+  const elsewhere = probe(others[0], busy, { sites: [1], covered: [1] })
+  const plan = (records: SessionRecord[]) =>
+    planRound(inspect(records), new Uint8Array([0, 0]), [loading, ...others], new Map(), [0, 1], [0, 0]).plan
+  const kinds = (jobs: { calm?: boolean; quiet?: boolean; mutant: number }[] = []) =>
+    jobs.map((job) => (job.calm ? 'calm' : job.quiet ? job.mutant : `beside ${job.mutant}`))
+
+  it('goes beside them, one of the file at a time, with its runs with no mutant on', () => {
+    const next = plan([...history(), ...requested(), elsewhere])
+    expect(next.quiet).toBe(false)
+    expect(next.tests[busy]?.mutants).toEqual([1])
+    expect(kinds(next.whole[loading])).toEqual(['calm', 'calm', 0, 'calm'])
+    expect(next.together).toEqual([loading])
+  })
+
+  it('waits while its file has other work in the round', () => {
+    const next = plan([...history(), ...requested(), elsewhere, probe(loading, `${loading}:busy`, { sites: [1], covered: [1] })])
+    expect(next.tests[`${loading}:busy`]?.mutants).toEqual([1])
+    expect(next.whole[loading]).toBeUndefined()
+    expect(next.together ?? []).toEqual([])
+  })
+
+  it('waits while a test is still to try the mutant with its file to itself', () => {
+    const next = plan([...history(), elsewhere])
+    expect(next.tests[busy]?.mutants).toEqual([1])
+    expect(next.whole[loading]).toBeUndefined()
+  })
+
+  it('is planned as before once nothing else is left', () => {
+    const done = probe(others[0], busy, { sites: [1], covered: [1], mode: 'planned', survived: [1], attempts: 1, at: 6 })
+    const passed = others.map((file) => ({ type: 'whole', file, mutant: 1, verdict: 'passed', by: 'started', at: 7 }) as SessionRecord)
+    const next = plan([...history(), ...requested(), elsewhere, done, ...passed])
+    expect(next.quiet).toBe(true)
+    expect(kinds(next.whole[loading])).toEqual(['calm', 'calm', 0, 'calm'])
+  })
+})
+
 describe('runs of a file that failed in a different test each time', () => {
   const file = '/project/text.test.ts'
   const [t1, t2, t3] = ['t1', 't2', 't3']

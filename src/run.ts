@@ -1472,31 +1472,32 @@ type Planned = {
  * comes last and in rounds of its own, one kind at a time: first the tests
  * that failed try the mutant, each file with one worker to itself, which is
  * what makes what they find count; then, for what is still open, a run of
- * the file with nothing else running.
+ * the file with nothing else running. Unless `--strict`, that run goes
+ * beside other files' runs as soon as its file and its mutant have nothing
+ * else left to them.
  */
 export function planRound(...given: [ReturnType<typeof inspect>, Uint8Array, string[], Map<number, Set<string>>, ArrayLike<number>, ArrayLike<number>]): Planned {
   besideOnly.clear()
-  const usual = planPhase(...given, false)
   // With `--led` what these rounds settle is left at that, unconfirmed: the
   // tries made with a file to itself one after another were a quarter of a
   // run of rea's `ExecFileOutput.ts`.
-  if (takeLeads && !fastLeads) return usual
-  return usual.workByFile.size > 0 ? usual : planPhase(...given, true)
+  if (takeLeads && !fastLeads) return planPhase(...given, false)
+  const [status, state, , , siteOf] = given
+  let held: Set<number> | undefined
+  if (!strictQuiet) {
+    const { remaining, trials, alternatives } = chooseTries(status, state, siteOf, true)
+    held = new Set([...[...remaining.values()].flat(), ...trials.map(({ mutant }) => mutant), ...alternatives.map(({ mutant }) => mutant)])
+  }
+  const usual = planPhase(...given, false, held)
+  return usual.workByFile.size > 0 ? usual : planPhase(...given, true, held)
 }
 
-function planPhase(
-  status: ReturnType<typeof inspect>,
-  state: Uint8Array,
-  files: string[],
-  /** Per mutant, the tests that detected it in an earlier run. */
-  killers: Map<number, Set<string>>,
-  /** Per mutant, its site. */
-  siteOf: ArrayLike<number>,
-  /** Per mutant, a number for the source file it is in. */
-  sourceOf: ArrayLike<number>,
-  /** Nothing else is left to do: the round is for what settles failures that settled nothing. */
-  settling: boolean,
-): Planned {
+/**
+ * What the tests of a round are to try: per test the mutants left to it,
+ * per mutant the tests that may try it first, the tests that have their one
+ * run in a copy, and the tests asked for a witness of a failure while loading.
+ */
+function chooseTries(status: ReturnType<typeof inspect>, state: Uint8Array, siteOf: ArrayLike<number>, settling: boolean) {
   // A mutant whose runs of a file failed without settling anything is back
   // among the pending ones for one purpose: the tests that failed are to
   // try it. Given to every test that reaches it, one test a round, it would
@@ -1630,6 +1631,30 @@ function planPhase(
       else candidates.set(mutant, [id])
     }
   }
+  return { remaining, candidates, trials, alternatives }
+}
+
+function planPhase(
+  status: ReturnType<typeof inspect>,
+  state: Uint8Array,
+  files: string[],
+  /** Per mutant, the tests that detected it in an earlier run. */
+  killers: Map<number, Set<string>>,
+  /** Per mutant, its site. */
+  siteOf: ArrayLike<number>,
+  /** Per mutant, a number for the source file it is in. */
+  sourceOf: ArrayLike<number>,
+  /** Nothing else is left to do: the round is for what settles failures that settled nothing. */
+  settling: boolean,
+  /**
+   * The mutants a test is still to try with its file to itself, to settle a
+   * failure. The run of any other mutant made with nothing else of its file
+   * running goes beside the round's other runs where its file has none;
+   * without this set, every such run waits for a round of its own.
+   */
+  held?: ReadonlySet<number>,
+): Planned {
+  const { remaining, candidates, trials, alternatives } = chooseTries(status, state, siteOf, settling)
   // While any of those first tries is still open, only they are planned.
   const picks = new Map<string, number[]>()
   for (const [mutant, ids] of candidates) {
@@ -2167,46 +2192,46 @@ function planPhase(
   // The two runs of a pair wait for each other, each holding a worker, which takes two.
   // Every file of such a round has one worker, see the main loop.
   plan.settling = settling && workByFile.size > 0
+  // Runs with no mutant on, as alone as the runs of a file made with nothing
+  // else of it running and among them: two before the first, one after every
+  // six and one at the end. One such run passes one time in five for a test
+  // that fails four times in five when left alone; a test is left out once
+  // any of them fails in it.
+  const calmAround = (file: string) => {
+    const list = plan.whole[file]
+    const calm = (): WholeJob => ({
+      id: jobs++,
+      mutant: -1,
+      ignore: failing.get(file) ?? [],
+      fileMs: fileMs.get(file) ?? 0,
+      fileLoops: fileLoops.get(file) ?? 0,
+      fileRss: fileRss.get(file) ?? 0,
+      stalled: false,
+      control: true,
+      quiet: true,
+      calm: true,
+      site: -1,
+      early: status.sharing.has(file) || !status.staticSites.has(file),
+      plain: status.uncopied.has(file),
+    })
+    const mixed: WholeJob[] = [calm(), calm()]
+    list.forEach((job, index) => {
+      mixed.push(job)
+      if ((index + 1) % 6 === 0 && index + 1 < list.length) mixed.push(calm())
+    })
+    mixed.push(calm())
+    addWork(file, 0, 0, mixed.length - list.length)
+    plan.whole[file] = mixed
+  }
+  // A failure made this way in the test of the one before settles a
+  // mutant, so one file each, the cheapest, and another only once that one
+  // has passed or failed in no one test twice.
+  quietJobs.sort((a, b) => (fileMs.get(a[1]) ?? 0) - (fileMs.get(b[1]) ?? 0))
+  const quietIn = new Map<number, string>()
+  for (const [mutant, file] of quietJobs) if (!quietIn.has(mutant) && !status.restless.has(file)) quietIn.set(mutant, file)
   if (settling && workByFile.size === 0 && Object.keys(plan.whole).length === 0) {
-    // A failure made this way in the test of the one before settles a
-    // mutant, so one file each, the cheapest, and another only once that one
-    // has passed or failed in no one test twice.
-    quietJobs.sort((a, b) => (fileMs.get(a[1]) ?? 0) - (fileMs.get(b[1]) ?? 0))
-    const asked = new Set<number>()
-    for (const [mutant, file] of quietJobs) {
-      if (asked.has(mutant) || status.restless.has(file)) continue
-      asked.add(mutant)
-      wholeJob(mutant, file, false, true)
-    }
-    // Among them runs with no mutant on, as alone as they are: two before
-    // the first of a file, one after every six and one at the end. One such
-    // run passes one time in five for a test that fails four times in five
-    // when left alone; a test is left out once any of them fails in it.
-    for (const [file, list] of Object.entries(plan.whole)) {
-      const calm = (): WholeJob => ({
-        id: jobs++,
-        mutant: -1,
-        ignore: failing.get(file) ?? [],
-        fileMs: fileMs.get(file) ?? 0,
-        fileLoops: fileLoops.get(file) ?? 0,
-        fileRss: fileRss.get(file) ?? 0,
-        stalled: false,
-        control: true,
-        quiet: true,
-        calm: true,
-        site: -1,
-        early: status.sharing.has(file) || !status.staticSites.has(file),
-        plain: status.uncopied.has(file),
-      })
-      const mixed: WholeJob[] = [calm(), calm()]
-      list.forEach((job, index) => {
-        mixed.push(job)
-        if ((index + 1) % 6 === 0 && index + 1 < list.length) mixed.push(calm())
-      })
-      mixed.push(calm())
-      addWork(file, 0, 0, mixed.length - list.length)
-      plan.whole[file] = mixed
-    }
+    for (const [mutant, file] of quietIn) wholeJob(mutant, file, false, true)
+    for (const file of Object.keys(plan.whole)) calmAround(file)
     plan.quiet = Object.keys(plan.whole).length > 0
     // What two files can do to each other in a plain run they do here too,
     // and a busy machine is what the runs that pass with no mutant on are
@@ -2214,6 +2239,23 @@ function planPhase(
     // for the machine to themselves, every other file goes beside them.
     plan.together = strictQuiet ? [] : Object.keys(plan.whole).filter((file) => !status.exclusive.has(file))
     if (plan.quiet) return { plan, workByFile, alternatives }
+  } else if (held && workByFile.size > 0) {
+    // Beside other files' runs, the rule a round of such runs keeps to, they
+    // need not wait for the round in which nothing else is left: es-toolkit's
+    // `deburr` loop waited three rounds for its second run of 10 s. Only in a
+    // file with nothing else to do in the round, since one run of the file
+    // at a time holds up every other there, and not for a mutant a test is
+    // still to try with its file to itself: what that try finds settles the
+    // failure, where a run made first that passed would leave it to chance.
+    const busy = new Set([...workByFile.keys(), ...Object.keys(plan.whole), ...(workers < 2 ? [] : status.pairWanted)])
+    const lined = new Set<string>()
+    for (const [mutant, file] of quietIn) {
+      if (held.has(mutant) || busy.has(file) || status.exclusive.has(file)) continue
+      wholeJob(mutant, file, false, true)
+      if (plan.whole[file]) lined.add(file)
+    }
+    for (const file of lined) calmAround(file)
+    plan.together = [...lined]
   }
   for (const file of workers < 2 ? [] : status.pairWanted) {
     for (let i = 0; i < 2; i++) {
@@ -3617,11 +3659,12 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // Starting one costs about as much as a second of such runs.
         const worth = Math.ceil((work.wholeRuns * (work.wholeMs / 2 + 10)) / 1000)
         // The runs of a file that is run one process at a time stand in one
-        // line whatever is done; more workers for it would hold a place each
-        // while they wait their turn.
+        // line whatever is done, as do those made with nothing else of the
+        // file running; more workers for it would hold a place each while
+        // they wait their turn.
         // A test trying a mutant in a copy is to have its file to itself, as one trying it in a worker has.
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined)
-        const serial = status.exclusive.has(spec.moduleId) || trialing
+        const serial = status.exclusive.has(spec.moduleId) || trialing || (next.plan.together?.includes(spec.moduleId) ?? false)
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns
