@@ -376,3 +376,34 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     ])
   }, 120_000)
 })
+
+describe('copies of a file that adds and removes a listener of a signal', () => {
+  // Node puts back a signal's default action once its last listener is gone,
+  // as signal-exit does to SIGVTALRM and others; the run that spins outlasts
+  // a second of processor time, after which the timer that has a copy end
+  // with its parent goes off.
+  it.skipIf(!addonTarget())('run to their end in the copies', () => {
+    const project = fixture('signals')
+    const report = reportPath('signals')
+    const cli = tool(['--root', project, '--report', report])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const results = path.join(project, 'node_modules/.vitant/session/results')
+    const records = fs
+      .readdirSync(results)
+      .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; by?: string; ms?: number; lost?: string })
+    expect(records.filter((record) => record.type === 'whole' && record.by?.startsWith('copied') && record.ms! > 1000).length).toBeGreaterThan(0)
+    expect(records.filter((record) => record.type === 'plain')).toEqual([])
+    expect(records.filter((record) => record.type === 'whole' && record.by === 'started')).toEqual([])
+    const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
+    expect(run.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)).toEqual([
+      '2:41 {} Killed',
+      '3:14 Date.now() - ms Killed',
+      '5:9 Date.now() <= end Survived',
+      '5:9 Date.now() >= end Killed',
+      '5:9 false Killed',
+      '5:27 turns-- Killed',
+    ])
+  }, 120_000)
+})
