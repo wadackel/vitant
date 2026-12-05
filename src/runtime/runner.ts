@@ -948,6 +948,28 @@ function stoodStill(ms: number): void {
   for (const timer of loadTimers) if (!timer._destroyed && timer._idleStart !== undefined) timer._idleStart += by
 }
 
+const PROBE = process.env.VITANT_PROBE_TEST
+const probeTimers = new Set<LoadTimer & { _repeat?: number | null; _onTimeout?: { name?: string; toString(): string } }>()
+if (PROBE) createHook({ init(_id, type, _trigger, resource) { if (type === 'Timeout') probeTimers.add(resource as never) } }).enable()
+function probeNow(): number | undefined {
+  const probe = realSetTimeout(() => {}, 0) as unknown as LoadTimer
+  const now = probe._idleStart
+  clearTimeout(probe as unknown as NodeJS.Timeout)
+  return now
+}
+function timersNow(): unknown {
+  const now = probeNow()
+  const list = []
+  for (const timer of probeTimers) {
+    if (timer._destroyed) { probeTimers.delete(timer); continue }
+    list.push({ due: timer._idleStart !== undefined && timer._idleTimeout !== undefined && now !== undefined ? +(timer._idleStart + timer._idleTimeout - now).toFixed(2) : null, timeout: timer._idleTimeout, repeat: timer._repeat ?? null, load: loadTimers.includes(timer), frozen: frozen.some(([t]) => t === timer), fn: (timer._onTimeout?.name || '') + ':' + String(timer._onTimeout).replace(/\s+/g, ' ').slice(0, 90) })
+  }
+  return { now, stood, aged, list }
+}
+function probe(record: Record<string, unknown>): void {
+  if (PROBE) emit({ type: 'probe', ...record, cloned, at: Date.now(), pid: process.pid })
+}
+
 /** Timers set while the file loaded, put off for now, with what was left of each when they were. */
 let frozen: [LoadTimer, number][] = []
 /** When `freeze` stopped the clocks of `standClocks`. */
@@ -981,6 +1003,7 @@ function freeze(): void {
  * `_repeat`.
  */
 function thaw(): void {
+  probe({ phase: 'thaw', frozenMs: preciseNow() - frozenAt, frozen: frozen.map(([timer, left]) => ({ left, repeat: (timer as { _repeat?: number })._repeat ?? null, destroyed: !!timer._destroyed })), timers: timersNow() })
   stood += Math.round(preciseNow() - frozenAt)
   for (const [timer, left] of frozen) {
     if (timer._destroyed) continue
@@ -2705,6 +2728,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.releaseAfterEach()
       await this.turnAfterLeft()
       await super.onBeforeRunTask?.(test)
+      if (PROBE && test.name.includes(PROBE)) probe({ phase: 'start', test: test.name, whole: this.whole ? { mutant: this.whole.mutant, by: this.wholeBy } : null, mutant: runtime.a, walking: !!this.walking, timers: timersNow() })
       if (this.walking) {
         const jobs = this.walking.get(test.id)
         this.walking.delete(test.id)
@@ -3120,6 +3144,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
 
     async onAfterRunTask(test: TaskLike): Promise<void> {
       await super.onAfterRunTask?.(test)
+      if (PROBE && test.name.includes(PROBE)) probe({ phase: 'end', test: test.name, state: test.result?.state, error: firstError(test), whole: this.whole ? { mutant: this.whole.mutant, by: this.wholeBy } : null, mutant: runtime.a, timers: timersNow() })
       if (this.walking) {
         if (test.result?.state === 'fail') this.walkFailed = true
         return
