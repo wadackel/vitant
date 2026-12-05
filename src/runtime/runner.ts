@@ -1898,6 +1898,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // one file of vue took eighteen rounds that way. Not without end,
         // for a copy that ends so having got nowhere.
         if (ended === RECYCLED && copies < MAX_COPIES) continue
+        if (ended === RECYCLED) emit({ type: 'cap', file, copies, by: 'handed' })
         if (ended !== 0 && ended !== RECYCLED) {
           // A copy can end over what a worker started for the file would not
           // meet, a thread it does not have for one. One that a mutant
@@ -1979,6 +1980,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // Another worker's copy of the file may have started a child process or a thread meanwhile.
         if (ended === RECYCLED && claimed(`reload.${index}`)) cloner!.exit(RECYCLED)
         if (ended === RECYCLED && copies < MAX_COPIES) continue
+        if (ended === RECYCLED) emit({ type: 'cap', file: this.wholeFile, copies, by: 'tries' })
         // The process that handed this one the file is told what it would have been told by a copy that loaded it.
         if (ended === 0 || ended === RECYCLED) cloner!.exit(0)
         if (ended === RELOAD) cloner!.exit(RECYCLED)
@@ -2536,7 +2538,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         copies += madeBy(pid)
         // Past the test's tries, the next copy goes on from where the file loaded, as one would have without this.
         if (ended === RECYCLED && copies < MAX_COPIES && untaken(test.id) && !claimed(`reload.${index}`)) continue
-        emit({ type: 'anchor', file, test: test.id, copies: copies - first + 1, ms: ranMs })
+        emit({ type: 'anchor', file, test: test.id, copies: copies - first + 1, ms: ranMs, ...(ended === RECYCLED && copies >= MAX_COPIES ? { cap: true } : {}) })
         // Counted with the copies of the process this one was copied from, the file's copies in the round stay within `MAX_COPIES`.
         if (copies > first) fs.writeFileSync(madePath(process.pid), String(copies - first))
         // The process this one was copied from is told what it would have been told by the last copy.

@@ -716,9 +716,12 @@ export type SessionRecord = (
    * A process that ran the tests of a file it replays up to one that a
    * process cannot run twice, to copy itself there for that test's tries:
    * why it made no copy, or how many it made and how long it had run the
-   * tests before (`ms`), see `anchor` in `src/runtime/runner.ts`.
+   * tests before (`ms`), and whether the copies reached `MAX_COPIES`
+   * (`cap`), see `anchor` in `src/runtime/runner.ts`.
    */
-  | { type: 'anchor'; file: string; test: string; why?: string; held?: [string, number][]; copies?: number; ms?: number }
+  | { type: 'anchor'; file: string; test: string; why?: string; held?: [string, number][]; copies?: number; ms?: number; cap?: boolean }
+  /** Copies one after another of a file reached `MAX_COPIES` in `src/runtime/runner.ts`, and the rest of the file was left to the next round. */
+  | { type: 'cap'; file: string; copies: number; by: 'handed' | 'tries' }
   | ApartRecord
   | CalmRecord
   | { type: 'worker' }
