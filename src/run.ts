@@ -1762,18 +1762,12 @@ function planPhase(
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
   }
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
-  // Where memory is what holds a file's runs back, as a copy's wait for room
-  // shows, as many go at once as memory has room for: a copy takes what it
-  // came to hold of its own, beside the process it was copied from, which
-  // waits for it holding the heap; a worker started for the run takes what a
-  // worker of the file holds and takes longer by starting and loading the
-  // file. The started worker gets more done where the memory it saves over a
-  // run is worth more than the time it adds. On tailwindcss's
-  // `canonicalize-candidates.test.ts` copies of 3.6 GiB waited and went two
-  // or three at a time where four started workers of 3.1 to 3.7 GiB fit, each
-  // loading the file in under a second against runs of 50 s. Where no copy
-  // waits, the copy's saving stands: a file of jotai whose copies held 682 MB
-  // against a worker's 455 MB took longer in started workers.
+  // Where memory holds a file's runs back, as a copy's wait for room says or a
+  // copy beside the process it came from would, a started worker takes less
+  // memory and more time, and wins where what a copy holds over a run is worth
+  // more than starting: tailwindcss's 3.6 GiB copies of one file went two or
+  // three at a time where four started workers fit, and on an AMD runner failed
+  // beside each other before any waited. jotai's copies of 682 MB never wait.
   const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
   const outgrown = new Set(
     [...status.copyHeld]
@@ -1781,7 +1775,8 @@ function planPhase(
         const took = status.wholeTook.get(file)
         const loads = status.toLoad.get(file)
         const rss = fileRss.get(file)
-        if (!status.roomBound.has(file) || !took || !loads?.length || !rss) return false
+        const binds = status.roomBound.has(file) || (rss !== undefined && (held + rss) * workers > usableMemory)
+        if (!binds || !took || !loads?.length || !rss) return false
         return held * (took.ms / took.runs) > rss * median(loads)
       })
       .map(([file]) => file),
@@ -2241,6 +2236,8 @@ let cloning = false
 let handing = false
 /** How many workers a round may have at once. */
 let workers = 1
+/** The memory the processes of a round may take together, as the room each waits for counts it: the machine's or `--memory-mb`, less a sixteenth kept spare. */
+let usableMemory = Infinity
 // A copy of a process has none of its other threads, so a worker that is
 // going to be copied must not leave work to any.
 const workerArgv: string[] = []
@@ -3081,6 +3078,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   cloning = addon !== undefined
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
+  usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
   workerArgv.length = 0
   if (addon) {
     workerArgv.push('--single-threaded', `--require=${paths.preload}`)
