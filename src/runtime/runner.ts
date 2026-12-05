@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import v8 from 'node:v8'
 import { constants, PerformanceObserver } from 'node:perf_hooks'
 import vm from 'node:vm'
-import { Worker } from 'node:worker_threads'
+import { MessageChannel, Worker } from 'node:worker_threads'
 import {
   createRuntime,
   globalBinding,
@@ -400,6 +400,11 @@ function emit(record: unknown): void {
 
 emit({ type: 'worker' })
 
+/** How much CPU time the process may use without a heartbeat before the watchdog asks the event loop for one. */
+const ASK_CPU_MS = 50
+/** How long the watchdog waits for the heartbeat it asked for, see `watchdogSource`. */
+const ANSWER_MS = 1000
+
 /**
  * A mutant that blocks the event loop never yields back to the runner, so only
  * another thread can notice. It records which test stalled under which mutant
@@ -409,6 +414,14 @@ emit({ type: 'worker' })
  * The limit is on CPU time spent since the last heartbeat rather than on wall
  * time: with more workers than cores a worker can go seconds without being
  * scheduled, and that must not read as a mutant that never returns.
+ *
+ * The event loop records each of its turns where the addon is loaded (see
+ * `heartbeat`), and otherwise only when this thread asks, which wakes it. It
+ * is asked, addon or not, once the process has used `ASK_CPU_MS` since the
+ * last record, which with the addon is a loop that is stuck or waits while
+ * other threads work, or where its clock ran out in a test's body, which each
+ * turn puts off: a loop that only waits did not turn. Where it does not
+ * answer within `ANSWER_MS` it is not waiting.
  */
 const watchdogSource = `
 const { workerData } = require('node:worker_threads')
@@ -428,6 +441,8 @@ const orphaned = () => {
   if (workerData.child && process.ppid !== workerData.main) return true
   try { process.kill(workerData.main, 0); return false } catch (error) { return error.code === 'ESRCH' }
 }
+let asked = -1
+let askedAt = 0
 for (;;) {
   Atomics.wait(sleeper, 0, 0, 100)
   // Vitest's worker ends once its channel to the main process closes, which
@@ -435,15 +450,22 @@ for (;;) {
   if (orphaned()) process.kill(process.pid, 'SIGKILL')
   const started = beat[0]
   const stalled = mutant[0]
+  const used = cpu() - started
+  const clock = deadline[0] > 0 && Date.now() > deadline[0]
+  const putOff = clock && deadline[1] > 0
+  if (asked !== started && ((beat[1] > 0 && used > ${ASK_CPU_MS}) || putOff)) {
+    asked = started
+    askedAt = Date.now()
+    workerData.port.postMessage(0)
+  }
   // A run of a whole file can also wait for good on what a mutant keeps
   // from happening, using no CPU time at all, where Vitest has no limit on
   // time to end it, such as while the file loads: see clockOn.
   // Nor does a limit on time come soon enough for a mutant that takes a
   // gigabyte a second.
-  const clock = deadline[0] > 0 && Date.now() > deadline[0]
   const memory = resident[0] > 0 && process.memoryUsage.rss() > resident[0]
-  const overdue = clock || memory
-  const long = beat[1] > 0 && cpu() - started > beat[1] && (stretch[1] === 0 || Date.now() - stretch[0] > stretch[1])
+  const overdue = (clock && !(putOff && Date.now() - askedAt < ${ANSWER_MS})) || memory
+  const long = beat[1] > 0 && used > beat[1] && (stretch[1] === 0 || Date.now() - stretch[0] > stretch[1])
   if (long || overdue) {
     const end = testId.indexOf(0)
     const id = new TextDecoder().decode(testId.subarray(0, end === -1 ? testId.length : end))
@@ -498,10 +520,12 @@ function limitStretch(cpuMs: number, wallMs = 0): void {
   beat[1] = cpuMs
   stretch[1] = wallMs
 }
-/** When a run of a whole file has to have moved on, by the clock; 0 outside one. */
-const wallDeadline = new Float64Array(new SharedArrayBuffer(8))
-/** How far each heartbeat puts `wallDeadline` off while the body of a test with a limit of Vitest's runs in such a run; 0 otherwise. */
-let bodyClockMs = 0
+/**
+ * [0] when a run of a whole file has to have moved on, by the clock; 0
+ * outside one. [1] how far each heartbeat puts [0] off while the body of a
+ * test with a limit of Vitest's runs in such a run; 0 otherwise.
+ */
+const wallDeadline = new Float64Array(new SharedArrayBuffer(16))
 /** How much memory a run of a whole file may hold, in bytes; 0 outside one. */
 const residentLimit = new Float64Array(new SharedArrayBuffer(8))
 let watching = false
@@ -531,6 +555,9 @@ function watch(): void {
   if (watching) return
   watching = true
   const before = addon ? threadIds() : undefined
+  const { port1: asked, port2: port } = new MessageChannel()
+  asked.on('message', heartbeat)
+  asked.unref()
   ownStart = true
   new Worker(watchdogSource, {
     eval: true,
@@ -544,36 +571,13 @@ function watch(): void {
       tryingPath: path.join(paths.trying, String(process.pid)),
       main: config.mainPid,
       child: process.ppid === config.mainPid,
+      port,
     },
+    transferList: [port],
   }).unref()
   ownStart = false
   for (const id of before ? threadIds() : []) if (!before!.has(id)) ownThreads.add(id)
 }
-const heartbeat = () => {
-  const usage = resourceCpuUsage()
-  beat[0] = (usage.user + usage.system) / 1000
-  stretch[0] = realNow()
-  // A copy whose watcher is gone has nobody to hand a verdict to, and one
-  // that runs a file nobody to end it.
-  if ((cloned || hosted) && process.ppid !== copiedFrom) cloner!.exit(1)
-  // Vitest ends a test's body by a timer, which only fires while the event
-  // loop turns: a body that blocks it without using the processor, on a
-  // child process run to its end for one, is left to the clock.
-  if (bodyClockMs > 0) wallDeadline[0] = realNow() + bodyClockMs
-  // A copy has no thread that would stop it by the clock. Over its time it
-  // ends without a verdict, rather than with a timeout as a worker does: a
-  // copy can wait for good on a thread it does not have, and a worker
-  // started for the job decides.
-  if (cloned && wallDeadline[0] > 0 && realNow() > wallDeadline[0]) cloner!.exit(1)
-  if (cloned) {
-    // It has no thread to watch it; the process it was copied from does,
-    // from outside, and is told what the thread would read.
-    cloner!.heartbeat(beat[0], beat[1], stretch[1])
-  }
-  if (hosted) cloner!.turned()
-}
-heartbeat()
-realSetInterval(heartbeat, 50).unref()
 
 /** What a copy for a whole-file run is to find room for in the machine's memory, see `Room` in `native/src/lib.rs`. */
 interface Room {
@@ -589,18 +593,21 @@ interface Cloner {
   fork(lock: number, room?: Room): number
   /** What the copy `supervise` last waited for held that no other process shares, in bytes: the most it was seen to, or on macOS what it held as it ended. */
   heldPeak(): number
-  /** How the copy `supervise` last waited for ended where it was lost: `exited <code>`, `signal <number>` or `waitpid <error>`, each with `after <n> beats`, or `still`. */
+  /** How the copy `supervise` last waited for ended where it was lost: `exited <code>`, `signal <number>` or `waitpid <error>`, each with `after <n> beats`, `still` or `late`. */
   lostHow(): string
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
   pid(): number
-  heartbeat(cpuMs: number, limitMs: number, floorMs: number): void
+  /** Has each turn of the event loop recorded in these, as `heartbeat` does, and in a copy told to the process that waits for it. */
+  watchLoop(beat: Float64Array, stretch: Float64Array, clock: Float64Array): void
+  /** Records a turn of the event loop now. */
+  heartbeat(): void
+  /** In a copy: its turns are told to the process that `host`s it, or to the one that `supervise`s it. */
+  watchAs(hosted: boolean): void
   /** In a copy: its verdict is written. */
   done(): void
   /** Waits for a copy to end and says how it did. */
   supervise(pid: number, stuckMs: number, residentLimit: number): number
-  /** In a copy that runs a test file, or one it made: its event loop has turned. */
-  turned(): void
   /** Waits for a copy that watches itself; the code it ended itself with, -1, or -2 where it was stopped as stuck. */
   host(pid: number, stuckMs: number): number
   /** The threads of this process, the calling one included, each by a name no later thread has. */
@@ -614,8 +621,6 @@ interface Cloner {
   Ended: { Done: number; Blocked: number; Memory: number; Lost: number }
   exit(code: number): never
 }
-/** In a copy: the id of the process it was copied from. */
-let copiedFrom = 0
 /**
  * The addon, in every worker of a run whose workers are copied: one that
  * is not copied lists its threads with it, see `startedSince`.
@@ -624,6 +629,25 @@ const addon: Cloner | undefined = process.env.VITANT_FORK ? createRequire(import
 // V8 hands work to other threads unless told not to, and a copy would wait
 // for threads it does not have.
 const cloner = process.execArgv.includes('--single-threaded') ? addon : undefined
+
+/**
+ * Records that the event loop turned: the CPU time and the time by the
+ * clock the watchdog and the runner measure a stretch without a turn from,
+ * and `wallDeadline` put off in a test's body that Vitest limits. Vitest ends
+ * such a body by a timer, which only fires while the loop turns: one that
+ * blocks it without using the processor, on a child process run to its end
+ * for one, is left to the clock. Where the addon is loaded each turn records
+ * itself, and in a copy tells the process that waits for it what that would
+ * read (see `watch_loop` in `native/src/lib.rs`); without it the watchdog asks.
+ */
+const heartbeat: () => void = addon
+  ? () => addon.heartbeat()
+  : () => {
+      const usage = resourceCpuUsage()
+      beat[0] = (usage.user + usage.system) / 1000
+      stretch[0] = realNow()
+      if (wallDeadline[1] > 0) wallDeadline[0] = realNow() + wallDeadline[1]
+    }
 
 /**
  * How long this process, and those it was copied from, stood still for
@@ -712,9 +736,11 @@ function standClocks(): void {
   process.uptime = shifted(process.uptime, (seconds) => seconds - (stood + aged) / 1000)
 }
 // An addon built before it could list threads, or say what a process spent, would leave every check of them to fail in a test.
-if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function' || typeof addon.requests !== 'function')) {
+if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !== 'function' || typeof addon.spent !== 'function' || typeof addon.requests !== 'function' || typeof addon.watchLoop !== 'function')) {
   throw new Error(`${process.env.VITANT_FORK} is older than this tool: build it again with pnpm build:native`)
 }
+if (addon) addon.watchLoop(beat, stretch, wallDeadline)
+else heartbeat()
 if (cloner) standClocks()
 // Before the project's code takes `Math.random`, so that what it keeps, and what `vi.spyOn` restores, counts.
 countDraws()
@@ -833,7 +859,7 @@ const HOST_STUCK_MS = 30_000
 /** How many copies one after another are given a file in a round. */
 const MAX_COPIES = 50
 
-/** How long a copy may go without a heartbeat while using no CPU time. */
+/** How long a copy may go without turning its event loop or waiting in it while using no CPU time. */
 const STUCK_MS = 3000
 
 type CopiedBy = 'copied before load' | 'copied while loading' | 'copied after load' | 'copied before a test'
@@ -1638,7 +1664,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
             // A shorter parallel hook must not lower another hook's bound.
             this.hookFloorMs = maximum(this.hookFloorMs, timeout)
             this.wholeClockMs = maximum(this.wholeClockMs, this.wholeBase + timeout + LOOP_FIRST_MS)
-            if (bodyClockMs > 0) bodyClockMs = maximum(bodyClockMs, this.wholeClockMs)
+            if (wallDeadline[1] > 0) wallDeadline[1] = maximum(wallDeadline[1], this.wholeClockMs)
             this.limitWhole()
             this.clockOn()
             heartbeat()
@@ -1800,7 +1826,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       exitGuard ??= process.exit
       await this.standStill()
       forkLock ??= fs.openSync(paths.config, 'r')
-      const self = process.pid
       for (let copies = 1; ; copies++) {
         const handing = preciseNow()
         firstHanded ??= handing
@@ -1849,7 +1874,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return true
       }
       hosted = true
-      copiedFrom = self
+      cloner!.watchAs(true)
       Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
       process.exit = exitGuard
       workerResources = activeResources()
@@ -1878,7 +1903,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private async handTries(): Promise<void> {
       await this.standStill()
       forkLock ??= fs.openSync(paths.config, 'r')
-      const self = process.pid
       const index = plan!.copiedTries.indexOf(this.wholeFile!)
       for (let copies = handedAs; ; copies++) {
         // What the wait let run may have started a thread, the end of a read the file began, which a copy would be without.
@@ -1897,7 +1921,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (pid === 0) {
           succeeding ||= copies > handedAs
           triesCopied = true
-          copiedFrom = self
           // Its own threads, the one that made it among them, and none it was made without: a thread started while the file loaded keeps it from being made.
           startedAtCopy = startedNow()
           this.startedAtLoad = startedAtCopy
@@ -2192,7 +2215,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      */
     private copy(job: WholeJob, by: CopiedBy): boolean {
       forkLock ??= fs.openSync(paths.config, 'r')
-      const self = process.pid
       const room = roomFor(this.wholeFile!, job.fileRss)
       const asked = preciseNow()
       // Made or not, what this process was to take on is no longer kept for it.
@@ -2207,8 +2229,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       if (pid === 0) {
         cloned = true
+        cloner!.watchAs(false)
         this.wholeBy = by
-        copiedFrom = self
         startedAtCopy = startedNow()
         // Node read the process id when it started, which was in the process
         // this is a copy of; a signal the tests send themselves must not go there.
@@ -2217,8 +2239,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return true
       }
       // This process waits without touching the channel to the main
-      // process, which the copy uses in its place. A copy that keeps to its
-      // heartbeat and never ends stops itself by the clock, see `heartbeat`.
+      // process, which the copy uses in its place. A copy that turns its
+      // event loop and never ends stops itself by the clock, and one that
+      // waits is stopped by it, see `turned` and `supervise` in the addon.
       const copiedAt = preciseNow()
       const ended = cloner!.supervise(pid, STUCK_MS, job.control || job.calm ? 0 : residentLimitOf(job))
       // Only a run that went to its end: one stopped for its memory is made
@@ -2278,11 +2301,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** Runs a test's body in a run of a whole file, where the clock counts only while Vitest's limit cannot end it. */
     private async runWholeBody(test: TaskLike, fn: () => unknown): Promise<void> {
       const limited = deadline((test as { timeout?: number }).timeout ?? this.config.testTimeout) > 0
-      if (limited && this.wholeBodies++ === 0) bodyClockMs = this.wholeClockMs
+      if (limited && this.wholeBodies++ === 0) wallDeadline[1] = this.wholeClockMs
       try {
         await fn()
       } finally {
-        if (limited && --this.wholeBodies === 0) bodyClockMs = 0
+        if (limited && --this.wholeBodies === 0) wallDeadline[1] = 0
         this.clockOn()
       }
     }
@@ -2485,7 +2508,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       heartbeat()
       this.wholeClockMs = hardLimitMs(file) + Math.max(deadline(this.config.testTimeout), deadline(this.config.hookTimeout))
       this.wholeBodies = 0
-      bodyClockMs = 0
+      wallDeadline[1] = 0
       this.clockOn()
       residentLimit[0] = cloned || job.control || job.calm ? 0 : residentLimitOf(job)
       // A count of iterations says a loop is long, not that it does not
@@ -3374,7 +3397,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         runtime.a = -1
         limitStretch(0)
         wallDeadline[0] = 0
-        bodyClockMs = 0
+        wallDeadline[1] = 0
         residentLimit[0] = 0
         runtime.x = this.loopLimit
         // A hook or the file itself can fail with every test passing.

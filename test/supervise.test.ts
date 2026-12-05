@@ -28,6 +28,30 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(result.stdout.trim(), result.stderr).toBe('Done')
   }, 90_000)
 
+  // A copy's event loop is never woken to say it is alive: one that waits is taken to be, for as long as it waits.
+  const waits = (mode: string): string =>
+    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'waits.mjs'), addon!, mode], { encoding: 'utf8' }).stdout.trim()
+
+  it('leaves a copy alone while its event loop waits for a timer, however long', () => {
+    expect(waits('timer')).toBe('Done')
+  }, 30_000)
+
+  it('leaves a copy alone within its time while it waits with no end libuv can give', () => {
+    expect(waits('unknown')).toBe('Done')
+  }, 30_000)
+
+  it('stops a copy that goes on in a callback past its time for its CPU time, not as one that waits', () => {
+    expect(waits('spins')).toBe('Blocked')
+  }, 30_000)
+
+  it('stops a copy that waits past its time, as it would stop itself had it woken', () => {
+    expect(waits('late')).toBe('Lost late')
+  }, 30_000)
+
+  it('stops a copy that sits without waiting in its event loop or using CPU time', () => {
+    expect(waits('stuck')).toBe('Lost still')
+  }, 30_000)
+
   // What the record of a lost run says, from the addon itself, against what the basic e2e leaves out of its count.
   const lost = (signal: string, beats: number): string =>
     spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'lost.mjs'), addon!, signal, String(beats)], { encoding: 'utf8' }).stdout.trim()
@@ -57,10 +81,21 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(host('turns')).toBe('5')
   }, 30_000)
 
-  it('ends a copy whose process is gone, though the copy is in a loop', async () => {
+  it('leaves a copy that runs a test file alone while its event loop waits for a timer', () => {
+    expect(host('sleeps')).toBe('6')
+  }, 30_000)
+
+  it('stops a copy that runs a test file once its event loop has waited with no timer due for as long as it may sit still', () => {
+    expect(host('idles')).toBe('-2')
+  }, 30_000)
+
+  it.each([
+    ['though the copy is in a loop', 'loops'],
+    ['though the copy uses next to no CPU time', 'turns'],
+  ])('ends a copy whose process is gone, %s', async (_, mode) => {
     const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vitant-orphan-')), 'pid')
     // Nothing of the copy's is waited for: it would hold a pipe open for as long as it lives.
-    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'orphan.mjs'), addon!, out], { stdio: 'ignore' })
+    spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'orphan.mjs'), addon!, out, mode], { stdio: 'ignore' })
     const pid = Number(fs.readFileSync(out, 'utf8'))
     expect(pid).toBeGreaterThan(0)
     const alive = () => {
