@@ -5,13 +5,16 @@ import { createRequire } from 'node:module'
 
 const [addonPath, takes, limit] = process.argv.slice(2)
 const addon = createRequire(import.meta.url)(addonPath)
+const beat = new Float64Array(new SharedArrayBuffer(16))
+addon.watchLoop(beat, new Float64Array(new SharedArrayBuffer(16)), new Float64Array(new SharedArrayBuffer(16)))
 const pid = addon.fork(fs.openSync(addonPath, 'r'))
 if (pid === 0) {
+  addon.watchAs(false)
+  beat[1] = 60_000
   const held = []
-  const cpu = () => (process.cpuUsage().user + process.cpuUsage().system) / 1000
   for (let taken = 0; Number(takes) === 0 || taken < Number(takes); taken += 16) {
     held.push(Buffer.alloc(16 * 1024 * 1024, 1))
-    addon.heartbeat(cpu(), 60_000, 0)
+    addon.heartbeat()
   }
   addon.done()
   addon.exit(0)
