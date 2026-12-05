@@ -3306,7 +3306,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const lastPlans: { plan: RoundPlan; round: number; from: number }[] = []
     // Spike: a Vitest call that spans rounds, see `src/span.ts`. Lanes need a
     // worker that hands its file to a copy and stays as it started.
-    const spanning = process.env.VITANT_SPAN === '1' && handing
+    const spanning = (process.env.VITANT_SPAN ?? '1') === '1' && handing
     /** How long a template's copies may have their clocks stand still before it lets its worker go. */
     const spanCapMs = Number(process.env.VITANT_SPAN_CAP_MS ?? 600_000)
     /** Forced parking between batches, for fixtures that check what a long park does to verdicts. */
