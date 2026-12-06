@@ -736,7 +736,8 @@ export type SessionRecord = (
   /**
    * A copy for a run of the file went longer than it may sit still with
    * nothing but being woken to show it alive, as one does that looks for a
-   * lock file another process of the file holds, see `polled` in `native/src/lib.rs`.
+   * lock file another process of the file holds, and then went on, see
+   * `polled` in `native/src/lib.rs`.
    */
   | { type: 'polling'; file: string }
   /** A round ended, for reading where a run's time went: `bench/spent.ts`. */
@@ -876,8 +877,14 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   /** Files a copy of a worker did not get through, which is where copies are checked. */
   const lost = new Set<string>()
-  /** Files whose runs wait for each other by the project's own doing, see the `polling` record. */
+  /**
+   * Files two copies or more for runs of which waited for another process,
+   * see the `polling` record: one alone may have waited on a thread of its
+   * own that slept and woke, and the file would be run one process at a
+   * time for good.
+   */
   const polling = new Set<string>()
+  const pollingCopies = new Map<string, number>()
   /** Files that workers are started for: a copy made to go through one ended over something no mutant did. */
   const unhanded = new Set<string>()
   /**
@@ -933,7 +940,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
       else lost.add(record.file)
     }
-    if (record.type === 'polling') polling.add(record.file)
+    if (record.type === 'polling') {
+      pollingCopies.set(record.file, (pollingCopies.get(record.file) ?? 0) + 1)
+      if (pollingCopies.get(record.file)! >= 2) polling.add(record.file)
+    }
     if (record.type === 'pairing') pairOf(record.file).asked++
     if (record.type === 'pair' && record.met) {
       pairOf(record.file).met++
@@ -2670,6 +2680,24 @@ function changedSince(before: Map<string, string>, root: string): string[] {
 }
 
 /**
+ * Whether the file's runs are made by one worker, one after another: those
+ * of a file whose runs got in each other's way, and a test trying a mutant
+ * in a copy, which is to have its file to itself as one trying it in a
+ * worker has. So are the runs of a file copies of which waited for another
+ * process (`polling`), as mikro-orm's do for the lock file its setup holds
+ * each test file with: more workers on it would each hold a place, waiting
+ * their turn, that copies of other files could have. That lock does not
+ * keep every run of the file apart (a copy made after the file loaded runs
+ * on the lock of the process it was copied from, and its `afterAll` removes
+ * it), so this says nothing of how its runs are judged: runs of it that
+ * disagree give the file away as those of any other file do. A run of it
+ * that needs a worker started for it still gets one of its own.
+ */
+export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' | 'polling'>, plan: Pick<RoundPlan, 'whole'>, file: string): boolean {
+  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined)
+}
+
+/**
  * How much the records hold of what a round is made for; a round that adds
  * nothing to it got nowhere. A test that tries a mutant with its file to
  * itself counts though it had tried the mutant before, next to other runs,
@@ -2677,21 +2705,6 @@ function changedSince(before: Map<string, string>, root: string): string[] {
  * round each for that, and three of them in a row left Effect's
  * `RateLimiter.test.ts`, with every mutant it reaches, without a verdict.
  */
-/**
- * Whether the file's runs are made by one worker, one after another: those
- * of a file whose runs got in each other's way, and a test trying a mutant
- * in a copy, which is to have its file to itself as one trying it in a
- * worker has. So are the runs of a file that lets one process at a time run
- * it, through a lock file its setup looks for (mikro-orm): they stand in one
- * line whatever is done, and more workers would each hold a place, as a
- * copy waiting its turn does, that copies of other files could have. Its
- * runs that went side by side went one after another, as in the suite, and
- * count as they are.
- */
-export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' | 'polling'>, plan: Pick<RoundPlan, 'whole'>, file: string): boolean {
-  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined)
-}
-
 export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<number>): { work: number; marked: number } {
   let count = 0
   for (const test of status.tests.values()) count += test.judged.size + Number(test.done)

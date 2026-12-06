@@ -60,11 +60,17 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(waits('child')).toBe('Done')
     // Woken by what it writes, it is not taken for a copy waiting for another process of its file.
     expect(waits('child-writes')).toBe('Done')
+    // Each child is gone, and reaped, before the next.
+    expect(waits('children-reaped')).toBe('Done')
     expect(waits('child-idle')).toBe('Lost still')
   }, 30_000)
 
-  it('stops a copy that sleeps and wakes in a callback past its time', () => {
+  it('stops a copy that sleeps and wakes in a callback past its time, and says nothing of polling for one that never went on', () => {
     expect(waits('polls-late')).toBe('Lost late')
+  }, 30_000)
+
+  it('stops a copy that sleeps and wakes in a callback before it has a time, which nothing else would end', () => {
+    expect(waits('polls-untimed')).toBe('Lost still')
   }, 30_000)
 
   // What the record of a lost run says, from the addon itself, against what the basic e2e leaves out of its count.

@@ -304,9 +304,9 @@ describe('a time-out beside other runs of a file that passes alone', () => {
   })
 })
 
-describe('a file whose runs waited for each other by the project\'s doing', () => {
-  // As mikro-orm's `EntityManager.sqlite.test.ts`: its setup lets one process
-  // on the machine run the file at a time, and a copy waited for another.
+describe('a file copies of which waited for another process', () => {
+  // As mikro-orm's `EntityManager.sqlite.test.ts`: its setup holds each test
+  // file with a lock file, and copies waited for another process's.
   const file = '/project/locked.test.ts'
   const other = '/project/other.test.ts'
   const records: SessionRecord[] = [
@@ -314,16 +314,17 @@ describe('a file whose runs waited for each other by the project\'s doing', () =
     { type: 'whole', file, mutant: 0, verdict: 'failed', test: 't1', tests: ['t1'], alone: false, by: 'copied before load', at: 1 } as SessionRecord,
     { type: 'whole', file, mutant: 1, verdict: 'passed', alone: false, by: 'copied before load', at: 2 } as SessionRecord,
   ]
-  const polling = { type: 'polling', file, at: 3 } as SessionRecord
+  const polling = [3, 4].map((at) => ({ type: 'polling', file, at }) as SessionRecord)
 
-  it('has its runs made one after another', () => {
-    expect(runsInLine(inspect([...records, polling]), { whole: {} }, file)).toBe(true)
-    expect(runsInLine(inspect([...records, polling]), { whole: {} }, other)).toBe(false)
+  it('has its runs made one after another once two copies did', () => {
+    expect(runsInLine(inspect([...records, ...polling]), { whole: {} }, file)).toBe(true)
+    expect(runsInLine(inspect([...records, ...polling]), { whole: {} }, other)).toBe(false)
+    expect(runsInLine(inspect([...records, polling[0]]), { whole: {} }, file)).toBe(false)
     expect(runsInLine(inspect(records), { whole: {} }, file)).toBe(false)
   })
 
-  it('counts the runs that went side by side as they are, and is not given away as one whose runs got in each other\'s way', () => {
-    const status = inspect([...records, polling])
+  it('is judged as before, and not given away as one whose runs got in each other\'s way', () => {
+    const status = inspect([...records, ...polling])
     expect([...status.exclusive]).toEqual([])
     expect(status.detected.get(0)).toEqual(inspect(records).detected.get(0))
     expect(status.detected.has(1)).toBe(false)

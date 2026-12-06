@@ -1,7 +1,7 @@
 // Copies itself with the addon and watches the copy as a worker does for a
 // run of a whole file, the copy's event loop waiting the way the mode says;
 // prints how it ended, where lost how, and `polled` where only being woken
-// kept it alive past the time it may sit still: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late | child | child-writes | child-idle>
+// kept it alive past the time it may sit still: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late | polls-untimed | child | child-writes | children-reaped | child-idle>
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -51,16 +51,16 @@ if (pid === 0) {
     clock[0] = Date.now() + 500
     new MessageChannel().port1.on('message', () => {})
   }
-  if (mode === 'polls' || mode === 'polls-late') {
+  if (mode === 'polls' || mode === 'polls-late' || mode === 'polls-untimed') {
     // Sleeps 50 ms at a time in a callback, looking for a file, for longer
     // than a copy may sit still, as mikro-orm's setup does until another
-    // process lets go of the lock file it holds each test file with; past its
-    // time where late.
-    if (mode === 'polls-late') clock[0] = Date.now() + 1_500
+    // process lets go of the lock file it holds each test file with; for
+    // good past its time where late, and for good with no time where untimed.
+    if (mode !== 'polls-untimed') clock[0] = Date.now() + (mode === 'polls-late' ? 1_500 : 60_000)
     const sleep = new Int32Array(new SharedArrayBuffer(4))
-    const until = Date.now() + 2_000
+    const until = mode === 'polls' ? Date.now() + 2_000 : Infinity
     setImmediate(() => {
-      while (mode === 'polls-late' || Date.now() < until) {
+      while (Date.now() < until) {
         fs.existsSync(`${addonPath}.missing`)
         Atomics.wait(sleep, 0, 0, 50)
       }
@@ -68,20 +68,23 @@ if (pid === 0) {
       addon.exit(0)
     })
   }
-  if (mode === 'child' || mode === 'child-writes' || mode === 'child-idle') {
+  if (mode === 'child' || mode === 'child-writes' || mode === 'children-reaped' || mode === 'child-idle') {
     // Waits for a child process, for longer than a copy may sit still, as
     // zod's `redos.test.ts` does for recheck's binary: one that works, one
     // that works a fifth of the time and writes what it found each 50 ms,
-    // which wakes the copy more often than the child's work adds up, or one
-    // that sleeps.
+    // which wakes the copy more often than the child's work adds up, short
+    // ones one after another, as a test that runs `execSync` for each case
+    // does, or one that sleeps.
+    clock[0] = Date.now() + 60_000
     const scripts = {
       child: 'const end = Date.now() + 2000; while (Date.now() < end);',
       'child-writes': 'const end = Date.now() + 2500; const tick = () => { const busy = Date.now() + 10; while (Date.now() < busy); console.log("."); if (Date.now() < end) setTimeout(tick, 40) }; tick()',
+      'children-reaped': 'const end = Date.now() + 300; while (Date.now() < end);',
       'child-idle': 'setTimeout(() => {}, 3000)',
     }
     const script = scripts[mode]
     setImmediate(() => {
-      spawnSync(process.execPath, ['-e', script])
+      for (let i = 0; i < (mode === 'children-reaped' ? 8 : 1); i++) spawnSync(process.execPath, ['-e', script])
       addon.done()
       addon.exit(0)
     })

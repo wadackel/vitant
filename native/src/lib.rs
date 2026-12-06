@@ -847,6 +847,10 @@ fn turned(now: bool) {
             unsafe { libc::_exit(1) };
         }
         shared.cpu_ms.store(cpu.to_bits(), Ordering::Relaxed);
+        // As `publish_wait` does: a copy that never waits in its loop, sleeping
+        // in a callback from its first turn on, has its time all the same.
+        shared.deadline_ms.store(deadline.to_bits(), Ordering::Relaxed);
+        shared.body_ms.store(body.to_bits(), Ordering::Relaxed);
         shared.limit_ms.store(seen.beat.get(1).to_bits(), Ordering::Relaxed);
         shared.floor_ms.store(seen.stretch.get(1).to_bits(), Ordering::Relaxed);
         shared.beats.fetch_add(1, Ordering::Relaxed);
@@ -929,7 +933,9 @@ pub enum Ended {
 
 /// Whether the copy `supervise` last waited for went longer than `stuck_ms`
 /// with nothing but being woken to show it alive, as one that looks for a
-/// lock file another process holds does.
+/// lock file another process holds does, and then went on: turned its loop
+/// or ended with its verdict. One that sleeps and wakes until it is stopped
+/// may wait for a thread of its own, or loop for good.
 static POLLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// See `POLLED`.
@@ -1002,6 +1008,8 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     // Since when nothing but being woken has shown the copy alive, and the
     // CPU time its child processes had used then, see `POLLED`.
     let mut woken_since: Option<(Instant, f64)> = None;
+    // Such a stretch went past `stuck_ms`; it counts once the copy goes on.
+    let mut polled = false;
     POLLED.store(false, Ordering::Relaxed);
     // When a heartbeat was first seen here, which is after it was made: the
     // stretch since reads as shorter than it is, and is ended later.
@@ -1022,6 +1030,7 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
                 peak = f64::from_bits(shared.held.load(Ordering::Relaxed));
             }
             if ended == pid && wrote {
+                POLLED.store(polled, Ordering::Relaxed);
                 break Ended::Done;
             }
             let how = if ended != pid {
@@ -1094,6 +1103,9 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             break Ended::Blocked;
         }
         if count != beats || cpu - beat_cpu > stuck_ms / 20.0 || waits {
+            if count != beats && polled {
+                POLLED.store(true, Ordering::Relaxed);
+            }
             beats = count;
             beat_at = Instant::now();
             beat_cpu = cpu;
@@ -1108,13 +1120,14 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
         // through synckit for recheck's own binary. One waiting on a lock no
         // thread of it will let go of is neither. Its loop does not turn, so
         // nothing ends it by the clock but this: past its time, or in a
-        // test's body past the time the last turn gave it.
+        // test's body past the time the last turn gave it; one that has no
+        // time yet has nothing to end it, and sits still as before.
         let now_woken = (woken(pid), children_cpu_ms(pid));
         if let Some((then_woken, then_children)) = beat_woken {
             let woke = matches!((then_woken, now_woken.0), (Some(then), Some(woke)) if (woke.saturating_sub(then) as f64) > stuck_ms / 1000.0);
             let child_worked = now_woken.1 - then_children > stuck_ms / 20.0;
-            if woke || child_worked {
-                if deadline > 0.0 && now > deadline {
+            if (woke || child_worked) && deadline > 0.0 {
+                if now > deadline {
                     stop(pid);
                     set_lost_how("late".to_owned());
                     break Ended::Lost;
@@ -1126,7 +1139,7 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
                 if now_woken.1 - children_then > stuck_ms / 20.0 {
                     woken_since = None;
                 } else if since.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
-                    POLLED.store(true, Ordering::Relaxed);
+                    polled = true;
                 }
                 beat_at = Instant::now();
                 beat_cpu = cpu;
@@ -1222,9 +1235,44 @@ fn has_child(pid: i32) -> bool {
     }
 }
 
-/// The CPU time the child processes of a process have used, in milliseconds.
+/// The CPU time the processes a process started have used, in
+/// milliseconds: those it has reaped, as each run of `execSync` is, and
+/// those still running, with theirs, down to a pipeline's under `sh -c`.
 fn children_cpu_ms(pid: i32) -> f64 {
-    children(pid).into_iter().filter_map(cpu_ms).sum()
+    fn below(pid: i32, depth: u32) -> f64 {
+        let reaped = reaped_cpu_ms(pid).unwrap_or(0.0);
+        if depth == 0 {
+            return reaped;
+        }
+        reaped + children(pid).into_iter().map(|child| cpu_ms(child).unwrap_or(0.0) + below(child, depth - 1)).sum::<f64>()
+    }
+    below(pid, 4)
+}
+
+/// The CPU time of the children a process has waited for, in milliseconds.
+#[cfg(target_os = "macos")]
+fn reaped_cpu_ms(pid: i32) -> Option<f64> {
+    let unit = nanoseconds_per_unit();
+    // SAFETY: the kernel fills the structure, which is plain numbers.
+    unsafe {
+        let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) != 0 {
+            return None;
+        }
+        Some((usage.ri_child_user_time + usage.ri_child_system_time) as f64 * unit / 1e6)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reaped_cpu_ms(pid: i32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_ascii_whitespace().skip(13);
+    let user: f64 = fields.next()?.parse().ok()?;
+    let system: f64 = fields.next()?.parse().ok()?;
+    // SAFETY: plain system call.
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    Some((user + system) * 1000.0 / per_second)
 }
 
 #[cfg(target_os = "macos")]
