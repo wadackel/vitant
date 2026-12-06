@@ -999,8 +999,9 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     // child processes had used, when it was first seen to show no other sign
     // of life since `beat_at`; read only from then on.
     let mut beat_woken: Option<(Option<u64>, f64)> = None;
-    // Since when nothing but being woken has shown the copy alive, see `POLLED`.
-    let mut woken_since: Option<Instant> = None;
+    // Since when nothing but being woken has shown the copy alive, and the
+    // CPU time its child processes had used then, see `POLLED`.
+    let mut woken_since: Option<(Instant, f64)> = None;
     POLLED.store(false, Ordering::Relaxed);
     // When a heartbeat was first seen here, which is after it was made: the
     // stretch since reads as shorter than it is, and is ended later.
@@ -1118,7 +1119,13 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
                     set_lost_how("late".to_owned());
                     break Ended::Lost;
                 }
-                if !child_worked && woken_since.get_or_insert(beat_at).elapsed().as_secs_f64() * 1000.0 > stuck_ms {
+                // A child that works a little between wakes, as recheck's does
+                // while synckit's thread reads what it writes, is waited for
+                // too, and is no other process holding the file.
+                let (since, children_then) = *woken_since.get_or_insert((beat_at, then_children));
+                if now_woken.1 - children_then > stuck_ms / 20.0 {
+                    woken_since = None;
+                } else if since.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
                     POLLED.store(true, Ordering::Relaxed);
                 }
                 beat_at = Instant::now();

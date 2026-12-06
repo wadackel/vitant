@@ -1,7 +1,7 @@
 // Copies itself with the addon and watches the copy as a worker does for a
 // run of a whole file, the copy's event loop waiting the way the mode says;
 // prints how it ended, where lost how, and `polled` where only being woken
-// kept it alive past the time it may sit still: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late | child | child-idle>
+// kept it alive past the time it may sit still: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late | child | child-writes | child-idle>
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -68,11 +68,18 @@ if (pid === 0) {
       addon.exit(0)
     })
   }
-  if (mode === 'child' || mode === 'child-idle') {
+  if (mode === 'child' || mode === 'child-writes' || mode === 'child-idle') {
     // Waits for a child process, for longer than a copy may sit still, as
-    // zod's `redos.test.ts` does for recheck's binary: one that works, or
-    // one that sleeps.
-    const script = mode === 'child' ? 'const end = Date.now() + 2000; while (Date.now() < end);' : 'setTimeout(() => {}, 3000)'
+    // zod's `redos.test.ts` does for recheck's binary: one that works, one
+    // that works a fifth of the time and writes what it found each 50 ms,
+    // which wakes the copy more often than the child's work adds up, or one
+    // that sleeps.
+    const scripts = {
+      child: 'const end = Date.now() + 2000; while (Date.now() < end);',
+      'child-writes': 'const end = Date.now() + 2500; const tick = () => { const busy = Date.now() + 10; while (Date.now() < busy); console.log("."); if (Date.now() < end) setTimeout(tick, 40) }; tick()',
+      'child-idle': 'setTimeout(() => {}, 3000)',
+    }
+    const script = scripts[mode]
     setImmediate(() => {
       spawnSync(process.execPath, ['-e', script])
       addon.done()

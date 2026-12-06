@@ -58,6 +58,8 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
 
   it('leaves a copy alone while a child process of it works, and stops one whose child sleeps', () => {
     expect(waits('child')).toBe('Done')
+    // Woken by what it writes, it is not taken for a copy waiting for another process of its file.
+    expect(waits('child-writes')).toBe('Done')
     expect(waits('child-idle')).toBe('Lost still')
   }, 30_000)
 
