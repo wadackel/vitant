@@ -152,6 +152,8 @@ pub struct Room {
     pub ceiling: f64,
     /// The file that lists those copies, and the processes waiting to make one.
     pub registry: String,
+    /// For `room`: list the process as holding the room at once, without waiting for it.
+    pub at_once: Option<bool>,
 }
 
 /// Copies this process. Returns 0 in the copy, whose event loop is rebuilt,
@@ -243,7 +245,13 @@ pub fn room(lock: i32, room: Room) -> Result<()> {
     if room.need <= 0.0 {
         return Ok(());
     }
-    let mut listed = find_room(lock, &room)?;
+    let mut listed = if room.at_once == Some(true) {
+        // SAFETY: plain system call on a descriptor the caller owns.
+        unsafe { uninterrupted(|| libc::flock(lock, libc::LOCK_EX)) };
+        read_registry(&room.registry)
+    } else {
+        find_room(lock, &room)?
+    };
     // SAFETY: plain system call.
     let me = unsafe { libc::getpid() };
     listed.retain(|entry| entry.pid != me);

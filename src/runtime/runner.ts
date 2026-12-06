@@ -594,6 +594,7 @@ interface Room {
   spare: number
   ceiling: number
   registry: string
+  atOnce?: boolean
 }
 
 /** The addon that copies a process (`native/src/lib.rs`). */
@@ -2075,8 +2076,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.forRuns = false
       let settled: boolean | undefined
       if (plain) {
-        // The two halves of a pair are to start at once, and one held back would not meet the other.
-        if (!plain.pair) this.takeRoom(file)
+        // The two halves of a pair are to start at once, and one held back
+        // would not meet the other: they take room without waiting for it, so
+        // that what they hold keeps the others' runs back. Two of ComfyUI's
+        // `AgentPanelRoot.test.ts` held 7.6 GB beside two started runs of it.
+        this.takeRoom(file, plain.pair)
         if (plain.pair) this.pairMet = await meetOther(plain, jobs)
         this.begin(plain, true)
       } else if (cloner && !watching && (jobs.length > 0 || this.hostsTries) && (settled = await calm(workerResources, ['Timeout', 'Immediate']))) {
@@ -2168,14 +2172,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * Waits for the room this process is to take as it runs the file itself,
      * see `roomFor`. A copy made for a run of the file has had it found.
      */
-    private takeRoom(file: string): void {
+    private takeRoom(file: string, atOnce = false): void {
       if (!cloner || !plan || cloned) return
       forkLock ??= fs.openSync(paths.config, 'r')
       // The worker's size at the end of a test misses the peak within it: four
       // started workers of a tailwindcss file each reserved 3.37 GB, grew past
       // 3.7 GB together and left a 16 GB runner thrashing, while a copy of it
       // had been seen to hold 3.96 GB.
-      const room = roomFor(file, plan.rss[file] ?? 0)
+      const room = { ...roomFor(file, plan.rss[file] ?? 0), atOnce }
       const asked = preciseNow()
       cloner.room(forkLock, room)
       const waited = preciseNow() - asked
