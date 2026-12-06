@@ -53,7 +53,12 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
   }, 30_000)
 
   it('leaves a copy alone while it sleeps and wakes in a callback, as one waiting for a lock file does', () => {
-    expect(waits('polls')).toBe('Done')
+    expect(waits('polls')).toBe('Done polled')
+  }, 30_000)
+
+  it('leaves a copy alone while a child process of it works, and stops one whose child sleeps', () => {
+    expect(waits('child')).toBe('Done')
+    expect(waits('child-idle')).toBe('Lost still')
   }, 30_000)
 
   it('stops a copy that sleeps and wakes in a callback past its time', () => {

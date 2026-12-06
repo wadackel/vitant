@@ -1,6 +1,8 @@
 // Copies itself with the addon and watches the copy as a worker does for a
 // run of a whole file, the copy's event loop waiting the way the mode says;
-// prints how it ended and, where lost, how: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late>
+// prints how it ended, where lost how, and `polled` where only being woken
+// kept it alive past the time it may sit still: node waits.mjs <addon> <timer | unknown | late | spins | stuck | polls | polls-late | child | child-idle>
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { MessageChannel } from 'node:worker_threads'
@@ -66,6 +68,17 @@ if (pid === 0) {
       addon.exit(0)
     })
   }
+  if (mode === 'child' || mode === 'child-idle') {
+    // Waits for a child process, for longer than a copy may sit still, as
+    // zod's `redos.test.ts` does for recheck's binary: one that works, or
+    // one that sleeps.
+    const script = mode === 'child' ? 'const end = Date.now() + 2000; while (Date.now() < end);' : 'setTimeout(() => {}, 3000)'
+    setImmediate(() => {
+      spawnSync(process.execPath, ['-e', script])
+      addon.done()
+      addon.exit(0)
+    })
+  }
   if (mode === 'stuck') {
     // As a copy waiting on a lock no thread of it will let go of.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000)
@@ -75,5 +88,5 @@ if (pid === 0) {
   // As long as the runner gives a copy, where it is a matter of CPU time used.
   const ended = addon.supervise(pid, mode === 'late' || mode === 'polls-late' ? 60_000 : mode === 'spins' ? 3_000 : 1_000, 0)
   const name = Object.entries(addon.Ended).find(([, value]) => value === ended)?.[0]
-  console.log(name === 'Lost' ? `${name} ${addon.lostHow()}` : name)
+  console.log([name, ...(name === 'Lost' ? [addon.lostHow()] : []), ...(addon.polled() ? ['polled'] : [])].join(' '))
 }

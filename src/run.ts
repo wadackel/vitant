@@ -733,6 +733,12 @@ export type SessionRecord = (
    * loaded: a worker replaced before the file's end leaves no `file` record.
    */
   | { type: 'statics'; file: string; sites: number[] }
+  /**
+   * A copy for a run of the file went longer than it may sit still with
+   * nothing but being woken to show it alive, as one does that looks for a
+   * lock file another process of the file holds, see `polled` in `native/src/lib.rs`.
+   */
+  | { type: 'polling'; file: string }
   /** A round ended, for reading where a run's time went: `bench/spent.ts`. */
   | { type: 'round'; round: number; startedAt: number; workers: number }
   /** A copy made for a run of the file held this many bytes of its own as it ended, shared with no other process. */
@@ -870,6 +876,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   /** Files a copy of a worker did not get through, which is where copies are checked. */
   const lost = new Set<string>()
+  /** Files whose runs wait for each other by the project's own doing, see the `polling` record. */
+  const polling = new Set<string>()
   /** Files that workers are started for: a copy made to go through one ended over something no mutant did. */
   const unhanded = new Set<string>()
   /**
@@ -925,6 +933,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
       else lost.add(record.file)
     }
+    if (record.type === 'polling') polling.add(record.file)
     if (record.type === 'pairing') pairOf(record.file).asked++
     if (record.type === 'pair' && record.met) {
       pairOf(record.file).met++
@@ -1375,7 +1384,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2668,6 +2677,21 @@ function changedSince(before: Map<string, string>, root: string): string[] {
  * round each for that, and three of them in a row left Effect's
  * `RateLimiter.test.ts`, with every mutant it reaches, without a verdict.
  */
+/**
+ * Whether the file's runs are made by one worker, one after another: those
+ * of a file whose runs got in each other's way, and a test trying a mutant
+ * in a copy, which is to have its file to itself as one trying it in a
+ * worker has. So are the runs of a file that lets one process at a time run
+ * it, through a lock file its setup looks for (mikro-orm): they stand in one
+ * line whatever is done, and more workers would each hold a place, as a
+ * copy waiting its turn does, that copies of other files could have. Its
+ * runs that went side by side went one after another, as in the suite, and
+ * count as they are.
+ */
+export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' | 'polling'>, plan: Pick<RoundPlan, 'whole'>, file: string): boolean {
+  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined)
+}
+
 export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<number>): { work: number; marked: number } {
   let count = 0
   for (const test of status.tests.values()) count += test.judged.size + Number(test.done)
@@ -3619,9 +3643,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // The runs of a file that is run one process at a time stand in one
         // line whatever is done; more workers for it would hold a place each
         // while they wait their turn.
-        // A test trying a mutant in a copy is to have its file to itself, as one trying it in a worker has.
+        const serial = runsInLine(status, next.plan, spec.moduleId)
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined)
-        const serial = status.exclusive.has(spec.moduleId) || trialing
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns

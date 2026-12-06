@@ -927,6 +927,17 @@ pub enum Ended {
     Lost,
 }
 
+/// Whether the copy `supervise` last waited for went longer than `stuck_ms`
+/// with nothing but being woken to show it alive, as one that looks for a
+/// lock file another process holds does.
+static POLLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See `POLLED`.
+#[napi]
+pub fn polled() -> bool {
+    POLLED.load(Ordering::Relaxed)
+}
+
 /// What the copy `supervise` last waited for was seen to hold that no other
 /// process shares, in bytes, see `held_bytes`: the most of its reads on
 /// Linux, and on macOS what it held as it ended, see `WEIGHED_BY_COPY`.
@@ -971,8 +982,8 @@ pub fn lost_how() -> String {
 /// message on a channel both share has to reach the copy. The copy has no
 /// thread to watch it, so the watching is done here. A copy is stuck when,
 /// for `stuck_ms`, its loop neither turned nor waited (see `waiting`), it
-/// used no CPU time to speak of, and its threads were not woken more than
-/// once a second, see `woken`.
+/// used no CPU time to speak of, nor did its child processes, and its
+/// threads were not woken more than once a second, see `woken`.
 #[napi]
 pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> {
     // Zero and below name groups of processes to `waitpid` and `kill`.
@@ -984,9 +995,13 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     let mut beats = 0;
     let mut beat_at = started;
     let mut beat_cpu = 0.0;
-    // How often the copy's threads had been woken when it was first seen to
-    // show no other sign of life since `beat_at`; read only from then on.
-    let mut beat_woken: Option<u64> = None;
+    // How often the copy's threads had been woken, and how much CPU time its
+    // child processes had used, when it was first seen to show no other sign
+    // of life since `beat_at`; read only from then on.
+    let mut beat_woken: Option<(Option<u64>, f64)> = None;
+    // Since when nothing but being woken has shown the copy alive, see `POLLED`.
+    let mut woken_since: Option<Instant> = None;
+    POLLED.store(false, Ordering::Relaxed);
     // When a heartbeat was first seen here, which is after it was made: the
     // stretch since reads as shorter than it is, and is ended later.
     let mut beat_seen = started;
@@ -1082,28 +1097,36 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             beat_at = Instant::now();
             beat_cpu = cpu;
             beat_woken = None;
+            woken_since = None;
             continue;
         }
         // A copy that sleeps and wakes, using next to no CPU time, looks for
         // something: a lock file another copy of the test file holds, in
         // mikro-orm, whose setup lets one process at a time run a file. One
-        // waiting on a lock no thread of it will let go of is not woken. Its
-        // loop does not turn, so nothing ends it by the clock but this: past
-        // its time, or in a test's body past the time the last turn gave it.
-        let now_woken = woken(pid);
-        match (beat_woken, now_woken) {
-            (Some(then), Some(woke)) if (woke.saturating_sub(then) as f64) > stuck_ms / 1000.0 => {
+        // whose child process works waits for it: zod's `redos.test.ts` waits
+        // through synckit for recheck's own binary. One waiting on a lock no
+        // thread of it will let go of is neither. Its loop does not turn, so
+        // nothing ends it by the clock but this: past its time, or in a
+        // test's body past the time the last turn gave it.
+        let now_woken = (woken(pid), children_cpu_ms(pid));
+        if let Some((then_woken, then_children)) = beat_woken {
+            let woke = matches!((then_woken, now_woken.0), (Some(then), Some(woke)) if (woke.saturating_sub(then) as f64) > stuck_ms / 1000.0);
+            let child_worked = now_woken.1 - then_children > stuck_ms / 20.0;
+            if woke || child_worked {
                 if deadline > 0.0 && now > deadline {
                     stop(pid);
                     set_lost_how("late".to_owned());
                     break Ended::Lost;
                 }
+                if !child_worked && woken_since.get_or_insert(beat_at).elapsed().as_secs_f64() * 1000.0 > stuck_ms {
+                    POLLED.store(true, Ordering::Relaxed);
+                }
                 beat_at = Instant::now();
                 beat_cpu = cpu;
-                beat_woken = Some(woke);
+                beat_woken = Some(now_woken);
             }
-            (None, _) => beat_woken = now_woken,
-            _ => {}
+        } else {
+            beat_woken = Some(now_woken);
         }
         if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
             stop(pid);
@@ -1190,6 +1213,32 @@ fn has_child(pid: i32) -> bool {
         // A kernel without the file: what cannot be told keeps the copy.
         Err(_) => true,
     }
+}
+
+/// The CPU time the child processes of a process have used, in milliseconds.
+fn children_cpu_ms(pid: i32) -> f64 {
+    children(pid).into_iter().filter_map(cpu_ms).sum()
+}
+
+#[cfg(target_os = "macos")]
+fn children(pid: i32) -> Vec<i32> {
+    let mut children = [0 as libc::c_int; 64];
+    // SAFETY: the kernel fills at most the buffer it is given.
+    let count = unsafe { libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), size_of_val(&children) as libc::c_int) };
+    children[..usize::try_from(count).unwrap_or(0).min(children.len())].to_vec()
+}
+
+/// Those of every thread: a child that a worker thread started, as synckit's
+/// does, is listed under that thread alone.
+#[cfg(not(target_os = "macos"))]
+fn children(pid: i32) -> Vec<i32> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return Vec::new() };
+    let mut children = Vec::new();
+    for task in tasks.flatten() {
+        let Ok(listed) = std::fs::read_to_string(task.path().join("children")) else { continue };
+        children.extend(listed.split_ascii_whitespace().filter_map(|child| child.parse::<i32>().ok()));
+    }
+    children
 }
 
 fn stop(pid: i32) {
