@@ -708,10 +708,11 @@ export type SessionRecord = (
    * A copy could not be made as a mutant's module began its own code while
    * the file loaded (`why`), `ms` into loading. `fit` is the first site of
    * the last module to begin before it where one could have been, `fitMs`
-   * into loading, see `WholeJob.from`; `from` says a job planned for such
-   * a begin was refused.
+   * into loading, see `WholeJob.from`. `from` says jobs planned for such a
+   * begin were refused there for what the process held, `mutants` those
+   * refused because a site of their module had run.
    */
-  | { type: 'loading'; file: string; why?: string; ms?: number; fit?: number; fitMs?: number; from?: boolean }
+  | { type: 'loading'; file: string; why?: string; ms?: number; fit?: number; fitMs?: number; from?: boolean; mutants?: number[] }
   /** A worker given the file's runs made none of them. */
   | { type: 'idle'; file: string }
   /**
@@ -813,10 +814,16 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
   const unpaused = new Set<string>()
-  /** Of those, the first site of the last module to begin where one could have been, see `WholeJob.from`. */
+  /**
+   * Of those, the first site of the last module to begin where one could
+   * have been, see `WholeJob.from`; the smallest such site where processes
+   * name more than one, so that the plan does not depend on which said so last.
+   */
   const fitBegins = new Map<string, number>()
-  /** Of those, the files where no module began fit for a copy, or a copy planned for such a begin was refused there. */
+  /** Of those, the files where no module began fit for a copy, or copies planned for such a begin were refused there for what the process held. */
   const unfit = new Set<string>()
+  /** Runs of a mutant with a file, `wholeKey`, that were planned for such a begin and refused there because a site of the mutant's module had run. */
+  const unfitJobs = new Set<string>()
   /** Test files whose tests read a clock other than this process's, see `EarlyRecord.clock`. */
   const clocked = new Set<string>()
   /** Whole-file runs that a copy of a worker did not get through. */
@@ -996,8 +1003,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.type === 'apart') apart.set(record.test, record.verdict === 'passed' && apart.get(record.test) !== false)
     if (record.type === 'loading') {
       unpaused.add(record.file)
-      if (record.fit === undefined || record.from) unfit.add(record.file)
-      else fitBegins.set(record.file, record.fit)
+      // A job refused at the begin it was planned for, for a site of its own module, says nothing of the begins for the others.
+      if (record.fit !== undefined) fitBegins.set(record.file, Math.min(record.fit, fitBegins.get(record.file) ?? Infinity))
+      if ((record.fit === undefined && !record.mutants) || record.from) unfit.add(record.file)
+      for (const mutant of record.mutants ?? []) unfitJobs.add(wholeKey(mutant, record.file))
     }
     if (record.type === 'early') {
       if (record.site === -1) sharing.add(record.file)
@@ -1413,7 +1422,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2041,7 +2050,7 @@ function planPhase(
       loading:
         early &&
         status.staticSites.has(file) &&
-        (!status.unpaused.has(file) || (status.fitBegins.has(file) && !status.unfit.has(file))) &&
+        (!status.unpaused.has(file) || (status.fitBegins.has(file) && !status.unfit.has(file) && !status.unfitJobs.has(wholeKey(mutant, file)))) &&
         !status.lost.has(file) &&
         !status.clocked.has(file),
       again: remade ? again : undefined,

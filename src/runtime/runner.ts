@@ -2625,29 +2625,35 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const fit = this.fit
       if (!shared) this.fit = { site: first, ms: realNow() - this.loadStart }
       if (due.length === 0) return
-      const ran = due.some((job) => runtime.h.subarray(...(job.from === first && job.module ? job.module : [first, end])).includes(1))
-      const why = ran ? 'ran' : shared
-      if (why) {
+      // What the process holds refuses every job here; a site that ran, as a
+      // function of the module called through an import cycle does before it
+      // begins, only the jobs of that module, each planned here for its own.
+      const planned = (job: WholeJob) => job.from === first && job.module !== undefined && (job.site < first || job.site >= end)
+      const refused = shared ? due : due.filter((job) => runtime.h.subarray(...(planned(job) ? job.module! : [first, end])).includes(1))
+      if (refused.length > 0) {
         // The jobs are left for the next round, which makes them at the last
         // module's begin that was fit for a copy, or before the file loads
         // where there was none or a job planned for such a begin was refused.
-        const from = due.some((job) => job.from !== undefined)
-        if (!this.unpaused || from) {
+        const from = shared !== undefined && refused.some((job) => job.from !== undefined)
+        const mutants = shared ? [] : refused.filter((job) => job.from !== undefined).map((job) => job.mutant)
+        if (!this.unpaused || from || mutants.length > 0) {
           emit({
             type: 'loading',
             file: this.wholeFile,
-            why,
-            held: why === 'held' ? [...held] : undefined,
+            why: shared ?? 'ran',
+            held: shared === 'held' ? [...held] : undefined,
             ms: realNow() - this.loadStart,
             ...(fit ? { fit: fit.site, fitMs: fit.ms } : {}),
             ...(from ? { from } : {}),
+            ...(mutants.length > 0 ? { mutants } : {}),
           })
         }
         this.unpaused = true
-        return
+        if (refused.length === due.length) return
       }
       const stoppedAt = preciseNow()
       for (const job of due) {
+        if (refused.includes(job)) continue
         if (!this.open(job) || !claim(`whole.${job.id}`)) continue
         if (this.copy(job, 'copied while loading')) {
           if (job.site < first || job.site >= end) this.wholeFrom = first
