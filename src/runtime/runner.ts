@@ -610,7 +610,7 @@ interface Cloner {
   done(): void
   /** Waits for a copy to end and says how it did. */
   supervise(pid: number, stuckMs: number, residentLimit: number): number
-  /** Whether the copy `supervise` last waited for went longer than it may sit still with nothing but being woken to show it alive. */
+  /** Whether the copy `supervise` last waited for went longer than it may sit still with nothing but being woken to show it alive, and then went on: turned its loop or ended with its verdict. */
   polled(): boolean
   /** Waits for a copy that watches itself; the code it ended itself with, -1, or -2 where it was stopped as stuck. */
   host(pid: number, stuckMs: number): number
@@ -2299,8 +2299,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // waits is stopped by it, see `turned` and `supervise` in the addon.
       const copiedAt = preciseNow()
       const ended = cloner!.supervise(pid, STUCK_MS, job.control || job.calm ? 0 : residentLimitOf(job))
-      // It waited for another process of the file, which the main process
-      // then has make the file's runs one after another, see `runsInLine`.
+      // It may have waited for another process of the file; once two copies
+      // have, the main process makes the file's runs one after another, see `runsInLine`.
       if (cloner!.polled()) emit({ type: 'polling', file: this.wholeFile })
       // Only a run that went to its end: one stopped for its memory is made
       // again alone, and one stopped as a loop held what no other run will.

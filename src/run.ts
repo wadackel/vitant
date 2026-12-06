@@ -878,10 +878,13 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   /** Files a copy of a worker did not get through, which is where copies are checked. */
   const lost = new Set<string>()
   /**
-   * Files two copies or more for runs of which waited for another process,
-   * see the `polling` record: one alone may have waited on a thread of its
-   * own that slept and woke, and the file would be run one process at a
-   * time for good.
+   * Files two copies or more for runs of which were kept alive by nothing
+   * but being woken and then went on, see the `polling` record: as one
+   * waiting for another process's lock file is, and also one waiting in
+   * `spawnSync` on a child that prints now and then with little CPU time, or
+   * a test's own retry on `Atomics.wait`. That costs only speed: such a file
+   * is run one process at a time for good, and judged as before. One copy
+   * alone may have waited on a thread of its own that slept and woke.
    */
   const polling = new Set<string>()
   const pollingCopies = new Map<string, number>()
