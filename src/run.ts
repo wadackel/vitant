@@ -421,6 +421,8 @@ interface WholeRecord {
   stoppedMs?: number
   /** Absent on a verdict taken over from an earlier run of the tool. */
   by?: keyof WholeRuns
+  /** Copied while loading at the begin of a module before the mutant's, that module's first site: see `WholeJob.from`. */
+  from?: number
   /** The tests of `tests` that ran out of the time Vitest gives them, with no loop this runner ended. */
   overran?: string[]
   /**

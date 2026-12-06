@@ -1832,6 +1832,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** This copy repeats a run that failed where no test had failed while trying the mutant. */
     /** How the process making the whole-file run came to be. */
     private wholeBy: 'started' | CopiedBy = 'started'
+    /** For a copy made at an earlier module's begin than its mutant's, see `WholeJob.from`, that module's first site. */
+    private wholeFrom: number | undefined
     /** This process loads the file with no mutant on, to be copied for each job once it has. */
     private template = false
     /** This process loads the file with no mutant on, to be copied for its tries once it has, see `handTries`. */
@@ -2601,7 +2603,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
 
     /**
      * Makes the copies for the jobs whose mutants are in the module now
-     * beginning its own code, the one with sites `first` to `end`. Nothing is
+     * beginning its own code, the one with sites `first` to `end`, and for
+     * those planned for its begin (`WholeJob.from`). Nothing is
      * awaited here: a pause would let what the modules before it queued run
      * ahead of its code, which no run of the suite does, and a copy made
      * without one goes on from the same queue. Only where nothing this
@@ -2647,6 +2650,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       for (const job of due) {
         if (!this.open(job) || !claim(`whole.${job.id}`)) continue
         if (this.copy(job, 'copied while loading')) {
+          if (job.site < first || job.site >= end) this.wholeFrom = first
           stoodStill(preciseNow() - stoppedAt)
           runtime.m = undefined
           this.waiting = []
@@ -3562,6 +3566,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         alone: this.whole!.exclusive || this.whole!.quiet,
         quiet: this.whole!.quiet,
         by: this.wholeBy,
+        ...(this.wholeFrom !== undefined ? { from: this.wholeFrom } : {}),
         ms: preciseNow() - this.wholeStartedAt,
         ...this.spentFields(),
         ...(usage ? { faults: usage.minorPageFault, userMs: usage.userCPUTime / 1000, systemMs: usage.systemCPUTime / 1000 } : {}),
