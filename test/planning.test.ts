@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { headway, inspect, planRound, type SessionRecord, stalledRound } from '../src/run.ts'
+import { headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -301,5 +301,32 @@ describe('a time-out beside other runs of a file that passes alone', () => {
   it('gives the file away by processor time where a run wrote outside the session or started a process, or that was not counted', () => {
     expect([...inspect(records(true)).exclusive]).toEqual([file])
     expect([...inspect(records()).exclusive]).toEqual([file])
+  })
+})
+
+describe('a file copies of which waited for another process', () => {
+  // As mikro-orm's `EntityManager.sqlite.test.ts`: its setup holds each test
+  // file with a lock file, and copies waited for another process's.
+  const file = '/project/locked.test.ts'
+  const other = '/project/other.test.ts'
+  const records: SessionRecord[] = [
+    { type: 'file', file, tests: ['t1'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'whole', file, mutant: 0, verdict: 'failed', test: 't1', tests: ['t1'], alone: false, by: 'copied before load', at: 1 } as SessionRecord,
+    { type: 'whole', file, mutant: 1, verdict: 'passed', alone: false, by: 'copied before load', at: 2 } as SessionRecord,
+  ]
+  const polling = [3, 4].map((at) => ({ type: 'polling', file, at }) as SessionRecord)
+
+  it('has its runs made one after another once two copies did', () => {
+    expect(runsInLine(inspect([...records, ...polling]), { whole: {} }, file)).toBe(true)
+    expect(runsInLine(inspect([...records, ...polling]), { whole: {} }, other)).toBe(false)
+    expect(runsInLine(inspect([...records, polling[0]]), { whole: {} }, file)).toBe(false)
+    expect(runsInLine(inspect(records), { whole: {} }, file)).toBe(false)
+  })
+
+  it('is judged as before, and not given away as one whose runs got in each other\'s way', () => {
+    const status = inspect([...records, ...polling])
+    expect([...status.exclusive]).toEqual([])
+    expect(status.detected.get(0)).toEqual(inspect(records).detected.get(0))
+    expect(status.detected.has(1)).toBe(false)
   })
 })

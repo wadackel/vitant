@@ -52,6 +52,27 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
     expect(waits('stuck')).toBe('Lost still')
   }, 30_000)
 
+  it('leaves a copy alone while it sleeps and wakes in a callback, as one waiting for a lock file does', () => {
+    expect(waits('polls')).toBe('Done polled')
+  }, 30_000)
+
+  it('leaves a copy alone while a child process of it works, and stops one whose child sleeps', () => {
+    expect(waits('child')).toBe('Done')
+    // Woken by what it writes, it is not taken for a copy waiting for another process of its file.
+    expect(waits('child-writes')).toBe('Done')
+    // Each child is gone, and reaped, before the next.
+    expect(waits('children-reaped')).toBe('Done')
+    expect(waits('child-idle')).toBe('Lost still')
+  }, 30_000)
+
+  it('stops a copy that sleeps and wakes in a callback past its time, and says nothing of polling for one that never went on', () => {
+    expect(waits('polls-late')).toBe('Lost late')
+  }, 30_000)
+
+  it('stops a copy that sleeps and wakes in a callback before it has a time, which nothing else would end', () => {
+    expect(waits('polls-untimed')).toBe('Lost still')
+  }, 30_000)
+
   // What the record of a lost run says, from the addon itself, against what the basic e2e leaves out of its count.
   const lost = (signal: string, beats: number): string =>
     spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'lost.mjs'), addon!, signal, String(beats)], { encoding: 'utf8' }).stdout.trim()

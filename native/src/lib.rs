@@ -847,6 +847,10 @@ fn turned(now: bool) {
             unsafe { libc::_exit(1) };
         }
         shared.cpu_ms.store(cpu.to_bits(), Ordering::Relaxed);
+        // As `publish_wait` does: a copy that never waits in its loop, sleeping
+        // in a callback from its first turn on, has its time all the same.
+        shared.deadline_ms.store(deadline.to_bits(), Ordering::Relaxed);
+        shared.body_ms.store(body.to_bits(), Ordering::Relaxed);
         shared.limit_ms.store(seen.beat.get(1).to_bits(), Ordering::Relaxed);
         shared.floor_ms.store(seen.stretch.get(1).to_bits(), Ordering::Relaxed);
         shared.beats.fetch_add(1, Ordering::Relaxed);
@@ -919,11 +923,25 @@ pub enum Ended {
     /// holds that much and then ends passes there.
     Memory,
     /// Without a verdict. It ended on its own, as it does once it is over
-    /// its time by the clock, or waited in its event loop past that time and
-    /// was stopped (`late`); or it sat without using CPU time, turning its
-    /// event loop or waiting in it, as one waiting for a thread it does not
-    /// have would, and was stopped (`still`).
+    /// its time by the clock, or waited in its event loop, or slept and woke
+    /// in a callback, past that time and was stopped (`late`); or it sat
+    /// without using CPU time, turning its event loop, waiting in it or being
+    /// woken, as one waiting for a thread it does not have would, and was
+    /// stopped (`still`).
     Lost,
+}
+
+/// Whether the copy `supervise` last waited for went longer than `stuck_ms`
+/// with nothing but being woken to show it alive, as one that looks for a
+/// lock file another process holds does, and then went on: turned its loop
+/// or ended with its verdict. One that sleeps and wakes until it is stopped
+/// may wait for a thread of its own, or loop for good.
+static POLLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See `POLLED`.
+#[napi]
+pub fn polled() -> bool {
+    POLLED.load(Ordering::Relaxed)
 }
 
 /// What the copy `supervise` last waited for was seen to hold that no other
@@ -969,8 +987,9 @@ pub fn lost_how() -> String {
 /// Waits for a copy to end, without running this process's event loop: a
 /// message on a channel both share has to reach the copy. The copy has no
 /// thread to watch it, so the watching is done here. A copy is stuck when,
-/// for `stuck_ms`, its loop neither turned nor waited (see `waiting`) and
-/// it used no CPU time to speak of.
+/// for `stuck_ms`, its loop neither turned nor waited (see `waiting`), it
+/// used no CPU time to speak of, nor did its child processes, and its
+/// threads were not woken more than once a second, see `woken`.
 #[napi]
 pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> {
     // Zero and below name groups of processes to `waitpid` and `kill`.
@@ -982,6 +1001,16 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
     let mut beats = 0;
     let mut beat_at = started;
     let mut beat_cpu = 0.0;
+    // How often the copy's threads had been woken, and how much CPU time its
+    // child processes had used, when it was first seen to show no other sign
+    // of life since `beat_at`; read only from then on.
+    let mut beat_woken: Option<(Option<u64>, f64)> = None;
+    // Since when nothing but being woken has shown the copy alive, and the
+    // CPU time its child processes had used then, see `POLLED`.
+    let mut woken_since: Option<(Instant, f64)> = None;
+    // Such a stretch went past `stuck_ms`; it counts once the copy goes on.
+    let mut polled = false;
+    POLLED.store(false, Ordering::Relaxed);
     // When a heartbeat was first seen here, which is after it was made: the
     // stretch since reads as shorter than it is, and is ended later.
     let mut beat_seen = started;
@@ -1001,6 +1030,7 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
                 peak = f64::from_bits(shared.held.load(Ordering::Relaxed));
             }
             if ended == pid && wrote {
+                POLLED.store(polled, Ordering::Relaxed);
                 break Ended::Done;
             }
             let how = if ended != pid {
@@ -1073,10 +1103,52 @@ pub fn supervise(pid: i32, stuck_ms: f64, resident_limit: f64) -> Result<Ended> 
             break Ended::Blocked;
         }
         if count != beats || cpu - beat_cpu > stuck_ms / 20.0 || waits {
+            if count != beats && polled {
+                POLLED.store(true, Ordering::Relaxed);
+            }
             beats = count;
             beat_at = Instant::now();
             beat_cpu = cpu;
-        } else if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
+            beat_woken = None;
+            woken_since = None;
+            continue;
+        }
+        // A copy that sleeps and wakes, using next to no CPU time, looks for
+        // something: a lock file another copy of the test file holds, in
+        // mikro-orm, whose setup lets one process at a time run a file. One
+        // whose child process works waits for it: zod's `redos.test.ts` waits
+        // through synckit for recheck's own binary. One waiting on a lock no
+        // thread of it will let go of is neither. Its loop does not turn, so
+        // nothing ends it by the clock but this: past its time, or in a
+        // test's body past the time the last turn gave it; one that has no
+        // time yet has nothing to end it, and sits still as before.
+        let now_woken = (woken(pid), children_cpu_ms(pid));
+        if let Some((then_woken, then_children)) = beat_woken {
+            let woke = matches!((then_woken, now_woken.0), (Some(then), Some(woke)) if (woke.saturating_sub(then) as f64) > stuck_ms / 1000.0);
+            let child_worked = now_woken.1 - then_children > stuck_ms / 20.0;
+            if (woke || child_worked) && deadline > 0.0 {
+                if now > deadline {
+                    stop(pid);
+                    set_lost_how("late".to_owned());
+                    break Ended::Lost;
+                }
+                // A child that works a little between wakes, as recheck's does
+                // while synckit's thread reads what it writes, is waited for
+                // too, and is no other process holding the file.
+                let (since, children_then) = *woken_since.get_or_insert((beat_at, then_children));
+                if now_woken.1 - children_then > stuck_ms / 20.0 {
+                    woken_since = None;
+                } else if since.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
+                    polled = true;
+                }
+                beat_at = Instant::now();
+                beat_cpu = cpu;
+                beat_woken = Some(now_woken);
+            }
+        } else {
+            beat_woken = Some(now_woken);
+        }
+        if beat_at.elapsed().as_secs_f64() * 1000.0 > stuck_ms {
             stop(pid);
             set_lost_how("still".to_owned());
             break Ended::Lost;
@@ -1161,6 +1233,67 @@ fn has_child(pid: i32) -> bool {
         // A kernel without the file: what cannot be told keeps the copy.
         Err(_) => true,
     }
+}
+
+/// The CPU time the processes a process started have used, in
+/// milliseconds: those it has reaped, as each run of `execSync` is, and
+/// those still running, with theirs, down to a pipeline's under `sh -c`.
+fn children_cpu_ms(pid: i32) -> f64 {
+    fn below(pid: i32, depth: u32) -> f64 {
+        let reaped = reaped_cpu_ms(pid).unwrap_or(0.0);
+        if depth == 0 {
+            return reaped;
+        }
+        reaped + children(pid).into_iter().map(|child| cpu_ms(child).unwrap_or(0.0) + below(child, depth - 1)).sum::<f64>()
+    }
+    below(pid, 4)
+}
+
+/// The CPU time of the children a process has waited for, in milliseconds.
+#[cfg(target_os = "macos")]
+fn reaped_cpu_ms(pid: i32) -> Option<f64> {
+    let unit = nanoseconds_per_unit();
+    // SAFETY: the kernel fills the structure, which is plain numbers.
+    unsafe {
+        let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) != 0 {
+            return None;
+        }
+        Some((usage.ri_child_user_time + usage.ri_child_system_time) as f64 * unit / 1e6)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reaped_cpu_ms(pid: i32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_ascii_whitespace().skip(13);
+    let user: f64 = fields.next()?.parse().ok()?;
+    let system: f64 = fields.next()?.parse().ok()?;
+    // SAFETY: plain system call.
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    Some((user + system) * 1000.0 / per_second)
+}
+
+#[cfg(target_os = "macos")]
+fn children(pid: i32) -> Vec<i32> {
+    let mut children = [0 as libc::c_int; 64];
+    // SAFETY: the kernel fills at most the buffer it is given.
+    let count = unsafe { libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), size_of_val(&children) as libc::c_int) };
+    children[..usize::try_from(count).unwrap_or(0).min(children.len())].to_vec()
+}
+
+/// Those of every thread: a child that a worker thread started, as synckit's
+/// does, is listed under that thread alone.
+#[cfg(not(target_os = "macos"))]
+fn children(pid: i32) -> Vec<i32> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return Vec::new() };
+    let mut children = Vec::new();
+    for task in tasks.flatten() {
+        let Ok(listed) = std::fs::read_to_string(task.path().join("children")) else { continue };
+        children.extend(listed.split_ascii_whitespace().filter_map(|child| child.parse::<i32>().ok()));
+    }
+    children
 }
 
 fn stop(pid: i32) {
@@ -1347,6 +1480,35 @@ fn cpu_ms(pid: i32) -> Option<f64> {
     // SAFETY: plain system call.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     Some((user + system) * 1000.0 / per_second)
+}
+
+/// How many times the threads of a process have slept and been woken: on
+/// macOS by an interrupt, as the end of a timed wait is; on Linux at all.
+/// Not the switches between threads, which macOS counts with those a thread
+/// that never sleeps is taken off the processor for: 60 a second in a loop
+/// that ran for good, 20 in one that slept 50 ms at a time.
+#[cfg(target_os = "macos")]
+fn woken(pid: i32) -> Option<u64> {
+    // SAFETY: the kernel fills the structure, which is plain numbers.
+    unsafe {
+        let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) != 0 {
+            return None;
+        }
+        Some(usage.ri_interrupt_wkups)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn woken(pid: i32) -> Option<u64> {
+    let mut total = 0;
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
+        // A thread that ended since the directory was read has no status left.
+        let Ok(status) = std::fs::read_to_string(task.path().join("status")) else { continue };
+        let line = status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+        total += line.and_then(|count| count.trim().parse::<u64>().ok()).unwrap_or(0);
+    }
+    Some(total)
 }
 
 /// The time this process has spent on a processor and the time it has spent

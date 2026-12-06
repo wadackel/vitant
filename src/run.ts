@@ -733,6 +733,13 @@ export type SessionRecord = (
    * loaded: a worker replaced before the file's end leaves no `file` record.
    */
   | { type: 'statics'; file: string; sites: number[] }
+  /**
+   * A copy for a run of the file went longer than it may sit still with
+   * nothing but being woken to show it alive, as one does that looks for a
+   * lock file another process of the file holds, and then went on, see
+   * `polled` in `native/src/lib.rs`.
+   */
+  | { type: 'polling'; file: string }
   /** A round ended, for reading where a run's time went: `bench/spent.ts`. */
   | { type: 'round'; round: number; startedAt: number; workers: number }
   /** A copy made for a run of the file held this many bytes of its own as it ended, shared with no other process. */
@@ -870,6 +877,17 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   /** Files a copy of a worker did not get through, which is where copies are checked. */
   const lost = new Set<string>()
+  /**
+   * Files two copies or more for runs of which were kept alive by nothing
+   * but being woken and then went on, see the `polling` record: as one
+   * waiting for another process's lock file is, and also one waiting in
+   * `spawnSync` on a child that prints now and then with little CPU time, or
+   * a test's own retry on `Atomics.wait`. That costs only speed: such a file
+   * is run one process at a time for good, and judged as before. One copy
+   * alone may have waited on a thread of its own that slept and woke.
+   */
+  const polling = new Set<string>()
+  const pollingCopies = new Map<string, number>()
   /** Files that workers are started for: a copy made to go through one ended over something no mutant did. */
   const unhanded = new Set<string>()
   /**
@@ -924,6 +942,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
       else lost.add(record.file)
+    }
+    if (record.type === 'polling') {
+      pollingCopies.set(record.file, (pollingCopies.get(record.file) ?? 0) + 1)
+      if (pollingCopies.get(record.file)! >= 2) polling.add(record.file)
     }
     if (record.type === 'pairing') pairOf(record.file).asked++
     if (record.type === 'pair' && record.met) {
@@ -1375,7 +1397,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2661,6 +2683,24 @@ function changedSince(before: Map<string, string>, root: string): string[] {
 }
 
 /**
+ * Whether the file's runs are made by one worker, one after another: those
+ * of a file whose runs got in each other's way, and a test trying a mutant
+ * in a copy, which is to have its file to itself as one trying it in a
+ * worker has. So are the runs of a file copies of which waited for another
+ * process (`polling`), as mikro-orm's do for the lock file its setup holds
+ * each test file with: more workers on it would each hold a place, waiting
+ * their turn, that copies of other files could have. That lock does not
+ * keep every run of the file apart (a copy made after the file loaded runs
+ * on the lock of the process it was copied from, and its `afterAll` removes
+ * it), so this says nothing of how its runs are judged: runs of it that
+ * disagree give the file away as those of any other file do. A run of it
+ * that needs a worker started for it still gets one of its own.
+ */
+export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' | 'polling'>, plan: Pick<RoundPlan, 'whole'>, file: string): boolean {
+  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined)
+}
+
+/**
  * How much the records hold of what a round is made for; a round that adds
  * nothing to it got nowhere. A test that tries a mutant with its file to
  * itself counts though it had tried the mutant before, next to other runs,
@@ -3619,9 +3659,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // The runs of a file that is run one process at a time stand in one
         // line whatever is done; more workers for it would hold a place each
         // while they wait their turn.
-        // A test trying a mutant in a copy is to have its file to itself, as one trying it in a worker has.
+        const serial = runsInLine(status, next.plan, spec.moduleId)
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined)
-        const serial = status.exclusive.has(spec.moduleId) || trialing
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns
