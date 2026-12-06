@@ -189,10 +189,10 @@ describe('test files whose runs do not stand each other, or that fail now and th
 const startedOnly = ['--no-clone']
 
 // The file is replayed, and its last test cannot run twice in one process.
-// Once a process has found that, the processes after it run the tests before
-// it once and copy themselves before it for each of its tries; each copy is
-// one that had run them.
-it.skipIf(!addonTarget())('copies a process before a test it cannot run twice for each of its tries', () => {
+// A process for the file's tries runs the tests before each test with tries
+// left once and copies itself before it for them, then goes on to the next;
+// each copy is one that had run them.
+it.skipIf(!addonTarget())('copies a process before each test with tries left in a replayed file, a test it cannot run twice among them', () => {
   const report = reportPath('banner')
   const cli = tool(['--root', fixture('basic'), '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
@@ -203,14 +203,16 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(statusOf(15, 'printed -= 1')).toBe('Survived')
   const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
   const said = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
-    .filter((line) => line.includes('test/banner.test.ts')).map((line) => JSON.parse(line) as { type: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number })
+    .filter((line) => line.includes('test/banner.test.ts')).map((line) => JSON.parse(line) as { type: string; id?: string; test?: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number })
   const anchors = said.filter((record) => record.type === 'anchor')
   expect(anchors.filter((record) => record.why !== undefined)).toEqual([])
-  expect(anchors.length).toBeGreaterThan(0)
+  // Before the test that cannot run twice, and before one that can.
+  const once = said.find((record) => record.type === 'test' && record.nonRepeatable)!.id
+  expect(anchors.filter((record) => record.test === once).length).toBeGreaterThan(0)
+  expect(anchors.filter((record) => record.test !== once).length).toBeGreaterThan(0)
   // The copies made there came to the test without running the 85 ms of tests before it.
   const found = said.filter((record) => record.type === 'test' && record.nonRepeatable)
   expect(found.filter((record) => (record.replayMs ?? Infinity) < 50).length).toBeGreaterThan(0)
-  expect(found.filter((record) => (record.replayMs ?? 0) >= 85).length).toBeGreaterThan(0)
 }, 120_000)
 
 describe('a test file that fails outside its tests with no mutant on', () => {
