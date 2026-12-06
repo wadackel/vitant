@@ -1898,9 +1898,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // file, so the next copy goes on with the file here and now, where
         // a worker Vitest started has to leave the rest to the next round:
         // one file of vue took eighteen rounds that way. Not without end,
-        // for a copy that ends so having got nowhere.
-        if (ended === RECYCLED && copies < MAX_COPIES) continue
-        if (ended === RECYCLED) emit({ type: 'cap', file, copies, by: 'handed' })
+        // for a copy that ends so having got nowhere, nor once others have
+        // taken the rest, which the next copy would load the file to find.
+        const left = ended === RECYCLED && !this.spent(file)
+        if (left && copies < MAX_COPIES) continue
+        if (left) emit({ type: 'cap', file, copies, by: 'handed' })
         if (ended !== 0 && ended !== RECYCLED) {
           // A copy can end over what a worker started for the file would not
           // meet, a thread it does not have for one. One that a mutant
@@ -1927,6 +1929,21 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       workerResources = activeResources()
       this.keepToItself()
       return false
+    }
+
+    /**
+     * Whether the file has nothing left for a process that takes it: every
+     * try of its tests is taken, it has no test to probe, and no run of it
+     * is open. The round gives a file as many processes as its tries would
+     * keep busy, but each process claims chunk after chunk while any is left:
+     * on headlamp 26 processes made every try of `storybook.test.tsx` in a
+     * round, and 238 more loaded it after them, 9 s each, to find none.
+     */
+    private spent(file: string | undefined): boolean {
+      if (!plan || file === undefined || file in plan.probe) return false
+      const tests = plan.driven[file]
+      if (!tests || tests.some(untaken)) return false
+      return !(plan.whole[file] ?? []).some((job) => !claimed(`whole.${job.id}`) && this.open(job))
     }
 
     /** Whether this copy is to load the file once for its tries and copy itself for them, see `handTries`. */
@@ -2037,13 +2054,28 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.fileStart = realNow()
       loadRound()
       const file = typeof paths[0] === 'string' ? paths[0] : paths[0]?.filepath
-      if (cloner && !hosted && !cloned && !watching && plan?.handed.includes(file) && (await this.handOver(file))) return super.onBeforeCollect?.(paths)
+      if (cloner && !hosted && !cloned && !watching && plan?.handed.includes(file)) {
+        // Nothing to copy itself for; it tells Vitest the file had no tests, as after a copy.
+        if (this.spent(file)) {
+          exitGuard ??= process.exit
+          this.away = true
+          this.keepToItself()
+          return super.onBeforeCollect?.(paths)
+        }
+        if (await this.handOver(file)) return super.onBeforeCollect?.(paths)
+      }
       loaded = false
       this.idle = false
       this.measuring = false
       this.wholeFile = file
       this.startedAtLoad = addon ? startedNow() : undefined
       const jobs = plan?.whole[file] ?? []
+      if (this.spent(file)) {
+        this.idle = true
+        this.template = false
+        this.loadStart = realNow()
+        return super.onBeforeCollect?.(paths)
+      }
       // Before anything of the file runs here, loading it included.
       if (plan?.quiet) await alone(plan.together?.includes(file) ? file : '')
       else if (plan?.exclusive.includes(file)) await alone(file)
@@ -2690,7 +2722,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.away) return super.onCollected?.(files)
       // How long the file took to load here, for reading where a run's time went: `bench/spent.ts`.
       // A copy made while the file loaded has its loading from the process it was copied from.
-      if (this.wholeBy !== 'copied while loading') emit({ type: 'loaded', file: this.wholeFile, ms: realNow() - this.loadStart, template: this.template, whole: this.whole !== undefined })
+      // An idle process loaded nothing, and its few milliseconds would pass for a load of the file where `planPhase` weighs a started worker against copies.
+      if (this.wholeBy !== 'copied while loading' && !this.idle) emit({ type: 'loaded', file: this.wholeFile, ms: realNow() - this.loadStart, template: this.template, whole: this.whole !== undefined })
       if (this.template) {
         runtime.m = undefined
         // Jobs whose modules did not begin while the file loaded.

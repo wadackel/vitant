@@ -91,9 +91,10 @@ describe('running the fixture project', () => {
     expect(tried.slice(0, first + 1).filter((record) => !own.has(record.pid))).toEqual([])
     const roundOf = (at: number) => rounds.find((round) => at > round.startedAt && at <= round.at)?.round ?? Infinity
     const stopped = tried[first]
-    // In the round of that first stop, the next process for the file loads it to copy itself.
-    const next = loads.find((load) => !load.whole && load.at > stopped.at && roundOf(load.at) === roundOf(stopped.at))
-    expect(next?.template).toBe(true)
+    // In the round of that first stop, any later process for the file loads it
+    // to copy itself; where the stop left none of the file's tries, none loads it.
+    const next = loads.filter((load) => !load.whole && load.at > stopped.at && roundOf(load.at) === roundOf(stopped.at))
+    expect(next.filter((load) => !load.template)).toEqual([])
     const later = tried.filter((record) => roundOf(record.at) > roundOf(stopped.at))
     expect(later.some((record) => !own.has(record.pid) && record.stop === 'tainted')).toBe(true)
     expect(statusOf('src/latch.ts', 4, 'true')).toBe('Killed')

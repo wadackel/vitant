@@ -123,6 +123,8 @@ export interface RoundPlan {
   stoppedTries: string[]
   /** Test files of which the round only makes runs of the whole file: no test of theirs is driven, and none still needs its unmutated run. */
   wholeOnly: string[]
+  /** Per test file, its tests of `tests`, so that a process can tell before it loads the file whether any of their tries is left untaken. */
+  driven: Record<string, string[]>
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */
   rss: Record<string, number>
 }
