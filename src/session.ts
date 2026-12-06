@@ -18,7 +18,7 @@ export interface SessionConfig {
   /** A mutant run may take `baselineMs * timeoutFactor + timeoutMs` before it is abandoned. */
   timeoutFactor: number
   timeoutMs: number
-  /** Heap size at which a worker hands its file over to a fresh one. */
+  /** Growth of the heap since its first try at which a worker hands its file over to a fresh one. */
   recycleHeapBytes: number
   /** The most the whole-file runs in copies may be expected to hold together, in bytes; 0 for what the machine has available. */
   memoryBytes: number
@@ -501,6 +501,25 @@ export function sessionPaths(dir: string) {
     /** The temp directory of this process while Vitest is created, where Vitest from version 4 keeps the modules it hands the workers. */
     temp: path.join(dir, 'temp'),
   }
+}
+
+/** What a process holds: its live heap as of the last major collection, and its resident size. */
+export interface Held {
+  heap: number
+  rss: number
+}
+
+/**
+ * Whether a process that tries mutants has grown enough since its first try
+ * to hand its work to a fresh one. The live heap catches leaks; the resident
+ * size also catches a heap that grows without a major collection and memory
+ * held outside it, such as jsdom's native allocations. Counted from the
+ * first try, not from nothing: a copy of ComfyUI's `AgentPanelRoot.test.ts`
+ * held 3.6 GB of the file's own by its test, and 30 copies in a row were each
+ * let go after eight tries.
+ */
+export function outgrewTries(now: Held, from: Held, limitBytes: number): boolean {
+  return now.heap - from.heap > limitBytes || now.rss - from.rss > limitBytes * 1.5
 }
 
 /**
