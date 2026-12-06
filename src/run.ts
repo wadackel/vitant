@@ -702,8 +702,14 @@ export type SessionRecord = (
   | PairRecord
   | { type: 'pairing'; file: string }
   | { type: 'alternative'; mutant: number; test: string }
-  /** A copy could not be made as a mutant's module began its own code while the file loaded. */
-  | { type: 'loading'; file: string }
+  /**
+   * A copy could not be made as a mutant's module began its own code while
+   * the file loaded (`why`), `ms` into loading. `fit` is the first site of
+   * the last module to begin before it where one could have been, `fitMs`
+   * into loading, see `WholeJob.from`; `from` says a job planned for such
+   * a begin was refused.
+   */
+  | { type: 'loading'; file: string; why?: string; ms?: number; fit?: number; fitMs?: number; from?: boolean }
   /** A worker given the file's runs made none of them. */
   | { type: 'idle'; file: string }
   /**
@@ -805,6 +811,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const sharingForGood = new Set<string>()
   /** Test files in which a copy could not be made while they loaded. */
   const unpaused = new Set<string>()
+  /** Of those, the first site of the last module to begin where one could have been, see `WholeJob.from`. */
+  const fitBegins = new Map<string, number>()
+  /** Of those, the files where no module began fit for a copy, or a copy planned for such a begin was refused there. */
+  const unfit = new Set<string>()
   /** Test files whose tests read a clock other than this process's, see `EarlyRecord.clock`. */
   const clocked = new Set<string>()
   /** Whole-file runs that a copy of a worker did not get through. */
@@ -982,7 +992,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       else restless.add(record.file)
     }
     if (record.type === 'apart') apart.set(record.test, record.verdict === 'passed' && apart.get(record.test) !== false)
-    if (record.type === 'loading') unpaused.add(record.file)
+    if (record.type === 'loading') {
+      unpaused.add(record.file)
+      if (record.fit === undefined || record.from) unfit.add(record.file)
+      else fitBegins.set(record.file, record.fit)
+    }
     if (record.type === 'early') {
       if (record.site === -1) sharing.add(record.file)
       if (record.site === -1 && !record.settles) sharingForGood.add(record.file)
@@ -1397,7 +1411,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1918,6 +1932,13 @@ function planPhase(
   // the same six runs of half a minute planned round after round, and the
   // run never ended. The file is reported as given up on instead.
   const unjudged = (mutant: number, file: string) => !status.restless.has(file) && !wholeVerdict(status.whole.get(wholeKey(mutant, file)))
+  /** Per source file, the sites of its module, `[first, end)`: each site has a mutant, and a module's sites run on. */
+  const moduleSites = new Map<number, [number, number]>()
+  for (let mutant = 0; mutant < state.length; mutant++) {
+    const range = moduleSites.get(sourceOf[mutant])
+    if (!range) moduleSites.set(sourceOf[mutant], [siteOf[mutant], siteOf[mutant] + 1])
+    else range[1] = Math.max(range[1], siteOf[mutant] + 1)
+  }
   const wholeJob = (mutant: number, file: string, confirm: boolean, quiet = false) => {
     // Only while the lead is all there is: a mutant whose runs of a file failed
     // without settling anything is pending again, and the run that settles it
@@ -2011,7 +2032,16 @@ function planPhase(
       // the suite passes.
       // Nor where the tests read a clock of another process or thread: a copy
       // made while the file loads, after others, has its clocks stand still.
-      loading: early && status.staticSites.has(file) && !status.unpaused.has(file) && !status.lost.has(file) && !status.clocked.has(file),
+      // Where one could not be made as the module began, as in homepage's
+      // widget files, where winston opens its log file as the first logger is
+      // made, before the modules that make the others begin, one is made at
+      // the last module's begin before that where it could.
+      loading:
+        early &&
+        status.staticSites.has(file) &&
+        (!status.unpaused.has(file) || (status.fitBegins.has(file) && !status.unfit.has(file))) &&
+        !status.lost.has(file) &&
+        !status.clocked.has(file),
       again: remade ? again : undefined,
       before:
         cloning && !early && !remade && !status.unwalked.has(file) && !status.unwalked.has(wholeKey(mutant, file)) && !status.staticMutants.get(file)?.has(mutant)
@@ -2035,6 +2065,10 @@ function planPhase(
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
     })
     const job = plan.whole[file].at(-1)!
+    if (job.loading && status.unpaused.has(file)) {
+      job.from = status.fitBegins.get(file)
+      job.module = moduleSites.get(sourceOf[mutant])
+    }
     planned.set(wholeKey(mutant, file), job)
     const by = early ? 'copied before load' : 'copied after load'
     if (cloning && !job.plain && status.lost.has(file) && !status.controls.has(`${by}\n${file}`) && !controlled.has(`${by}\n${file}`)) {
