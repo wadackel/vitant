@@ -421,10 +421,14 @@ extern "C" fn end_if_orphaned(_: libc::c_int) {
 /// checks (see `turned`), but not one a mutant keeps in a loop, which is the
 /// copy that then runs for good on a core of its own, and a thread that looks
 /// would be one more a copy of the copy is without: the kernel interrupts
-/// the copy after each second of user processor time instead, which a
-/// loop of system calls uses little of. A timer by the
+/// the copy after each second of processor time instead. A timer by the
 /// clock would wake a copy that waits, and that has Node fire its timers
 /// early, as `watch_loop` says; a copy that only waits for good outlives it.
+///
+/// The signal is `SIGPROF`, which signal-exit leaves alone. With
+/// `SIGVTALRM`, one of the signals it listens to, every copy of freelens's
+/// `download-logs.test.tsx` ended with it: a listener added and then
+/// removed puts back the signal's default action, which ends the process.
 ///
 /// # Safety
 /// For the copy, straight after `fork`.
@@ -437,10 +441,10 @@ unsafe fn end_with() {
         action.sa_sigaction = end_if_orphaned as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGVTALRM, &action, ptr::null_mut());
+        libc::sigaction(libc::SIGPROF, &action, ptr::null_mut());
         let second = libc::timeval { tv_sec: 1, tv_usec: 0 };
         // A copy does not get the timer of the process it was copied from.
-        libc::setitimer(libc::ITIMER_VIRTUAL, &libc::itimerval { it_interval: second, it_value: second }, ptr::null_mut());
+        libc::setitimer(libc::ITIMER_PROF, &libc::itimerval { it_interval: second, it_value: second }, ptr::null_mut());
     }
 }
 
@@ -1249,8 +1253,10 @@ fn held_bytes(pid: i32) -> Option<f64> {
     let mut seen = false;
     loop {
         let mut region = RegionInfo::default();
-        // A copy reads itself with a timer of `end_with` going off every
-        // second; a call that signal cut short would end the count early.
+        // A copy reads itself with a timer of `end_with` going off after
+        // every second of its processor time, which this walk, mostly in the
+        // kernel, uses its share of; a call that signal cut short would end
+        // the count early. A signal a second cuts no call short three times.
         let mut tries = 0;
         let got = loop {
             // SAFETY: errno is this thread's; the kernel fills at most `size` bytes of the structure, which is plain numbers.
