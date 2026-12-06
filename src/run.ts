@@ -793,11 +793,13 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const staticMutants = new Map<string, Set<number>>()
   /** Test files that open something while they load which copies made afterwards would share. */
   const sharing = new Set<string>()
-  /** Per test file, the most a copy made for a run of it held of its own, see `HeldRecord`. */
-  const copyHeld = new Map<string, number>()
-  /** Test files a copy for a run of which waited for room in the machine's memory. */
-  const roomBound = new Set<string>()
-  /** Per test file, how long workers took from starting to having loaded it as their first file, see `outgrown`. */
+  /** Per test file, what each copy made for a run of it held of its own, see `HeldRecord`. */
+  const copyHeld = new Map<string, number[]>()
+  /** Per test file, how long copies made for runs of it waited for room in the machine's memory, all told. */
+  const copyWaits = new Map<string, number>()
+  /** Per test file, how many runs of it copies made. */
+  const copyRuns = new Map<string, number>()
+  /** Per test file, how long workers took from starting to having loaded it as their first file, see `outgrownFiles`. */
   const toLoad = new Map<string, number[]>()
   const workerStart = new Map<number, number>()
   const loadedOnce = new Set<number>()
@@ -929,7 +931,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       staticSites.set(record.file, set)
     }
     if (record.type === 'unhanded') unhanded.add(record.file)
-    if (record.type === 'held') copyHeld.set(record.file, Math.max(copyHeld.get(record.file) ?? 0, record.bytes))
+    if (record.type === 'held') copyHeld.set(record.file, [...(copyHeld.get(record.file) ?? []), record.bytes])
     const pid = (record as { pid?: number }).pid
     if (record.type === 'worker' && pid !== undefined) workerStart.set(pid, record.at)
     if (record.type === 'loaded' && pid !== undefined && !loadedOnce.has(pid) && workerStart.has(pid)) {
@@ -937,7 +939,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       toLoad.set(record.file, [...(toLoad.get(record.file) ?? []), record.at - workerStart.get(pid)!])
     }
     // Only a copy's wait names its mutant.
-    if (record.type === 'room' && record.mutant !== undefined) roomBound.add(record.file)
+    if (record.type === 'room' && record.mutant !== undefined) copyWaits.set(record.file, (copyWaits.get(record.file) ?? 0) + record.ms)
     if (record.type === 'plain') {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
@@ -1009,6 +1011,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         took.runs++
         wholeTook.set(record.file, took)
       }
+      if (record.by !== undefined && record.by !== 'started') copyRuns.set(record.file, (copyRuns.get(record.file) ?? 0) + 1)
       continue
     }
     if (record.type !== 'test') continue
@@ -1397,7 +1400,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, copyWaits, copyRuns, toLoad, unpaused, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1487,6 +1490,57 @@ type Planned = {
   plan: RoundPlan
   workByFile: Map<string, { workMs: number; chunks: number; wholeRuns: number; wholeMs: number }>
   alternatives: { mutant: number; test: string }[]
+}
+
+/**
+ * The test files whose runs are to be made in workers started for them, not
+ * in copies. Where memory holds a file's runs back, a started worker takes
+ * less memory and more time, and wins where a copy costs more than starting:
+ * what it holds over its run, and its worker held idle while it waited for
+ * room, against a worker held over a load. tailwindcss's copies of 3.6 GiB of one file went
+ * two or three at a time where four started workers fit, and on an AMD runner
+ * failed beside each other before any waited. jotai's copies of 682 MB never
+ * wait.
+ *
+ * Memory holds the runs back where a copy beside a worker of the file, for
+ * each worker, would not fit, or where copies have waited for room and either
+ * waited longer, a run with another, than a started worker takes to load the
+ * file, or the room each copy is given, at least what a worker of the file
+ * holds, would not fit so. A wait alone is not enough: on headlamp three
+ * waits of 108 to 132 ms, on a runner with 6.4 GB to spare, sent
+ * `storybook.test.tsx` to started workers for the rest of the run, where its
+ * runs took 198 s at the mean in the next round against 58 s for copies made
+ * before the first test to reach their mutant in the one before; four copies
+ * of 1.6 GB beside four workers of as much fit in 16 GB. Whether copies fit
+ * reads what they held at its ninth tenth: one copy whose mutant held what no
+ * other run does is not what the file's runs hold, as with the time-outs of
+ * `HeldRecord`. What a copy holds over a run is still read at its most. Left
+ * out of the cost, the waits of headlamp's copies beside workers of 3.0 GB,
+ * 2.4 s a run against a load of 5.6 s, had them cost less than a load, and
+ * they went on to wait 2,664 s in all.
+ */
+export function outgrownFiles(
+  status: Pick<ReturnType<typeof inspect>, 'copyHeld' | 'copyWaits' | 'copyRuns' | 'wholeTook' | 'toLoad'>,
+  { rss: fileRss, workers, memory }: { rss: Map<string, number>; workers: number; memory: number },
+): Set<string> {
+  const sorted = (values: number[]) => [...values].sort((a, b) => a - b)
+  const outgrown = new Set<string>()
+  for (const [file, helds] of status.copyHeld) {
+    const took = status.wholeTook.get(file)
+    const loads = status.toLoad.get(file)
+    const rss = fileRss.get(file)
+    if (!took || !loads?.length || !rss) continue
+    const load = sorted(loads)[Math.floor(loads.length / 2)]
+    const ordered = sorted(helds)
+    const held = ordered[Math.ceil(helds.length * 0.9) - 1]
+    const waits = status.copyWaits.get(file) ?? 0
+    const waited = waits / (status.copyRuns.get(file) ?? 1)
+    const binds =
+      (held + rss) * workers > memory ||
+      (waits > 0 && (waited > load || (Math.max(held, rss) + rss) * workers > memory))
+    if (binds && ordered.at(-1)! * (took.ms / took.runs) + rss * waited > rss * load) outgrown.add(file)
+  }
+  return outgrown
 }
 
 /**
@@ -1810,25 +1864,7 @@ function planPhase(
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
   }
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
-  // Where memory holds a file's runs back, as a copy's wait for room says or a
-  // copy beside the process it came from would, a started worker takes less
-  // memory and more time, and wins where what a copy holds over a run is worth
-  // more than starting: tailwindcss's 3.6 GiB copies of one file went two or
-  // three at a time where four started workers fit, and on an AMD runner failed
-  // beside each other before any waited. jotai's copies of 682 MB never wait.
-  const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
-  const outgrown = new Set(
-    [...status.copyHeld]
-      .filter(([file, held]) => {
-        const took = status.wholeTook.get(file)
-        const loads = status.toLoad.get(file)
-        const rss = fileRss.get(file)
-        const binds = status.roomBound.has(file) || (rss !== undefined && (held + rss) * workers > usableMemory)
-        if (!binds || !took || !loads?.length || !rss) return false
-        return held * (took.ms / took.runs) > rss * median(loads)
-      })
-      .map(([file]) => file),
-  )
+  const outgrown = outgrownFiles(status, { rss: fileRss, workers, memory: usableMemory })
   // What a run of a file may take is gone by its tests alone only where
   // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
   // test of a millisecond, every run of a mutant the suite passes ran into

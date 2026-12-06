@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { headway, inspect, outgrownFiles, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -328,5 +328,78 @@ describe('a file copies of which waited for another process', () => {
     expect([...status.exclusive]).toEqual([])
     expect(status.detected.get(0)).toEqual(inspect(records).detected.get(0))
     expect(status.detected.has(1)).toBe(false)
+  })
+})
+
+describe('files whose runs go to started workers for the memory their copies hold', () => {
+  const MB = 1e6
+  const memory = 15.7e9
+  const file = '/project/big.test.ts'
+  /** Copies' runs of the file, each holding what it is given, one started worker that loaded it in `loadMs`, and waits of copies for room. */
+  const records = ({ held, waits = [], loadMs = 8000, runMs = 60_000 }: { held: number[]; waits?: number[]; loadMs?: number; runMs?: number }): SessionRecord[] => [
+    { type: 'worker', pid: 1, at: 0 } as SessionRecord,
+    { type: 'loaded', file, ms: loadMs, template: false, whole: true, pid: 1, at: loadMs } as SessionRecord,
+    ...held.flatMap((bytes, i) => [
+      { type: 'held', file, bytes, at: 10_000 + i } as SessionRecord,
+      { type: 'whole', file, mutant: i, verdict: 'passed', by: 'copied before a test', ms: runMs, at: 10_000 + i } as SessionRecord,
+    ]),
+    ...waits.map((ms, i) => ({ type: 'room', file, mutant: i, need: 1642 * MB, ms, at: 20_000 + i }) as SessionRecord),
+  ]
+  const outgrown = (given: Parameters<typeof records>[0], rss: number) =>
+    [...outgrownFiles(inspect(records(given)), { rss: new Map([[file, rss]]), workers: 4, memory })]
+
+  // headlamp's `storybook.test.tsx` on a 16 GB runner: copies of 63 MB at the
+  // median, a tenth of them over 0.9 GB, three waits of 108 to 132 ms.
+  const storybook = { held: [...Array.from({ length: 56 }, () => 63 * MB), ...Array.from({ length: 6 }, (_, i) => (900 + i * 150) * MB)], waits: [108, 116, 132] }
+
+  it('leaves a file in copies whose copies waited a moment where they would all fit beside its workers', () => {
+    expect(outgrown(storybook, 1642 * MB)).toEqual([])
+  })
+
+  it('sends a file to started workers once its copies wait, per run, longer than a load of the file takes', () => {
+    const held = Array.from({ length: 10 }, () => 900 * MB)
+    expect(outgrown({ held, waits: [5000] }, 1642 * MB)).toEqual([])
+    expect(outgrown({ held, waits: Array.from({ length: 10 }, () => 9000) }, 1642 * MB)).toEqual([file])
+  })
+
+  // tailwindcss's `canonicalize-candidates.test.ts`: one copy, made before a
+  // late test, had held 416 MB and waited 112 ms beside workers of 2.8 GB,
+  // whose copies of a whole run hold 3.6 GiB each.
+  it('sends a file to started workers on a wait where the room each copy is given would not fit beside its workers', () => {
+    expect(outgrown({ held: [416 * MB], waits: [112], loadMs: 300, runMs: 46_700 }, 2800 * MB)).toEqual([file])
+  })
+
+  // The same file on another runner, beside workers of 2.9 GB: copies of 1.6
+  // GB at the ninth tenth were not worth a load of 5.6 s over runs of 13 s.
+  it('weighs what a copy holds over a run at the most a copy held', () => {
+    const held = [...Array.from({ length: 55 }, () => 900 * MB), ...Array.from({ length: 7 }, () => 1570 * MB)]
+    expect(outgrown({ held, waits: [3000, 12_000], loadMs: 5600, runMs: 13_400 }, 2879 * MB)).toEqual([file])
+  })
+
+  // headlamp job 2 of bench run 47620440598 after round 4: copies of 1.2 GB
+  // at most over runs of 12.5 s, beside workers of 3.0 GB that load the file
+  // in 5.6 s, waited 131 s for room over 54 runs.
+  it('counts what copies waited for room, their workers held idle, in what a copy costs', () => {
+    const held = [...Array.from({ length: 48 }, () => 600 * MB), ...Array.from({ length: 6 }, () => 1229 * MB)]
+    const figures = { held, loadMs: 5600, runMs: 12_500 }
+    expect(outgrown({ ...figures, waits: [10] }, 3026 * MB)).toEqual([])
+    expect(outgrown({ ...figures, waits: Array.from({ length: 54 }, () => 2425) }, 3026 * MB)).toEqual([file])
+  })
+
+  // element-plus's `table.test.ts`: copies of 300 to 430 MB beside workers of
+  // 460 MB, one wait of 149 ms over 948 runs.
+  it('leaves a file in copies whose copies hardly waited and fit beside its workers', () => {
+    const held = [...Array.from({ length: 90 }, () => 280 * MB), ...Array.from({ length: 10 }, () => 432 * MB)]
+    expect(outgrown({ held, waits: [149], loadMs: 700, runMs: 1000 }, 459 * MB)).toEqual([])
+  })
+
+  it('sends a file to started workers with no wait where its copies would not fit beside its workers', () => {
+    expect(outgrown({ held: [3600 * MB, 3700 * MB], loadMs: 300, runMs: 46_700 }, 3400 * MB)).toEqual([file])
+  })
+
+  it('reads what copies held at its ninth tenth, so that one copy that held what no other did decides nothing', () => {
+    const held = [...Array.from({ length: 19 }, () => 200 * MB), 3700 * MB]
+    expect(outgrown({ held, waits: [150] }, 500 * MB)).toEqual([])
+    expect(outgrown({ held: held.map(() => 3700 * MB), waits: [150] }, 500 * MB)).toEqual([file])
   })
 })

@@ -2722,7 +2722,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.away) return super.onCollected?.(files)
       // How long the file took to load here, for reading where a run's time went: `bench/spent.ts`.
       // A copy made while the file loaded has its loading from the process it was copied from.
-      // An idle process loaded nothing, and its few milliseconds would pass for a load of the file where `planPhase` weighs a started worker against copies.
+      // An idle process loaded nothing, and its few milliseconds would pass for a load of the file in `outgrownFiles`.
       if (this.wholeBy !== 'copied while loading' && !this.idle) emit({ type: 'loaded', file: this.wholeFile, ms: realNow() - this.loadStart, template: this.template, whole: this.whole !== undefined })
       if (this.template) {
         runtime.m = undefined
