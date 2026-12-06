@@ -1842,10 +1842,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private walkWrites = 0
     /**
      * In a copy made for the tries of a loaded file that replays the file,
-     * while it has driven no test: before a later test that a process could
-     * not run twice it copies itself for the test's tries, see `anchor`.
+     * while it has driven no test: before each later test with tries left it
+     * copies itself for them, see `anchor`.
      */
     private anchoring = false
+    /** `handedAs` as this process first copied itself before a test; what it made from then is counted at its end, see `anchor`. */
+    private anchoredAs: number | undefined
+    /** How long this process waited on copies it made before a test, which is no part of running the tests before. */
+    private hostedMs = 0
     /** When this process began the file's tests, or was copied before one; see `TestRecord.replayMs` in `src/run.ts`. */
     private testsFrom = 0
     /** Whether this process has driven a test of its file. */
@@ -2524,15 +2528,18 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * Copies this process, which has run the tests before this one and
      * driven none, for the test's tries, and copies it again each time a copy
      * ends itself for another to take its place while the test has tries
-     * left. A process cannot run the test twice, so each copy has one try of
-     * it that counts, and a copy that went on from where the file loaded ran
-     * every test before it again first: in a round of freelens's `utils`, 353
-     * such copies spent 3,672 s of a processor on the tests before their
-     * one try and 530 s on the tries. Each copy is what such a copy is as
-     * it comes to the test, its clocks and the timers the tests before set
-     * put off for the copies before it, as in a copy made for a loaded
-     * file's tries. Without a pause, for the reason `copyBefore` gives.
-     * Returns in the copy, and here where no copy is made.
+     * left; past them it runs the test with no mutant on itself and does the
+     * same before the next test with tries left. A copy that went on from
+     * where the file loaded ran every test before its own again first: in a
+     * round of freelens's `utils`, 353 copies for tests a process cannot run
+     * twice spent 3,672 s of a processor on the tests before their one try
+     * and 530 s on the tries, and copies for ComfyUI's
+     * `AgentPanelRoot.test.ts` a minute each before eight tries. Each copy is
+     * what such a copy is as it comes to the test, its clocks and the timers
+     * the tests before set put off for the copies before it, as in a copy
+     * made for a loaded file's tries. Without a pause, for the reason
+     * `copyBefore` gives. Returns in the copy, and here where no copy is
+     * made or where this process goes on to the next test.
      */
     private anchor(test: TaskLike): void {
       const file = this.wholeFile!
@@ -2547,8 +2554,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return
       }
       forkLock ??= fs.openSync(paths.config, 'r')
-      const ranMs = preciseNow() - this.testsFrom
+      const ranMs = preciseNow() - this.testsFrom - this.hostedMs
       const first = handedAs
+      this.anchoredAs ??= first
       freeze()
       for (let copies = first; ; copies++) {
         let pid: number
@@ -2560,6 +2568,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           handedAs = copies
           this.fileStart += Math.round(preciseNow() - frozenAt)
           if (copies > first) emit({ type: 'anchor', file, test: test.id, copies: copies - first, ms: ranMs })
+          if (copies > this.anchoredAs) fs.writeFileSync(madePath(process.pid), String(copies - this.anchoredAs))
           break
         }
         if (pid === 0) {
@@ -2570,15 +2579,28 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           Object.defineProperty(process, 'pid', { value: cloner!.pid(), writable: true, enumerable: true, configurable: true })
           this.fileStart += Math.round(preciseNow() - frozenAt)
           this.testsFrom = preciseNow()
+          this.anchoredAs = undefined
+          this.hostedMs = 0
           break
         }
         const ended = cloner!.host(pid, HOST_STUCK_MS)
         copies += madeBy(pid)
-        // Past the test's tries, the next copy goes on from where the file loaded, as one would have without this.
-        if (ended === RECYCLED && copies < MAX_COPIES && untaken(test.id) && !claimed(`reload.${index}`)) continue
+        const more = ended === RECYCLED && copies < MAX_COPIES && !claimed(`reload.${index}`)
+        if (more && untaken(test.id)) continue
         emit({ type: 'anchor', file, test: test.id, copies: copies - first + 1, ms: ranMs, ...(ended === RECYCLED && copies >= MAX_COPIES ? { cap: true } : {}) })
+        // Past the test's tries this process runs it with no mutant on and
+        // goes on, as the copies did, to the next test with tries left.
+        if (more) {
+          handedAs = copies + 1
+          // Counted as at its end below, should it end as a copy for the file's tries does.
+          fs.writeFileSync(madePath(process.pid), String(handedAs - this.anchoredAs))
+          this.hostedMs += preciseNow() - frozenAt
+          this.fileStart += Math.round(preciseNow() - frozenAt)
+          thaw()
+          return
+        }
         // Counted with the copies of the process this one was copied from, the file's copies in the round stay within `MAX_COPIES`.
-        if (copies > first) fs.writeFileSync(madePath(process.pid), String(copies - first))
+        if (copies > this.anchoredAs) fs.writeFileSync(madePath(process.pid), String(copies - this.anchoredAs))
         // The process this one was copied from is told what it would have been told by the last copy.
         if (ended === 0 || ended === RECYCLED || ended === RELOAD) cloner!.exit(ended)
         const tried = triedBy(pid)
@@ -2878,7 +2900,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           replayFiles.has(file) &&
           !this.probes(file) &&
           !claimed(`unanchored.${plan.copiedTries.indexOf(file)}`) &&
-          this.ahead.some((id) => claimed(`once.${id}`))
+          this.ahead.length > 0
         if (this.anchoring) {
           walking = true
           this.walkWrites = writes
@@ -2962,7 +2984,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.ignored++
         return
       }
-      if (this.anchoring && !this.through && claimed(`once.${test.id}`) && this.untakenHere(test.id)) this.anchor(test)
+      if (this.anchoring && !this.through && this.untakenHere(test.id)) this.anchor(test)
       const run = this.through ? undefined : this.admit(test)
       if (run) {
         this.stopAnchoring()
