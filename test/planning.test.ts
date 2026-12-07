@@ -403,7 +403,7 @@ describe('with --fast, what settles a failure in a file', () => {
     { type: 'file', file: settled, tests: ['failed'], staticSites: [], complete: true, at: 0 } as SessionRecord,
     { type: 'file', file: busy, tests: ['trying'], staticSites: [], complete: true, at: 0 } as SessionRecord,
     probe(settled, 'failed'),
-    probe(busy, 'trying', { sites: [1], covered: [1] }),
+    probe(busy, 'trying', { sites: [1], covered: [1], baselineMs: 50 }),
     probe(settled, 'failed', { mode: 'planned', sole: false, killed: [0], attempts: 3, at: 2 }),
     { type: 'whole', file: settled, mutant: 0, verdict: 'failed', test: 'failed', tests: ['failed'], by: 'copied before a test', at: 3 } as SessionRecord,
   ]
@@ -419,6 +419,38 @@ describe('with --fast, what settles a failure in a file', () => {
     expect(next.tests.failed?.mutants).toEqual([0])
     expect(next.settling).toEqual([settled])
     expect([...workByFile.keys()].sort()).toEqual([busy, settled])
+  })
+
+  it('waits while it would outlast the usual work, a try of a mutant that waited out its limit counting at that limit', () => {
+    const waited = probe(settled, 'failed', { mode: 'planned', sole: false, timedOut: [0], timeoutCauses: ['timer'], attempts: 1, at: 4 })
+    const { plan: next, waiting } = plan([waited])
+    expect(next.tests.trying?.mutants).toEqual([1])
+    expect(next.tests.failed).toBeUndefined()
+    expect(next.settling).toEqual([])
+    expect(waiting).toEqual({ shared: [], long: [{ file: settled, ms: 10 * 4 + 3000 }], spanMs: 50 })
+  })
+
+  it('counts a try of a mutant whose loop was ended by its count at the test\'s own time', () => {
+    const looped = probe(settled, 'failed', { mode: 'planned', sole: false, timedOut: [0], timeoutCauses: ['loop'], attempts: 1, at: 4 })
+    const next = plan([looped]).plan
+    expect(next.tests.failed?.mutants).toEqual([0])
+    expect(next.settling).toEqual([settled])
+  })
+
+  it('waits while it would try a mutant the usual work runs too', () => {
+    // A lead for mutant 0 in a file cheaper than `settled`, which a run of that file is to confirm.
+    const cheap = '/project/cheap.test.ts'
+    const lead = [
+      { type: 'file', file: cheap, tests: ['quick'], staticSites: [], complete: true, at: 4 } as SessionRecord,
+      probe(cheap, 'quick', { baselineMs: 1, at: 4 }),
+      probe(cheap, 'quick', { mode: 'planned', sole: false, killed: [0], attempts: 1, at: 5 }),
+    ]
+    const { plan: next, waiting } = plan(lead)
+    expect(next.whole[cheap]?.some((job) => job.mutant === 0)).toBe(true)
+    expect(next.tests.failed).toBeUndefined()
+    expect(next.settling).toEqual([])
+    expect(waiting?.shared).toEqual([settled])
+    expect(waiting?.long).toEqual([])
   })
 
   it('waits while the file has usual work of its own', () => {

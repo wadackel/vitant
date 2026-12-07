@@ -879,6 +879,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const beside = new Map<number, Set<string>>()
   /** Mutants whose test ran out of its loop's or the clock's limit while trying them next to other runs of its file. */
   const besideLoops = new Set<number>()
+  /** Of those, the ones whose try waited out the try's limit on the clock, as a try of them is likely to again. */
+  const besideWaited = new Set<number>()
   /** Per mutant, the tests that tried it with their file to themselves. */
   const triedSole = new Map<number, Set<string>>()
   /**
@@ -1073,6 +1075,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       if (!record.sole) beside.set(mutant, (beside.get(mutant) ?? new Set()).add(record.id))
       if (!record.sole && record.timedOut.includes(mutant)) besideLoops.add(mutant)
     }
+    if (!record.sole) record.timedOut.forEach((mutant, index) => record.timeoutCauses?.[index] === 'timer' && besideWaited.add(mutant))
     if (record.sole) {
       for (const mutant of [...record.survived, ...record.killed, ...record.timedOut, ...(record.suspected ?? [])]) {
         triedSole.set(mutant, (triedSole.get(mutant) ?? new Set()).add(record.id))
@@ -1430,7 +1433,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, besideWaited, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1533,6 +1536,8 @@ type Planned = {
   plan: RoundPlan
   workByFile: Map<string, { workMs: number; chunks: number; wholeRuns: number; wholeMs: number }>
   alternatives: { mutant: number; test: string }[]
+  /** With `--fast`, the files with no usual work whose settling waits all the same, by why, see `alongside`. */
+  waiting?: { shared: string[]; long: { file: string; ms: number }[]; spanMs: number }
 }
 
 /**
@@ -1560,16 +1565,49 @@ export function planRound(...given: [ReturnType<typeof inspect>, Uint8Array, str
  * for a later round: a second worker on it would make neither's tries count
  * as made with the file to itself. So does a file whose settling would try a
  * mutant the usual work runs too, which would be judged twice in one round.
+ * And so does a file whose settling would outlast the usual work, which
+ * would hold the round for that file alone: on solid 181 s of tries of
+ * `scheduler.spec.ts` went beside half a second of usual work. A file's
+ * settling goes whole, in one round or another, never part of it.
  */
 function alongside(status: ReturnType<typeof inspect>, usual: Planned, settle: Planned): Planned {
   const fileOf = (id: string) => status.tests.get(id)!.file
   const busy = new Set<number>()
   for (const test of Object.values(usual.plan.tests)) for (const mutant of test.mutants ?? []) busy.add(mutant)
   for (const jobs of Object.values(usual.plan.whole)) for (const job of jobs) if (job.mutant >= 0) busy.add(job.mutant)
-  const kept = new Set([...settle.workByFile.keys()].filter((file) => !usual.workByFile.has(file)))
-  for (const [id, test] of Object.entries(settle.plan.tests)) if (test.mutants?.some((mutant) => busy.has(mutant))) kept.delete(fileOf(id))
-  for (const [file, jobs] of Object.entries(settle.plan.whole)) if (jobs.some((job) => busy.has(job.mutant))) kept.delete(file)
-  if (kept.size === 0) return usual
+  const free = [...settle.workByFile.keys()].filter((file) => !usual.workByFile.has(file))
+  const shared = new Set<string>()
+  for (const [id, test] of Object.entries(settle.plan.tests)) if (test.mutants?.some((mutant) => busy.has(mutant))) shared.add(fileOf(id))
+  for (const [file, jobs] of Object.entries(settle.plan.whole)) if (jobs.some((job) => busy.has(job.mutant))) shared.add(file)
+  // The usual work takes at least its share of the workers, and no less than its longest run of a whole file.
+  let usualMs = 0
+  let longestRun = 0
+  for (const work of usual.workByFile.values()) {
+    usualMs += work.workMs + work.wholeRuns * work.wholeMs
+    if (work.wholeRuns > 0) longestRun = Math.max(longestRun, work.wholeMs)
+  }
+  const spanMs = Math.max(usualMs / workers, longestRun)
+  // One worker makes all of a file's settling, one try after another. A try
+  // whose mutant waited out a try's limit before, beside other runs or in a
+  // run of the file, is counted at that limit, not at the test's own time:
+  // 53 tries of `scheduler.spec.ts` took 181 s. A loop's count and half a
+  // second idle end a try without such a wait.
+  const settlingMs = new Map<string, number>()
+  for (const file of free) {
+    const work = settle.workByFile.get(file)!
+    settlingMs.set(file, work.workMs + work.wholeRuns * work.wholeMs)
+  }
+  const waited = (mutant: number, file: string) => status.besideWaited.has(mutant) || (status.whole.get(wholeKey(mutant, file))?.timedOut ?? 0) > 0
+  const add = (file: string, ms: number) => settlingMs.has(file) && settlingMs.set(file, settlingMs.get(file)! + ms)
+  for (const [id, test] of Object.entries(settle.plan.tests)) {
+    for (const mutant of test.mutants ?? []) if (waited(mutant, fileOf(id))) add(fileOf(id), test.baselineMs * (tryLimit.factor - 1) + tryLimit.ms)
+  }
+  // A trial is a run of the file, where what bounds a wait in a test is Vitest's limit.
+  for (const [file, jobs] of Object.entries(settle.plan.whole)) for (const job of jobs) if (job.mutant >= 0 && waited(job.mutant, file)) add(file, testLimitMs)
+  const long = free.filter((file) => !shared.has(file) && settlingMs.get(file)! > spanMs)
+  const kept = new Set(free.filter((file) => !shared.has(file) && !long.includes(file)))
+  const waiting = { shared: free.filter((file) => shared.has(file)), long: long.map((file) => ({ file, ms: settlingMs.get(file)! })), spanMs }
+  if (kept.size === 0) return { ...usual, waiting }
   const plan: RoundPlan = { ...usual.plan, tests: { ...usual.plan.tests }, whole: { ...usual.plan.whole }, settling: [...kept] }
   for (const [id, test] of Object.entries(settle.plan.tests)) if (kept.has(fileOf(id))) plan.tests[id] = test
   // A job's id names its claim whatever its file, and each plan numbers its jobs from 0.
@@ -1581,7 +1619,7 @@ function alongside(status: ReturnType<typeof inspect>, usual: Planned, settle: P
   }
   const workByFile = new Map(usual.workByFile)
   for (const file of kept) workByFile.set(file, settle.workByFile.get(file)!)
-  return { plan, workByFile, alternatives: settle.alternatives.filter(({ test }) => kept.has(fileOf(test))) }
+  return { plan, workByFile, alternatives: settle.alternatives.filter(({ test }) => kept.has(fileOf(test))), waiting }
 }
 
 function planPhase(
@@ -2386,6 +2424,10 @@ let cloning = false
 let handing = false
 /** How many workers a round may have at once. */
 let workers = 1
+/** What a run whose mutant loops takes at the least: the time Vitest gives a test. */
+let testLimitMs = 5000
+/** What a try may take, `baselineMs * factor + ms`, see `RunOptions.timeoutFactor` and `RunOptions.timeoutMs`. */
+let tryLimit = { factor: 4, ms: 3000 }
 /** The memory the processes of a round may take together, as the room each waits for counts it: the machine's or `--memory-mb`, less a sixteenth kept spare. */
 let usableMemory = Infinity
 // A copy of a process has none of its other threads, so a worker that is
@@ -3304,6 +3346,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
       plugins: [instrumentPlugin, readsPlugin()],
     },
   ))
+  testLimitMs = (vitest.config as { testTimeout?: number }).testTimeout || 5000
+  tryLimit = { factor: options.timeoutFactor, ms: options.timeoutMs }
 
   // A test can remove the temp directory itself, as a mutant of Shopify's
   // archiver.ts does; every run after it then finds none, as a run of the
@@ -3737,8 +3781,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
       // left to claim ends at once.
       let roundWork = 0
       for (const work of next.workByFile.values()) roundWork += work.workMs
-      /** What a run whose mutant loops takes at the least: the time Vitest gives a test. */
-      const loopMs = (vitest.config as { testTimeout?: number }).testTimeout || 5000
       const unitMs = Math.min(options.budgetMs, Math.max(2000, roundWork / options.maxWorkers))
       const units: { spec: (typeof specs)[number]; workMs: number }[] = []
       let wholeWork = 0
@@ -3784,7 +3826,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // to run out a test's time: one after another in a worker, those of
         // es-toolkit's `array` made the round longer by a fifth.
         const looping = serial ? 0 : (next.plan.whole[spec.moduleId] ?? []).filter((job) => job.stalled && !job.plain).length
-        for (let i = 0; i < looping; i++) units.push({ spec, workMs: work.wholeMs + loopMs })
+        for (let i = 0; i < looping; i++) units.push({ spec, workMs: work.wholeMs + testLimitMs })
         if (trialing || (work.chunks === 0 && !(spec.moduleId in next.plan.probe))) continue
         // A worker stops at the first test a mutant leaves broken, and what
         // it had taken goes to whichever worker is still on the file. Where
@@ -3887,8 +3929,14 @@ export async function run(options: RunOptions): Promise<RunResult> {
         options.log(
           `  ${trying.length} test(s) with ${trying.reduce((sum, test) => sum + test.mutants!.length, 0)} tries, ` +
             `${Object.keys(next.plan.tests).length - trying.length} run again, ${Object.keys(next.plan.probe).length} file(s) measured, ` +
-            `runs of whole files ${JSON.stringify(kinds)}${settlingFiles.size === 0 ? '' : settlingFiles.size === next.workByFile.size ? ', settling' : `, settling in ${settlingFiles.size} file(s) beside`}${next.plan.quiet ? ', one at a time' : ''}`,
+            `runs of whole files ${JSON.stringify(kinds)}${settlingFiles.size === 0 ? '' : settlingFiles.size === next.workByFile.size ? ', settling' : `, settling beside in ${[...settlingFiles].map((file) => path.relative(options.root, file)).join(', ')}`}${next.plan.quiet ? ', one at a time' : ''}`,
         )
+        const { shared = [], long = [], spanMs = 0 } = next.waiting ?? {}
+        if (shared.length + long.length > 0) {
+          const named = (list: string[]) => list.map((file) => path.relative(options.root, file)).join(', ') || 'none'
+          const timed = long.map(({ file, ms }) => `${path.relative(options.root, file)} ~${(ms / 1000).toFixed(1)}s`).join(', ') || 'none'
+          options.log(`  settling waits for a later round, sharing a mutant with the usual work: ${named(shared)}; longer than its ~${(spanMs / 1000).toFixed(1)}s: ${timed}`)
+        }
       }
     }
   } finally {
