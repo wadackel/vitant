@@ -27,12 +27,16 @@ on:
         description: Make ground truth for each commit's mutants and hold every report against it
         type: boolean
         default: false
+      warm:
+        description: Also run vitant-fast-warm, over the cache of a run at each commit's parent
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: prs-${{ github.ref }}-${{ inputs.targets }}-${{ inputs.count }}-${{ inputs.tools }}-${{ inputs.base }}-${{ inputs.truth }}
+  group: prs-${{ github.ref }}-${{ inputs.targets }}-${{ inputs.count }}-${{ inputs.tools }}-${{ inputs.base }}-${{ inputs.truth }}-${{ inputs.warm }}
   cancel-in-progress: true
 
 jobs:
@@ -117,7 +121,7 @@ jobs:
           VITANT_BASE: ${{ inputs.base && format('{0}/base', github.workspace) || '' }}
           COUNT: ${{ inputs.count }}
           TOOLS: ${{ inputs.tools }}
-        run: node bench/prs.ts "$TARGET" ${SCOPE:+--scope "$SCOPE"} --count "$COUNT" --tool "$TOOLS" --limit 60 ${{ inputs.records && '--records' || '' }} ${{ inputs.truth && '--truth' || '' }}
+        run: node bench/prs.ts "$TARGET" ${SCOPE:+--scope "$SCOPE"} --count "$COUNT" --tool "$TOOLS" --limit 60 ${{ inputs.records && '--records' || '' }} ${{ inputs.truth && '--truth' || '' }} ${{ inputs.warm && '--warm' || '' }}
       - name: Summary
         if: ${{ always() && hashFiles(format('bench/results/prs/{0}/table.txt', matrix.target)) != '' }}
         run: |

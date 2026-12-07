@@ -17,13 +17,16 @@ import {
   hintKeys,
   loadCache,
   loadKillers,
+  mergeCaches,
   testKey,
   mutantKeys,
 } from './cache.ts'
+import { diffAgainst } from './changed.ts'
 import { type Generated, generate, type GenerateOptions, type Shard, type SkippedFile } from './mutate/generate.ts'
 import { RUNTIME_GLOBAL } from './mutate/instrument.ts'
 import { placeReads, reexports, type WatchedModule } from './mutate/reads.ts'
 import { divergence } from './transformed.ts'
+import { type Selection, selectTestFiles } from './select.ts'
 import { addonTarget } from './platform.ts'
 import { mendPool } from './pool.ts'
 import { writeHookObserver } from './hooks.ts'
@@ -243,6 +246,12 @@ export interface RunResult {
   vitestVersion: string
   /** The share of the sources' files this run mutated, see `--shard`; absent where it mutated them all. */
   shard?: Shard
+  /**
+   * With `--changed` and `--incremental`: the test files round 1 was limited
+   * to by the last run's coverage, of the `of` it would have run, see
+   * `selectTestFiles`; or why it was not.
+   */
+  selection?: { files: number; of: number; reached: number; tests: number; loaded: number; unknown: number } | { reason: string }
 }
 
 export interface RunOptions extends GenerateOptions {
@@ -270,6 +279,8 @@ export interface RunOptions extends GenerateOptions {
   maxWorkers: number
   /** Reuse the results of test files that loaded nothing that changed since the last run. */
   incremental: boolean
+  /** The git ref `lines` are the changes since. */
+  changed?: string
   /** Make whole-file runs in copies of a worker that has started up, where the platform can copy a process. */
   clone: boolean
   /** Run mutants in code that only runs while a module loads. */
@@ -3306,6 +3317,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   const readRecords = recordReader(paths.results)
+  let selection: Selection | undefined
+  /** The test files round 1 would have run without a selection. */
+  let relatedFiles = 0
   const abandonedFiles: AbandonedFile[] = []
   const suiteErrors: string[] = []
   let rounds = 0
@@ -3355,7 +3369,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       found = await vitest.getRelevantTestSpecifications(options.filters)
     }
     const taken = new Set<string>()
-    const specs = found.filter((spec) => {
+    const usable = found.filter((spec) => {
       // Type tests run in the type checker, not in a worker.
       if (spec.pool === 'typescript') {
         leftOut.typeTests++
@@ -3375,6 +3389,33 @@ export async function run(options: RunOptions): Promise<RunResult> {
     })
     const left = Object.keys(leftOut.projects)
     if (left.length > 0) options.log(`not run for project(s): ${left.join(', ')}`)
+    if (options.incremental && options.changed !== undefined) {
+      // Left to `--fast`: the selection trusts what the last run saw, and a test that reads a changed file without loading it is not seen.
+      if (!options.fast) selection = { reason: 'that is made with --fast alone' }
+      else if (!cache) selection = { reason: 'no cache of a run with this config, these limits and this Vitest' }
+      else {
+        try {
+          selection = selectTestFiles({
+            cache,
+            root: options.root,
+            files: usable.map((spec) => spec.moduleId),
+            mutants: generated.mutants.map((mutant) => ({ file: mutant.file, line: mutant.loc.start.line })),
+            diff: diffAgainst(options.root, options.changed),
+          })
+        } catch (error) {
+          selection = { reason: `git could not say what changed: ${String((error as Error).message).split('\n')[0]}` }
+        }
+      }
+      options.log(
+        'files' in selection
+          ? `round 1 limited by the last run's coverage to ${selection.files.size} of ${usable.length} test file(s): ${selection.reached} whose ${selection.tests} test(s), hooks or load reached a changed function, ` +
+              `${selection.loaded} that load a changed file it does not map, ${selection.unknown} it says nothing of at ${options.changed}`
+          : `round 1 not limited by the last run's coverage: ${selection.reason}`,
+      )
+    }
+    const limited = selection && 'files' in selection ? selection : undefined
+    const specs = limited ? usable.filter((spec) => limited.files.has(spec.moduleId)) : usable
+    relatedFiles = usable.length
     const files = specs.map((spec) => spec.moduleId)
     const reused = cache ? restore(cache, files, generated, keys, options.root, paths) : new Set<string>()
     if (options.incremental) options.log(`${reused.size} of ${files.length} test file(s) reused from the last run`)
@@ -3935,7 +3976,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const siteKey = (site: number) => keys[generated.siteMutants[site]]
     const toKeys = (mutants: Iterable<number>) => [...mutants].map((mutant) => keys[mutant])
     const readKeys = bindingKeys(generated, options.root)
-    const next: Cache = { fingerprint: print, mutants: {}, files: {}, watched: [...readKeys.values()] }
+    let next: Cache = { fingerprint: print, mutants: {}, files: {}, watched: [...readKeys.values()] }
     generated.mutants.forEach((mutant, id) => {
       ;(next.mutants[relative(options.root, mutant.file)] ??= []).push(keys[id])
     })
@@ -3996,6 +4037,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
     }
     next.killers = killers
+    // What the files left out of round 1 reached is what the next run over a diff selects by.
+    if (cache && selection && 'files' in selection) next = mergeCaches(cache, next)
     fs.writeFileSync(cachePath(options.root), JSON.stringify(next))
   }
 
@@ -4182,5 +4225,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
     skippedFiles: generated.skipped.map(({ file, reason }) => ({ file: relative(options.root, file), reason })),
     vitestVersion,
     shard: options.shard,
+    selection: selection && ('files' in selection ? { files: selection.files.size, of: relatedFiles, reached: selection.reached, tests: selection.tests, loaded: selection.loaded, unknown: selection.unknown } : selection),
   }
 }

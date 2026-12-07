@@ -16,6 +16,7 @@ it('starts each variant with the command line bench/run.ts gave it', () => {
   expect(vitantArgs('vitant-confirm4', { ...common, mutate: ['src/a.ts'] }).slice(9)).toEqual(['--confirm', '4', '--mutate', 'src/a.ts'])
   expect(vitantArgs('vitant-led', common).slice(9)).toEqual(['--led'])
   expect(vitantArgs('vitant-base-fast', { ...common, changed: 'abc~1', mutate: ['src/**/*.ts'] }).slice(9)).toEqual(['--fast', '--changed', 'abc~1', '--mutate', 'src/**/*.ts'])
+  expect(vitantArgs('vitant-fast', { ...common, changed: 'abc~1', incremental: true }).slice(9)).toEqual(['--fast', '--changed', 'abc~1', '--incremental'])
 })
 
 it('leaves out commits that change what the pinned install or config provides', () => {

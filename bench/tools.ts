@@ -14,7 +14,7 @@ export function toolCheckout(tool: string): string | undefined {
 }
 
 /** The arguments to Node for a run of `tool` over the project in `dir`. */
-export function vitantArgs(tool: string, { checkout, dir, report, target, workers, shard, changed, mutate = [] }: {
+export function vitantArgs(tool: string, { checkout, dir, report, target, workers, shard, changed, mutate = [], incremental = false }: {
   checkout: string
   dir: string
   report: string
@@ -23,6 +23,7 @@ export function vitantArgs(tool: string, { checkout, dir, report, target, worker
   shard?: string
   changed?: string
   mutate?: string[]
+  incremental?: boolean
 }): string[] {
   const args = [path.join(checkout, 'src/cli.ts'), '--root', dir, '--report', report, ...vitestArgs(target)]
   if (workers) args.push('--max-workers', String(workers))
@@ -32,6 +33,7 @@ export function vitantArgs(tool: string, { checkout, dir, report, target, worker
   if (tool === 'vitant-led') args.push('--led')
   if (tool === 'vitant-fast' || tool === 'vitant-base-fast') args.push('--fast')
   if (changed) args.push('--changed', changed)
+  if (incremental) args.push('--incremental')
   for (const glob of mutate) args.push('--mutate', glob)
   return args
 }

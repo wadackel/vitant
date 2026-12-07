@@ -99,7 +99,8 @@ function runtimeShape(node: unknown): unknown {
   return shape
 }
 
-function isTypeOnly(node: unknown): boolean {
+/** Syntax that only TypeScript reads, which nothing is left of in the compiled module. */
+export function isTypeOnly(node: unknown): boolean {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return false
   const object = node as Record<string, unknown>
   if (typeof object.type !== 'string') return false
@@ -118,19 +119,20 @@ function isTypeOnly(node: unknown): boolean {
 export function hashFile(file: string): string {
   let hash = hashes.get(file)
   if (hash === undefined) {
-    if (!fs.existsSync(file)) hash = 'missing'
-    else {
-      const bytes = fs.readFileSync(file)
-      let content: string | Buffer = bytes
-      if (SCRIPT.test(file)) {
-        const parsed = parseSync(file, bytes.toString('utf8'))
-        if (parsed.errors.length === 0) content = JSON.stringify(runtimeShape(parsed.program), (_, value) => (typeof value === 'bigint' ? `${value}n` : value))
-      }
-      hash = crypto.createHash('sha1').update(content).digest('hex')
-    }
+    hash = fs.existsSync(file) ? hashContent(file, fs.readFileSync(file)) : 'missing'
     hashes.set(file, hash)
   }
   return hash
+}
+
+/** `hashFile` of the file `file` with these contents, as it was at another commit. */
+export function hashContent(file: string, bytes: Buffer | string): string {
+  let content = bytes
+  if (SCRIPT.test(file)) {
+    const parsed = parseSync(file, bytes.toString('utf8'))
+    if (parsed.errors.length === 0) content = JSON.stringify(runtimeShape(parsed.program), (_, value) => (typeof value === 'bigint' ? `${value}n` : value))
+  }
+  return crypto.createHash('sha1').update(content).digest('hex')
 }
 
 /** Everything outside the test files' own imports that a verdict depends on. */
@@ -235,4 +237,42 @@ export function isFresh(
     if (current.some((key) => !known.has(key))) return false
   }
   return true
+}
+
+/**
+ * The cache a run leaves that ran only some of the test files of the last:
+ * its own entries over the earlier ones for the files it did not run. Each
+ * source keeps the mutants, and the bindings watched, that every entry
+ * loading it was run with: a run that mutated other lines of a source than
+ * an entry kept from before would otherwise have that entry taken as having
+ * seen mutants it never ran with.
+ */
+export function mergeCaches(earlier: Cache, next: Cache): Cache {
+  const kept = Object.entries(earlier.files).filter(([file]) => !(file in next.files)).map(([, entry]) => entry)
+  const ran = Object.values(next.files)
+  const loads = (entries: CachedFile[], source: string) => entries.some((entry) => source in entry.deps)
+  const mutants: Record<string, string[]> = {}
+  for (const source of new Set([...Object.keys(earlier.mutants), ...Object.keys(next.mutants)])) {
+    const before = earlier.mutants[source] ?? []
+    const now = next.mutants[source] ?? []
+    const byKept = loads(kept, source)
+    const byRan = loads(ran, source)
+    if (byKept && byRan) {
+      const ranWith = new Set(now)
+      mutants[source] = before.filter((key) => ranWith.has(key))
+    } else mutants[source] = byKept ? before : now
+  }
+  const watchedBefore = new Set(earlier.watched)
+  const watchedNow = new Set(next.watched)
+  const watched = [...new Set([...earlier.watched, ...next.watched])].filter((key) => {
+    const source = key.slice(0, key.lastIndexOf('#'))
+    return (!loads(kept, source) || watchedBefore.has(key)) && (!loads(ran, source) || watchedNow.has(key))
+  })
+  return {
+    fingerprint: next.fingerprint,
+    mutants,
+    files: { ...Object.fromEntries(Object.entries(earlier.files).filter(([file]) => !(file in next.files))), ...next.files },
+    watched,
+    killers: { ...earlier.killers, ...next.killers },
+  }
 }
