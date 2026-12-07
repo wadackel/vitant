@@ -179,6 +179,14 @@ interface TestRun {
   baselineRetry: boolean
   killed: number[]
   timedOut: number[]
+  /** Of `killed` and `timedOut`, the mutants whose try failed the same way twice, see `repeat`. */
+  again: number[]
+  /**
+   * With `RoundPlan.twice`, the first of two tries of `mutant`: it failed,
+   * by a limit where `timedOut`, next to other runs of the file, and the run
+   * without it after that passed. Set until the second try is settled.
+   */
+  repeat?: { timedOut: boolean; cause?: TestRun['timeoutCause'] }
   survived: number[]
   /**
    * The unmutated attempt is made again with the probes off, having run
@@ -1568,6 +1576,7 @@ function newRun(mode: TestRun['mode']): TestRun {
     baselineRetry: false,
     killed: [],
     timedOut: [],
+    again: [],
     survived: [],
     cleanup: [],
     suspected: [],
@@ -3181,11 +3190,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
 
       if (run.attempt === 'mutant') {
-        const next = this.nextMutant(run)
+        const next = run.repeat ? run.mutant : this.nextMutant(run)
         run.mutant = next
         const exhausted = next === -1
         const recycle =
-          this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
+          this.tainted || (!exhausted && !run.repeat && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
         if (exhausted || recycle) {
           // The test's record goes out here, before its hooks after: a thread it started is looked for first.
           if (triesCopied && startedSince(startedAtCopy!)) return this.withdrawTries(false)
@@ -3766,6 +3775,20 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       else run.unreached.push(run.mutant)
     }
 
+    /** Records a failure of the test with `run.mutant` that the run without it after it passed. */
+    private lead(test: TaskLike, run: TestRun, how: NonNullable<TestRun['repeat']>): void {
+      const open = plan?.tryOn[run.mutant]?.includes(test.file.filepath) === true
+      if (how.timedOut) {
+        // Another test may have failed on it meanwhile, the stronger lead.
+        if (!open && readState(run.mutant) !== MUTANT_KILLED) writeState(run.mutant, MUTANT_TIMEOUT)
+        run.timedOut.push(run.mutant)
+        run.timeoutCauses.push(how.cause ?? 'loop')
+      } else {
+        if (!open) writeState(run.mutant, MUTANT_KILLED)
+        run.killed.push(run.mutant)
+      }
+    }
+
     /** Records the outcome of the attempt that just ended and decides what the next one is. */
     private settle(test: TaskLike, run: TestRun): void {
       runtime.a = -1
@@ -3864,6 +3887,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if (!runtime.t) run.timeoutCause = undefined
           else run.timeoutCause ??= 'loop'
           run.attempt = 'control'
+        } else if (run.repeat) {
+          // A failure the test does not repeat with the mutant still on is
+          // no lead, as one the test goes on failing without is none: what
+          // the mutant did is left to the run of the file.
+          run.repeat = undefined
+          run.unverified.push(run.mutant)
+          run.suspected.push(run.mutant)
         } else {
           if (run.attempts > 1) run.repeated = true
           this.passed(test, run)
@@ -3898,21 +3928,25 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.needsReplay = true
           markTainted(test.id, run.mutant)
           run.attempt = 'mutant'
+        } else if (plan?.twice && !broken && !run.repeat && !plan.sole.includes(test.file.filepath) && !plan.exclusive.includes(test.file.filepath)) {
+          // Next to other runs of its file a test that times itself fails by
+          // chance, and such a failure is no lead to take at its word: the
+          // mutant is tried once more here, which costs a try where trying
+          // it again with the file to itself costs a round of such tries
+          // after all other work, each file to one worker.
+          run.repeated = true
+          run.repeat = { timedOut: run.mutantTimedOut, cause: run.timeoutCause }
+          run.attempt = 'mutant'
         } else {
           // Failing with the mutant and passing without it is a lead for a
-          // run of the whole file, which is what decides; running the test
-          // with the mutant once more would add nothing to that.
+          // run of the whole file, which is what decides; where that run is
+          // what the lead is for, running the test with the mutant once more
+          // would add nothing to it.
           run.repeated = true
-          const open = plan?.tryOn[run.mutant]?.includes(test.file.filepath) === true
-          if (run.mutantTimedOut) {
-            // Another test may have failed on it meanwhile, the stronger lead.
-            if (!open && readState(run.mutant) !== MUTANT_KILLED) writeState(run.mutant, MUTANT_TIMEOUT)
-            run.timedOut.push(run.mutant)
-            run.timeoutCauses.push(run.timeoutCause ?? 'loop')
-          } else {
-            if (!open) writeState(run.mutant, MUTANT_KILLED)
-            run.killed.push(run.mutant)
-          }
+          const first = run.repeat
+          run.repeat = undefined
+          if (first && !broken && first.timedOut === run.mutantTimedOut) run.again.push(run.mutant)
+          this.lead(test, run, first ?? { timedOut: run.mutantTimedOut, cause: run.timeoutCause })
           run.attempt = 'mutant'
         }
       }
@@ -3938,6 +3972,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const { test, run } = this.active
       this.active = undefined
       if (!plan && run.attempts > 1) this.trialMs += preciseNow() - run.startedAt - run.baselineMs
+      // The second try was not made, or what came of it was not a failure the run without the mutant passed after.
+      if (run.repeat) this.lead(test, run, run.repeat)
+      run.repeat = undefined
       runtime.a = -1
       limitStretch(0)
       // Vitest 3 leaves the test for good in that case, without the hooks that
@@ -3986,6 +4023,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cleanup: run.cleanup,
         killed: run.killed,
         timedOut: run.timedOut,
+        again: run.again.length > 0 ? run.again : undefined,
         timeoutCauses: run.timeoutCauses,
         stop: run.stop,
         survived: run.survived,

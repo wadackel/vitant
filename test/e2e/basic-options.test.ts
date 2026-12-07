@@ -38,7 +38,7 @@ describe('with a limit on the test files a mutant is run against', () => {
 })
 
 describe('with --fast', () => {
-  it('leads only by tests that failed with their file to themselves, and settles failures next to other runs', () => {
+  it('leads only by tests that failed with their file to themselves or twice next to other runs of it, and settles other failures next to other runs', () => {
     const report = reportPath('fast')
     const cli = tool(['--root', fixture('basic'), '--fast', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
@@ -49,7 +49,7 @@ describe('with --fast', () => {
       expect(mutant.besideOnly).toBeUndefined()
       const plain = kind(result.mutants[mutant.id].status)
       if (mutant.status === 'Led') {
-        expect(mutant.led!.sole).toBe(true)
+        expect(mutant.led!.sole || mutant.led!.again).toBe(true)
         expect(['Killed', 'Survived']).toContain(plain)
       } else if (mutant.status === 'Unconfirmed') expect(['Killed', 'Survived']).toContain(plain)
       else expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${plain}`)

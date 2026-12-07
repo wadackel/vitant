@@ -362,3 +362,34 @@ describe('a file copies of which waited for another process', () => {
     expect(status.detected.has(1)).toBe(false)
   })
 })
+
+describe('with --fast, a failure next to other runs of its file', () => {
+  // A test that times itself fails by chance beside other runs of its file;
+  // one it failed twice in a row there, the run without the mutant passing
+  // between and after, leads as one made with the file to itself does.
+  const file = '/project/clock.test.ts'
+  const tried = (more: object) => probe(file, 't1', { mode: 'planned', sole: false, attempts: 3, at: 2, ...more })
+  const base = [{ type: 'file', file, tests: ['t1'], staticSites: [], complete: true, at: 0 } as SessionRecord, probe(file, 't1')]
+
+  it('leads where the test failed with the mutant twice', () => {
+    const status = inspect([...base, tried({ killed: [0], again: [0] })], undefined, true)
+    expect(status.led.get(0)).toEqual({ tests: new Set(['t1']), sole: false, again: true })
+  })
+
+  it('leads nowhere where it failed once, and is to be tried again with the file to itself', () => {
+    const status = inspect([...base, tried({ killed: [0] })], undefined, true)
+    expect(status.led.has(0)).toBe(false)
+    expect([...status.beside.get(0)!]).toEqual(['t1'])
+  })
+
+  it('leads nowhere where it passed the second time, and leaves the file to be run with the mutant', () => {
+    const status = inspect([...base, tried({ unverified: [0], suspected: [0] })], undefined, true)
+    expect(status.led.has(0)).toBe(false)
+    expect(status.beside.has(0)).toBe(false)
+    expect([...status.suspects.get(0)!]).toEqual([file])
+  })
+
+  it('leads as before without the option', () => {
+    expect(inspect([...base, tried({ killed: [0] })], undefined, false).led.get(0)).toEqual({ tests: new Set(['t1']), sole: false, again: false })
+  })
+})

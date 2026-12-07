@@ -95,6 +95,12 @@ export interface RoundPlan {
   /** Test files that one worker has to itself in the round, as every file has in the first. */
   sole: string[]
   /**
+   * With `--fast`: a test that fails with a mutant next to other runs of its
+   * file, and passes without it, tries the mutant once more, and a failure
+   * it repeats so leads as one made with the file to itself does.
+   */
+  twice: boolean
+  /**
    * Test files whose worker hands them to a copy of itself and stays as it
    * started. A file with a run to make in a worker started for it is none:
    * that run is made where a copy did not get through, and a copy of the

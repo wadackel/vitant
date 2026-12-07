@@ -90,12 +90,13 @@ export interface MutantResult {
   scattered?: string[]
   /**
    * For a led mutant, the tests that failed with it while trying it in a
-   * worker and passed again without it, and whether one of them did so with
-   * no other run of its file under way, and whether every one of them ran
+   * worker and passed again without it, whether one of them did so with
+   * no other run of its file under way, whether one did so twice in a row
+   * next to such runs (`--fast`), and whether every one of them ran
    * out of the time Vitest gives a test, the failure a busy machine hands out
    * most freely, which without the option settles nothing by itself.
    */
-  led?: { tests: string[]; sole: boolean }
+  led?: { tests: string[]; sole: boolean; again: boolean }
   /** With `--led`, for an unconfirmed mutant: the test file a run failed with it next to other runs, or was stopped for its memory in, which no run made with nothing else running was made to settle. */
   besideOnly?: string
   /**
@@ -279,9 +280,10 @@ export interface RunOptions extends GenerateOptions {
   /** Leave a mutant a test failed with while trying it at that, reported as led, with no run of a whole file to confirm it. */
   led: boolean
   /**
-   * With `led`: only a lead whose test failed with its file to itself counts,
-   * and a failure next to other runs that no lead vouches for is still made
-   * again with nothing else running.
+   * With `led`: only a lead whose test failed with its file to itself, or
+   * twice in a row next to other runs of it, counts, and a failure next to
+   * other runs that no lead vouches for is still made again with nothing
+   * else running.
    */
   fast: boolean
   /** Make the runs that are to be made with nothing else running one at a time on the machine, not only one per test file. */
@@ -339,6 +341,8 @@ interface TestRecord {
   cleanup: number[]
   killed: number[]
   timedOut: number[]
+  /** Of `killed` and `timedOut`, the mutants the test failed with the same way twice, see `RoundPlan.twice`. */
+  again?: number[]
   /** Which limit each entry of `timedOut` tripped. */
   timeoutCauses?: string[]
   /** The one run a copy gave the test ended at Vitest's limit for a test. */
@@ -787,8 +791,8 @@ interface TestState {
   failed: boolean
 }
 
-/** Works out from what the workers wrote what each test still has to do. */
-export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
+/** Works out from what the workers wrote what each test still has to do; `fast` is `RunOptions.fast`. */
+export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>, fast = fastLeads) {
   const tests = new Map<string, TestState>()
   const replay = new Set<string>()
   const retried = new Set<string>()
@@ -862,7 +866,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const cold = new Set<string>()
   /** Per test file, how long its whole-file runs have taken and how many there were. */
   const wholeTook = new Map<string, { ms: number; runs: number }>()
-  const leads: { mutant: number; file: string; test: string; passedAgain: boolean; copied?: boolean; failedAgain?: boolean; slow?: boolean }[] = []
+  const leads: { mutant: number; file: string; test: string; passedAgain: boolean; again?: boolean; copied?: boolean; failedAgain?: boolean; slow?: boolean }[] = []
   /** Tests that failed in a run with no mutant on and nothing else running. */
   const restive = new Set<string>()
   /** Files such a run failed in with no test to name. */
@@ -1059,6 +1063,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         file: record.file,
         test: record.id,
         passedAgain: record.sole === true,
+        again: record.again?.includes(mutant),
         copied: record.copied,
         slow: record.overran === true,
       })
@@ -1296,8 +1301,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // fails twice in a row, and is found out by those leads.
   for (const { mutant, file, test, failedAgain } of leads) if (!failedAgain && passedWith.has(wholeKey(mutant, file))) refuted.add(test)
   /** Per mutant, the tests whose failing with it, and passing again without it, a run made with `led` takes at its word. */
-  const led = new Map<number, { tests: Set<string>; sole: boolean }>()
-  for (const { mutant, file, test, passedAgain, copied, slow, failedAgain } of leads) {
+  const led = new Map<number, { tests: Set<string>; sole: boolean; again: boolean }>()
+  for (const { mutant, file, test, passedAgain, again, copied, slow, failedAgain } of leads) {
     if (flaky.has(test)) continue
     // What a copy does to the test is not the mutant's doing: without a copy
     // in which the test passed with no mutant on, its failing in one is no lead.
@@ -1308,10 +1313,13 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     suspects.set(mutant, files)
     // Eight of nine leads that `--led` took wrongly over 28 scopes had other
     // runs of their file under way: a test that times itself failed by chance.
-    if (!failedAgain && !refuted.has(test) && (!fastLeads || passedAgain)) {
-      const entry = led.get(mutant) ?? { tests: new Set(), sole: false }
+    // Such a test seldom fails twice in a row: of 5,525 such failures over 32
+    // scopes tried again with the file to itself, 25 passed, in a few tests.
+    if (!failedAgain && !refuted.has(test) && (!fast || passedAgain || again)) {
+      const entry = led.get(mutant) ?? { tests: new Set(), sole: false, again: false }
       entry.tests.add(test)
       entry.sole ||= passedAgain
+      entry.again ||= again === true
       led.set(mutant, entry)
     }
     if (passedAgain && !refuted.has(test)) {
@@ -1741,6 +1749,7 @@ function planPhase(
     ignore: [],
     exclusive: [...status.exclusive],
     sole: [],
+    twice: fastLeads,
     handed: [],
     copiedTries: [],
     stoppedTries: [],
@@ -4126,7 +4135,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       doubted: status === 'Unconfirmed' && doubted.length > 0 ? doubted : undefined,
       scattered: status === 'Unconfirmed' && scattered.length > 0 ? scattered : undefined,
       besideOnly: status === 'Unconfirmed' && besideOnly.has(mutant.id) ? relative(options.root, besideOnly.get(mutant.id)!) : undefined,
-      led: status === 'Led' ? { tests: [...ledBy.get(mutant.id)!.tests].map((id) => (known.get(id) ? label(known.get(id)!) : id)), sole: ledBy.get(mutant.id)!.sole } : undefined,
+      led: status === 'Led' ? { tests: [...ledBy.get(mutant.id)!.tests].map((id) => (known.get(id) ? label(known.get(id)!) : id)), sole: ledBy.get(mutant.id)!.sole, again: ledBy.get(mutant.id)!.again } : undefined,
       evidence: detected.has(mutant.id) ? proof(mutant.id) : undefined,
     }
   })
