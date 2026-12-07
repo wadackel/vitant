@@ -82,8 +82,12 @@ export interface RoundPlan {
   whole: Record<string, WholeJob[]>
   /** Test files nothing of which runs in two processes at once, see `WholeJob.exclusive`. */
   exclusive: string[]
-  /** The round is of tests trying mutants whose runs of a file failed in them, one worker to a file. */
-  settling: boolean
+  /**
+   * Test files whose work in the round is only to settle failures: tests
+   * trying mutants whose runs of the file failed in them, or that failed next
+   * to other runs of the file. Each has one worker to itself.
+   */
+  settling: string[]
   /** The round is of runs made one at a time with nothing else running, see `WholeJob.quiet`. */
   quiet: boolean
   /**

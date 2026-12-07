@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { besideLeft, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { besideLeft, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound, takeLeadsAs } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -42,7 +42,7 @@ describe('bounded alternative witnesses', () => {
     expect(result.status.detected.has(0)).toBe(false)
     expect(Object.keys(result.plan.tests)).toEqual(others.slice(0, 4))
     expect(result.alternatives).toEqual(others.slice(0, 4).map((test) => ({ mutant: 0, test })))
-    expect(result.plan.settling).toBe(true)
+    expect([...result.plan.settling].sort()).toEqual(others.slice(0, 4))
     expect(result.plan.quiet).toBe(false)
   })
 
@@ -211,7 +211,7 @@ describe('a test that, with its file to itself, does not reach the mutant it is 
 
   it('is given the mutant once with the file to itself', () => {
     const first = plan([])
-    expect(first.settling).toBe(true)
+    expect(first.settling).toEqual([file])
     expect(first.tests[file]?.mutants).toEqual([0])
   })
 
@@ -390,5 +390,64 @@ describe('with --fast, a mutant a worker was stopped on while a test tried it', 
 
   it('is held back as before where the stop said nothing of the mutant', () => {
     expect(besideLeft(inspect([...records, stop({ cold: true })]), 0)).toEqual(['looped'])
+  })
+})
+
+describe('with --fast, what settles a failure in a file', () => {
+  // A test failed with mutant 0 next to other runs of `settled`, and the
+  // file's run with the mutant failed in it; `busy` has a test still to try
+  // mutant 1.
+  const settled = '/project/settled.test.ts'
+  const busy = '/project/busy.test.ts'
+  const records: SessionRecord[] = [
+    { type: 'file', file: settled, tests: ['failed'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'file', file: busy, tests: ['trying'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(settled, 'failed'),
+    probe(busy, 'trying', { sites: [1], covered: [1] }),
+    probe(settled, 'failed', { mode: 'planned', sole: false, killed: [0], attempts: 3, at: 2 }),
+    { type: 'whole', file: settled, mutant: 0, verdict: 'failed', test: 'failed', tests: ['failed'], by: 'copied before a test', at: 3 } as SessionRecord,
+  ]
+  const plan = (more: SessionRecord[] = []) =>
+    planRound(inspect([...records, ...more]), new Uint8Array(2), [settled, busy], new Map(), [0, 1], [0, 0])
+
+  beforeEach(() => takeLeadsAs({ led: false, fast: true }))
+  afterEach(() => takeLeadsAs({ led: false, fast: false }))
+
+  it('is planned beside the usual work of other files, with the file to itself', () => {
+    const { plan: next, workByFile } = plan()
+    expect(next.tests.trying?.mutants).toEqual([1])
+    expect(next.tests.failed?.mutants).toEqual([0])
+    expect(next.settling).toEqual([settled])
+    expect([...workByFile.keys()].sort()).toEqual([busy, settled])
+  })
+
+  it('waits while the file has usual work of its own', () => {
+    const own = [
+      { type: 'file', file: settled, tests: ['failed', 'other'], staticSites: [], complete: true, at: 4 } as SessionRecord,
+      probe(settled, 'other', { sites: [1], covered: [1], at: 4 }),
+    ]
+    const next = plan(own).plan
+    expect(next.tests.other?.mutants).toEqual([1])
+    expect(next.tests.failed).toBeUndefined()
+    expect(next.settling).toEqual([])
+  })
+
+  it('has a round of its own once nothing else is left, as without the option', () => {
+    const passed = [
+      probe(busy, 'trying', { mode: 'planned', sole: true, survived: [1], attempts: 1, at: 4 }),
+      { type: 'whole', file: busy, mutant: 1, verdict: 'passed', by: 'copied after load', at: 5 } as SessionRecord,
+    ]
+    const next = plan(passed).plan
+    expect(next.tests.trying).toBeUndefined()
+    expect(next.tests.failed?.mutants).toEqual([0])
+    expect(next.settling).toEqual([settled])
+  })
+
+  it('is not planned beside the usual work without the option', () => {
+    takeLeadsAs({ led: false, fast: false })
+    const next = plan().plan
+    expect(next.tests.trying?.mutants).toEqual([1])
+    expect(next.tests.failed).toBeUndefined()
+    expect(next.settling).toEqual([])
   })
 })

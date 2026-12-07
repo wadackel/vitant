@@ -1522,6 +1522,13 @@ export function besideLeft(status: ReturnType<typeof inspect>, mutant: number): 
 /** With `--fast`, the mutants pending until such a test has tried them alone. */
 const retryAlone = new Set<number>()
 
+/** How the rounds take what tests find, see `RunOptions.led` and `RunOptions.fast`. */
+export function takeLeadsAs({ led, fast }: Pick<RunOptions, 'led' | 'fast'>): void {
+  takeLeads = led || fast
+  fastLeads = fast
+  retryAlone.clear()
+}
+
 type Planned = {
   plan: RoundPlan
   workByFile: Map<string, { workMs: number; chunks: number; wholeRuns: number; wholeMs: number }>
@@ -1542,7 +1549,39 @@ export function planRound(...given: [ReturnType<typeof inspect>, Uint8Array, str
   // tries made with a file to itself one after another were a quarter of a
   // run of rea's `ExecFileOutput.ts`.
   if (takeLeads && !fastLeads) return usual
-  return usual.workByFile.size > 0 ? usual : planPhase(...given, true)
+  if (usual.workByFile.size === 0) return planPhase(...given, true)
+  return fastLeads ? alongside(given[0], usual, planPhase(...given, true, true)) : usual
+}
+
+/**
+ * With `--fast`, a round's usual work and, beside it, what settles failures
+ * in the files that have none of it, each such file with one worker to
+ * itself as in a round of its own. A file with usual work keeps its settling
+ * for a later round: a second worker on it would make neither's tries count
+ * as made with the file to itself. So does a file whose settling would try a
+ * mutant the usual work runs too, which would be judged twice in one round.
+ */
+function alongside(status: ReturnType<typeof inspect>, usual: Planned, settle: Planned): Planned {
+  const fileOf = (id: string) => status.tests.get(id)!.file
+  const busy = new Set<number>()
+  for (const test of Object.values(usual.plan.tests)) for (const mutant of test.mutants ?? []) busy.add(mutant)
+  for (const jobs of Object.values(usual.plan.whole)) for (const job of jobs) if (job.mutant >= 0) busy.add(job.mutant)
+  const kept = new Set([...settle.workByFile.keys()].filter((file) => !usual.workByFile.has(file)))
+  for (const [id, test] of Object.entries(settle.plan.tests)) if (test.mutants?.some((mutant) => busy.has(mutant))) kept.delete(fileOf(id))
+  for (const [file, jobs] of Object.entries(settle.plan.whole)) if (jobs.some((job) => busy.has(job.mutant))) kept.delete(file)
+  if (kept.size === 0) return usual
+  const plan: RoundPlan = { ...usual.plan, tests: { ...usual.plan.tests }, whole: { ...usual.plan.whole }, settling: [...kept] }
+  for (const [id, test] of Object.entries(settle.plan.tests)) if (kept.has(fileOf(id))) plan.tests[id] = test
+  // A job's id names its claim whatever its file, and each plan numbers its jobs from 0.
+  let offset = 0
+  for (const jobs of Object.values(usual.plan.whole)) for (const job of jobs) offset = Math.max(offset, job.id + 1)
+  for (const file of kept) {
+    const jobs = settle.plan.whole[file]
+    if (jobs) plan.whole[file] = jobs.map((job) => ({ ...job, id: job.id + offset }))
+  }
+  const workByFile = new Map(usual.workByFile)
+  for (const file of kept) workByFile.set(file, settle.workByFile.get(file)!)
+  return { plan, workByFile, alternatives: settle.alternatives.filter(({ test }) => kept.has(fileOf(test))) }
 }
 
 function planPhase(
@@ -1557,6 +1596,8 @@ function planPhase(
   sourceOf: ArrayLike<number>,
   /** Nothing else is left to do: the round is for what settles failures that settled nothing. */
   settling: boolean,
+  /** The round has usual work, see `alongside`: only what settles failures is planned, beside it. */
+  beside = false,
 ): Planned {
   // A mutant whose runs of a file failed without settling anything is back
   // among the pending ones for one purpose: the tests that failed are to
@@ -1761,7 +1802,7 @@ function planPhase(
     wholeOnly: [],
     driven: {},
     rss: {},
-    settling: false,
+    settling: [],
     quiet: false,
     whole: {},
   }
@@ -2110,6 +2151,8 @@ function planPhase(
     const took = status.wholeTook.get(file)
     workByFile.get(file)!.wholeMs = Math.max(testMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
   }
+  // The runs of whole files, and what goes with them, are the usual work's to plan.
+  if (beside) return { plan, workByFile, alternatives }
   if (workByFile.size === 0) {
     const covering = new Map<number, Set<string>>()
     for (const test of status.tests.values()) {
@@ -2248,7 +2291,7 @@ function planPhase(
   }
   // The two runs of a pair wait for each other, each holding a worker, which takes two.
   // Every file of such a round has one worker, see the main loop.
-  plan.settling = settling && workByFile.size > 0
+  if (settling) plan.settling = [...workByFile.keys()]
   if (settling && workByFile.size === 0 && Object.keys(plan.whole).length === 0) {
     // A failure made this way in the test of the one before settles a
     // mutant, so one file each, the cheapest, and another only once that one
@@ -2930,9 +2973,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const leftOut: RunResult['leftOut'] = { projects: {}, typeTests: 0, browserTests: 0 }
   judgeStatic = options.static
   confirmFiles = options.confirm
-  takeLeads = options.led || options.fast
-  fastLeads = options.fast
-  retryAlone.clear()
+  takeLeadsAs(options)
   strictQuiet = options.strict
   watchedReads = []
   unconfirmed.clear()
@@ -3705,6 +3746,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       /** Per file, the tries its tests have made and those this round gives them. */
       const tried = new Map<string, number>()
       const toTry = new Map<string, number>()
+      const settlingFiles = new Set(next.plan.settling)
       for (const [id, test] of status.tests) {
         tried.set(test.file, (tried.get(test.file) ?? 0) + test.judged.size)
         toTry.set(test.file, (toTry.get(test.file) ?? 0) + (next.plan.tests[id]?.mutants?.length ?? 0))
@@ -3778,7 +3820,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
               ? // A file whose tests still need their unmutated run has tries to make all the same: in rea three
                 // workers had `ExecFileOutput.test.ts`, and one of them went through ten tries of 20 s each.
                 Math.min(options.maxWorkers, Math.max(1 + taints, work.chunks > 0 ? tries : 0))
-              : serial || next.plan.settling
+              : serial || settlingFiles.has(spec.moduleId)
                 ? 1
                 : tries
         for (let i = 0; i < count; i++) units.push({ spec, workMs: work.workMs / count })
@@ -3845,7 +3887,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         options.log(
           `  ${trying.length} test(s) with ${trying.reduce((sum, test) => sum + test.mutants!.length, 0)} tries, ` +
             `${Object.keys(next.plan.tests).length - trying.length} run again, ${Object.keys(next.plan.probe).length} file(s) measured, ` +
-            `runs of whole files ${JSON.stringify(kinds)}${next.plan.settling ? ', settling' : ''}${next.plan.quiet ? ', one at a time' : ''}`,
+            `runs of whole files ${JSON.stringify(kinds)}${settlingFiles.size === 0 ? '' : settlingFiles.size === next.workByFile.size ? ', settling' : `, settling in ${settlingFiles.size} file(s) beside`}${next.plan.quiet ? ', one at a time' : ''}`,
         )
       }
     }
