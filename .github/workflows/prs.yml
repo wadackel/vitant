@@ -1,0 +1,115 @@
+# Replays commits of benchmark targets as pull requests (bench/prs.ts): each
+# target's job checks out, one at a time, the last commits that change its
+# scope and runs the variants of this tool over the lines each one changed.
+# Started by hand alone.
+name: prs
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Targets to replay, separated by commas, each as target or target:scope; without a scope, the target's first scope that has globs
+        default: es-toolkit,ufo,zustand,vue,hono
+      count:
+        description: Commits to replay for each target
+        default: '10'
+      tools:
+        description: Variants of this tool to run, as bench/prs.ts takes them
+        default: vitant,vitant-fast
+      base:
+        description: Commit of this tool to run as the -base variants
+        default: ''
+      records:
+        description: Keep what the workers wrote down in every run
+        type: boolean
+        default: false
+      truth:
+        description: Make ground truth for each commit's mutants and hold every report against it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prs-${{ github.ref }}-${{ inputs.targets }}-${{ inputs.count }}-${{ inputs.tools }}-${{ inputs.base }}-${{ inputs.truth }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          node -e '
+            const include = process.env.TARGETS.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+              const [target, scope = ""] = entry.split(":")
+              return { target, scope }
+            })
+            if (include.length === 0) throw new Error("targets names no target")
+            console.log("matrix=" + JSON.stringify({ include }))
+          ' >> "$GITHUB_OUTPUT"
+
+  run:
+    name: ${{ matrix.target }}${{ matrix.scope && format(' {0}', matrix.scope) || '' }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+      SCOPE: ${{ matrix.scope }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 12.4.2
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        with:
+          toolchain: stable
+      - name: Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:native
+      - uses: actions/checkout@v7.0.1
+        if: ${{ inputs.base }}
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Build the tool to compare with
+        if: ${{ inputs.base }}
+        run: |
+          ln -s ../node_modules base/node_modules
+          cd base && pnpm build:native
+      - name: Set up ${{ matrix.target }}
+        run: node bench/setup.ts "$TARGET" > setup.log 2>&1 || { tail -n 80 setup.log; exit 1; }
+      - name: Replay
+        # A run that hangs is ended after an hour, where the target sets no longer limit of its own,
+        # and the step's limit leaves the summary and the upload their minutes.
+        timeout-minutes: 340
+        env:
+          VITANT_BASE: ${{ inputs.base && format('{0}/base', github.workspace) || '' }}
+          COUNT: ${{ inputs.count }}
+          TOOLS: ${{ inputs.tools }}
+        run: node bench/prs.ts "$TARGET" ${SCOPE:+--scope "$SCOPE"} --count "$COUNT" --tool "$TOOLS" --limit 60 ${{ inputs.records && '--records' || '' }} ${{ inputs.truth && '--truth' || '' }}
+      - name: Summary
+        if: ${{ always() && hashFiles(format('bench/results/prs/{0}/table.txt', matrix.target)) != '' }}
+        run: |
+          { echo '```'; cat "bench/results/prs/$TARGET/table.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.1
+        if: ${{ always() }}
+        with:
+          name: prs-${{ matrix.target }}-${{ matrix.scope || 'default' }}-${{ github.run_attempt }}
+          path: bench/results/prs/${{ matrix.target }}

@@ -1,0 +1,93 @@
+// How the benchmark scripts start this tool, so that bench/run.ts and
+// bench/prs.ts run each of its variants with the same command line.
+
+import { spawn, spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { type Target, targetEnv, vitestArgs } from './targets.ts'
+
+/** The variants of this tool, in the order bench/run.ts runs them: those held against `vitant`'s report come after it. */
+export const vitantTools = ['vitant-no-clone-base', 'vitant-no-clone', 'vitant-base', 'vitant', 'vitant-confirm4', 'vitant-led', 'vitant-fast', 'vitant-base-fast']
+
+/** The checkout a variant runs from: the one VITANT_BASE names for the `-base` variants, undefined where it names none. */
+export function toolCheckout(tool: string): string | undefined {
+  return tool === 'vitant-base' || tool === 'vitant-no-clone-base' || tool === 'vitant-base-fast' ? process.env.VITANT_BASE : path.dirname(import.meta.dirname)
+}
+
+/** The arguments to Node for a run of `tool` over the project in `dir`. */
+export function vitantArgs(tool: string, { checkout, dir, report, target, workers, shard, changed, mutate = [] }: {
+  checkout: string
+  dir: string
+  report: string
+  target: Target
+  workers?: number
+  shard?: string
+  changed?: string
+  mutate?: string[]
+}): string[] {
+  const args = [path.join(checkout, 'src/cli.ts'), '--root', dir, '--report', report, ...vitestArgs(target)]
+  if (workers) args.push('--max-workers', String(workers))
+  if (tool === 'vitant-no-clone' || tool === 'vitant-no-clone-base') args.push('--no-clone')
+  if (shard) args.push('--shard', shard)
+  if (tool === 'vitant-confirm4') args.push('--confirm', '4')
+  if (tool === 'vitant-led') args.push('--led')
+  if (tool === 'vitant-fast' || tool === 'vitant-base-fast') args.push('--fast')
+  if (changed) args.push('--changed', changed)
+  for (const glob of mutate) args.push('--mutate', glob)
+  return args
+}
+
+/**
+ * Runs `command` in the project in `dir` with the target's variables, its
+ * output to the open file `log`. `limitMs` ends a run that goes on for that
+ * long, having first written down what its processes were doing to `hang`.
+ */
+export function runLimited({ command, args, dir, target, log, limitMs, hang }: {
+  command: string
+  args: string[]
+  dir: string
+  target: Target
+  log: number
+  limitMs?: number
+  hang: string
+}) {
+  // A run that never ends says nothing of why once the job's own limit has
+  // ended it: the processes are looked at while they are still there, by a
+  // process of its own, this one being held by the run.
+  const watcher = limitMs === undefined ? undefined : spawn('sh', ['-c', hangReport(dir, limitMs / 1000, hang)], { detached: true, stdio: 'ignore' })
+  watcher?.unref()
+  // From the project, as its own scripts run: configs resolve paths against the working directory.
+  const result = spawnSync(command, args, {
+    cwd: dir,
+    stdio: ['ignore', log, log],
+    timeout: limitMs === undefined ? undefined : limitMs + 120_000,
+    killSignal: 'SIGKILL',
+    // The log then says what each round was made of.
+    env: { ...targetEnv(target, { dir }), VITANT_DEBUG: '1' },
+  })
+  if (watcher?.pid) {
+    try {
+      process.kill(-watcher.pid, 'SIGKILL')
+    } catch {}
+  }
+  // What the run had started outlives it where it was ended from outside.
+  if (result.signal) spawnSync('pkill', ['-9', '-f', `${dir}/`])
+  return result
+}
+
+/** A shell script that waits and then writes down what every Node process is doing. */
+function hangReport(dir: string, seconds: number, out: string): string {
+  const each =
+    process.platform === 'darwin'
+      ? 'sample "$pid" 1 2>&1 | head -n 120; lsof -p "$pid" 2>/dev/null | awk \'{print $4, $5, $9}\' | grep -vE "dylib|/usr/lib|/System" | head -n 40'
+      : 'cat "/proc/$pid/wchan" 2>/dev/null; echo; grep -E "^(State|Threads|VmRSS)" "/proc/$pid/status"; cat /proc/$pid/task/*/comm 2>/dev/null | sort | uniq -c; ls -l "/proc/$pid/fd" 2>/dev/null | tail -n +2 | awk \'{print $NF}\' | sort | uniq -c | sort -rn | head -n 15'
+  // The mutant each process last said it had on for a test, -1 for none, -2 where its watchdog stopped it cold.
+  const trying = path.join(dir, 'node_modules/.vitant/session/trying')
+  return [
+    `sleep ${seconds}`,
+    `exec > '${out}' 2>&1`,
+    'date',
+    'ps -axo pid,ppid,stat,etime,time,command | grep -E "PID|node" | grep -v grep | cut -c1-260',
+    `for f in '${trying}'/*; do echo "trying $(basename "$f") $(od -An -i "$f")"; done`,
+    `for pid in $(pgrep -f node); do echo "== $pid"; ${each}; done`,
+  ].join('\n')
+}
