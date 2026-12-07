@@ -335,10 +335,10 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     const before = JSON.parse(fs.readFileSync(freeReport, 'utf8')) as RunResult
     const after = JSON.parse(fs.readFileSync(heldReport, 'utf8')) as RunResult
     expect(after.counts.Pending).toBe(0)
+    // How many whole-file runs it takes is not pinned: where memory binds, which
+    // runs go to started workers depends on when copies wait, and the count went
+    // from 14 to 12 between two runs on one macOS runner with the same verdicts.
     expect(statuses(after)).toEqual(statuses(before))
-    // Where memory binds, a file whose copies hold more than a fresh worker costs may run in started workers instead.
-    const total = (run: RunResult) => Object.values(run.wholeRuns).reduce((sum, count) => sum + count, 0)
-    expect(total(after)).toBe(total(before))
   }, 120_000)
 
   // With `step--` the loop of `hoard.ts` keeps 192 MB until the copy's run
