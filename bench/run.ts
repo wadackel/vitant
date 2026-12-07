@@ -19,15 +19,16 @@
 // what the suite does with the scope's mutants, each report of this tool is
 // checked against it, and a verdict that disagrees fails the run.
 
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { changedLines } from '../src/changed.ts'
 import { defaultExclude } from '../src/mutate/generate.ts'
-import { projectDir, targetEnv, targets, toolWorkers, vitestArgs } from './targets.ts'
+import { projectDir, targets, toolWorkers } from './targets.ts'
 import { assertStrykerRestored, prepareStrykerSandbox } from './sandbox.ts'
+import { runLimited, toolCheckout, vitantArgs, vitantTools } from './tools.ts'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -51,7 +52,6 @@ const dir = fs.realpathSync(projectDir(targetName))
 assertStrykerRestored(dir)
 const outDir = path.join(import.meta.dirname, 'results', `${targetName}-${scopeName}`)
 fs.mkdirSync(outDir, { recursive: true })
-const repoRoot = path.dirname(import.meta.dirname)
 const tools = new Set(values.tool === 'both' ? ['stryker', 'vitant'] : values.tool.split(','))
 const workers = toolWorkers(targets[targetName], os.availableParallelism(), values.workers)
 if (values.shard && tools.has('stryker')) {
@@ -65,7 +65,7 @@ interface Timing {
   exitCodes: (number | null)[]
 }
 
-function time(tool: string, command: string, args: string[], cwd: string): Timing {
+function time(tool: string, command: string, args: string[]): Timing {
   const timing: Timing = { tool, seconds: [], exitCodes: [] }
   timings.push(timing)
   for (let i = 0; i < Number(values.runs); i++) {
@@ -75,26 +75,7 @@ function time(tool: string, command: string, args: string[], cwd: string): Timin
     const startedAt = performance.now()
     const log = fs.openSync(path.join(outDir, `${tool}.log`), 'w')
     const limitMs = values.limit && tool !== 'stryker' ? Math.max(Number(values.limit), targets[targetName].limit ?? 0) * 60_000 : undefined
-    // A run that never ends says nothing of why once the job's own limit has
-    // ended it: the processes are looked at while they are still there, by a
-    // process of its own, this one being held by the run.
-    const watcher = limitMs === undefined ? undefined : spawn('sh', ['-c', hangReport(limitMs / 1000, path.join(outDir, `${tool}.hang.txt`))], { detached: true, stdio: 'ignore' })
-    watcher?.unref()
-    const result = spawnSync(command, args, {
-      cwd,
-      stdio: ['ignore', log, log],
-      timeout: limitMs === undefined ? undefined : limitMs + 120_000,
-      killSignal: 'SIGKILL',
-      // The log then says what each round was made of.
-      env: { ...targetEnv(targets[targetName], { dir }), VITANT_DEBUG: '1' },
-    })
-    if (watcher?.pid) {
-      try {
-        process.kill(-watcher.pid, 'SIGKILL')
-      } catch {}
-    }
-    // What the run had started outlives it where it was ended from outside.
-    if (result.signal) spawnSync('pkill', ['-9', '-f', `${dir}/`])
+    const result = runLimited({ command, args, dir, target: targets[targetName], log, limitMs, hang: path.join(outDir, `${tool}.hang.txt`) })
     fs.closeSync(log)
     if (tool === 'stryker') assertStrykerRestored(dir)
     // The next run writes over both, and the records kept after the last run
@@ -110,24 +91,6 @@ function time(tool: string, command: string, args: string[], cwd: string): Timin
     console.log(`${tool} run ${i + 1}: ${timing.seconds.at(-1)}s (exit ${result.status})`)
   }
   return timing
-}
-
-/** A shell script that waits and then writes down what every Node process is doing. */
-function hangReport(seconds: number, out: string): string {
-  const each =
-    process.platform === 'darwin'
-      ? 'sample "$pid" 1 2>&1 | head -n 120; lsof -p "$pid" 2>/dev/null | awk \'{print $4, $5, $9}\' | grep -vE "dylib|/usr/lib|/System" | head -n 40'
-      : 'cat "/proc/$pid/wchan" 2>/dev/null; echo; grep -E "^(State|Threads|VmRSS)" "/proc/$pid/status"; cat /proc/$pid/task/*/comm 2>/dev/null | sort | uniq -c; ls -l "/proc/$pid/fd" 2>/dev/null | tail -n +2 | awk \'{print $NF}\' | sort | uniq -c | sort -rn | head -n 15'
-  // The mutant each process last said it had on for a test, -1 for none, -2 where its watchdog stopped it cold.
-  const trying = path.join(dir, 'node_modules/.vitant/session/trying')
-  return [
-    `sleep ${seconds}`,
-    `exec > '${out}' 2>&1`,
-    'date',
-    'ps -axo pid,ppid,stat,etime,time,command | grep -E "PID|node" | grep -v grep | cut -c1-260',
-    `for f in '${trying}'/*; do echo "trying $(basename "$f") $(od -An -i "$f")"; done`,
-    `for pid in $(pgrep -f node); do echo "== $pid"; ${each}; done`,
-  ].join('\n')
 }
 
 /** The same mutants for StrykerJS: its `file:start-end` ranges keep a mutant only if it lies inside. */
@@ -246,7 +209,7 @@ if (skipped) {
       2,
     ),
   )
-  time('stryker', 'npx', [...(targets[targetName].strykerForce ? ['--force'] : []), 'stryker', 'run', config], dir)
+  time('stryker', 'npx', [...(targets[targetName].strykerForce ? ['--force'] : []), 'stryker', 'run', config])
 }
 
 interface Reported {
@@ -261,31 +224,30 @@ const keyOf = (mutant: Reported) =>
 // A mutant that both fails a test and loops is Killed in one run and Timeout in another.
 const kind = (status: string) => (status === 'Killed' || status === 'Timeout' ? 'detected' : status)
 
-for (const tool of ['vitant-no-clone-base', 'vitant-no-clone', 'vitant-base', 'vitant', 'vitant-confirm4', 'vitant-led', 'vitant-fast', 'vitant-base-fast']) {
+for (const tool of vitantTools) {
   if (!tools.has(tool)) continue
   const report = path.join(outDir, `${tool}.json`)
-  const toolRoot = tool === 'vitant-base' || tool === 'vitant-no-clone-base' || tool === 'vitant-base-fast' ? process.env.VITANT_BASE : repoRoot
-  if (!toolRoot) {
+  const checkout = toolCheckout(tool)
+  if (!checkout) {
     console.error(`${tool}: VITANT_BASE is to name the checkout of the tool to compare with`)
     process.exit(1)
   }
-  const args = [path.join(toolRoot, 'src/cli.ts'), '--root', dir, '--report', report, ...vitestArgs(targets[targetName])]
-  if (workers) args.push('--max-workers', String(workers))
-  if (tool === 'vitant-no-clone' || tool === 'vitant-no-clone-base') args.push('--no-clone')
-  if (values.shard) args.push('--shard', values.shard)
-  if (tool === 'vitant-confirm4') args.push('--confirm', '4')
-  if (tool === 'vitant-led') args.push('--led')
-  if (tool === 'vitant-fast' || tool === 'vitant-base-fast') args.push('--fast')
-  if ('changed' in scope) args.push('--changed', scope.changed)
-  else for (const glob of scope.mutate) args.push('--mutate', glob)
+  const args = vitantArgs(tool, {
+    checkout,
+    dir,
+    report,
+    target: targets[targetName],
+    workers,
+    shard: values.shard,
+    ...('changed' in scope ? { changed: scope.changed } : { mutate: scope.mutate }),
+  })
   // What the last run of the scope said, to hold this one against. Two runs
   // of one mutant that differ are one of them wrong, whatever changed in
   // between and also where nothing did: the wrong Survived in vue that the
   // stored ground truth had no entry for showed as such a difference first.
   const before = fs.existsSync(report) ? (JSON.parse(fs.readFileSync(report, 'utf8')) as { mutants: Reported[] }).mutants : undefined
   fs.rmSync(report, { force: true })
-  // From the project, as its own scripts run: configs resolve paths against the working directory.
-  const timing = time(tool, process.execPath, args, dir)
+  const timing = time(tool, process.execPath, args)
   // What the workers wrote down goes with a run that went wrong: the report
   // says what came of it, and only this says how. The next run of the
   // project writes over it, and on a CI runner it is gone with the job.

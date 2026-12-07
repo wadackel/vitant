@@ -43,6 +43,7 @@ node bench/setup.ts <target>
 node bench/tier.ts                    # six short scopes in about five minutes: what each run spent, and whether every verdict held
 node bench/tier.ts apps               # a file or two each of three applications, in about four minutes
 node bench/run.ts <target> <scope> [--tool stryker,vitant,vitant-no-clone]   # also checks against bench/truth/
+node bench/prs.ts <target> [--count N] [--tool vitant,vitant-fast] [--truth]   # the last commits that change a scope, each run over its own diff as a pull request would be
 node bench/truth.ts make --target <target> --report <report.json> --out <truth.json> [--related]   # the target's config, variables and Vitest arguments; --root <project> for any other project
 gh workflow run truth.yml -f target=<target> -f scope=<scope> [-f shards=8]   # the same on CI, its mutants dealt over jobs and merged into one file (docs/development.md)
 node bench/conformance.ts bench/.work/test262   # instrumented code against test262
@@ -65,7 +66,7 @@ gh workflow run compare.yml --ref <branch>      # on CI: the branch against wher
 | `npm/` | One package per platform for the built addon |
 | `fixtures/basic/` | A small project whose tests each pin down one way a verdict can go wrong |
 | `test/` | Tests of the instrumenter and the end-to-end run |
-| `bench/` | Benchmark targets, runner, comparison with StrykerJS and between two commits, test262 conformance |
+| `bench/` | Benchmark targets, runner, comparison with StrykerJS and between two commits, replays of pull requests, test262 conformance |
 | `docs/` | The record: `design.md` (how a verdict is reached and what each rule cost), `benchmark.md` (targets, times, how the verdicts are checked), `decisions.md` (ideas measured and dropped), `limits.md` (what cannot be judged) |
 
 ## Verifying a change

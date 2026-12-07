@@ -128,6 +128,20 @@ What the set cannot show, and when the full benchmark is still needed:
 - **Values the target's code observes through Date, performance, fs or process.** These need the full application scopes against the ground truth, as above.
 - **A release.** Before a release and in the final pass of a goal, every target runs on Linux and macOS with `bench.yml`.
 
+## Replaying pull requests
+
+A `pr` scope is one commit, too few to say how a mode does on pull requests. `bench/prs.ts` replays many: it checks out a target's commits one at a time and runs variants of this tool over the lines each one changed against its first parent (`--changed <commit>~1`), within the globs of one scope. It measures how the time of a run limited to a pull request's diff compares between the variants, `vitant-fast` against `vitant` by default, over real diffs of many sizes.
+
+```sh
+node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast] [--workers N] [--limit MINUTES] [--records] [--truth]
+gh workflow run prs.yml --ref <branch> -f targets=es-toolkit,ufo,hono:utils -f count=8 [-f tools=vitant,vitant-fast] [-f base=<commit>] [-f truth=true]
+```
+
+- **The commits.** Going back along the first-parent line from the pinned commit, itself included, it takes the first `--count` (10) commits that change a file the scope mutates, change no file that shapes the install or the config, and hold a mutant on the lines they changed there. The scope is the target's first that has globs unless `--scope` names one. Every commit runs with the pinned commit's install, so a commit that changes a manifest, a lockfile, a package-manager setting or patch, or a Vite, Vitest or TypeScript config is left out (`shapesInstall` in `bench/prs-rules.ts`). An older commit still runs with dependencies newer than its own, and nothing is rebuilt: a target whose tests load a build of its own packages runs them against the pinned commit's build. A run whose tests fail with no mutant shows as `failedBaselines` in the summary. History is fetched deeper as needed, up to a thousand commits back. The clone is put back at the pinned commit, with what the setup changed in tracked files, at the end and when the replay is interrupted.
+- **The runs.** Each variant is started as `bench/run.ts` starts it (`bench/tools.ts`). Before each run the compile cache this tool keeps in the project is removed, and each commit runs the variants in an order turned by one from the commit before. Otherwise a variant that follows another on the same sources would find the cache warm and the files read.
+- **What it prints.** For each commit: the mutants on its changed lines, each variant's seconds, each one's time divided by `vitant`'s, and on how many mutants its verdict differs from `vitant`'s report or, with `--truth`, from the suite. Then the median and 90th percentile of each ratio and the ratio of the summed seconds. These cover only the commits where both runs exited with 0; a time marked `*` exited otherwise. `--truth` makes ground truth for every mutant of `vitant`'s report with `bench/truth.ts make`, with `--related` where the scope's stored ground truth was made with it. It counts a Led mutant as detected and an Unconfirmed one as survived, as the score of `--fast` does. Results are in `bench/results/prs/<target>/`: each commit's reports and logs, `summary.json` and the printed `table.txt`.
+- **On CI.** `prs.yml` runs one Linux job for each entry of `targets`, given as `target` or `target:scope`. It sets the target up as `bench.yml` does and ends a run after 60 minutes, where the target sets no longer limit. It writes the table to the job's summary and uploads the results as `prs-<target>-<scope>-<attempt>`. Runners differ by up to half in speed from one job to the next: ratios taken within one job compare, seconds from different jobs do not.
+
 ## Ground truth on CI
 
 Ground truth for a benchmark scope takes one job a mutant at a time: from a second to nearly three minutes a mutant, hours a scope. `.github/workflows/truth.yml`, dispatched by hand, deals the mutants over jobs:
