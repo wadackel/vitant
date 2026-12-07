@@ -1832,6 +1832,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** This copy repeats a run that failed where no test had failed while trying the mutant. */
     /** How the process making the whole-file run came to be. */
     private wholeBy: 'started' | CopiedBy = 'started'
+    /** For a copy made at an earlier module's begin than its mutant's, see `WholeJob.from`, that module's first site. */
+    private wholeFrom: number | undefined
     /** This process loads the file with no mutant on, to be copied for each job once it has. */
     private template = false
     /** This process loads the file with no mutant on, to be copied for its tries once it has, see `handTries`. */
@@ -1851,6 +1853,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private waiting: WholeJob[] = []
     /** No copy was made while the file loaded, where one was to be. */
     private unpaused = false
+    /** The first site of the last module to begin where a copy could have been made, and when it began, for `WholeJob.from`. */
+    private fit: { site: number; ms: number } | undefined
     /** A thread had started by the time a copy was to be made once the file had loaded. */
     private threaded = false
     /** Vitest gave up on a test part-way, and with it on the rest of its suite. */
@@ -2113,6 +2117,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // Loaded for its tries alone, it loads as a process that tries without copying itself does, with no copy as a module begins.
           this.waiting = this.forRuns ? jobs.filter((job) => !job.plain && job.loading && this.open(job)) : []
           this.unpaused = false
+          this.fit = undefined
           this.threadsBeforeLoad = await threadsOnceThePoolRuns()
           this.threaded = false
           // A copy made while loading is made on the spot, and the count of
@@ -2598,7 +2603,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
 
     /**
      * Makes the copies for the jobs whose mutants are in the module now
-     * beginning its own code, the one with sites `first` to `end`. Nothing is
+     * beginning its own code, the one with sites `first` to `end`, and for
+     * those planned for its begin (`WholeJob.from`). Nothing is
      * awaited here: a pause would let what the modules before it queued run
      * ahead of its code, which no run of the suite does, and a copy made
      * without one goes on from the same queue. Only where nothing this
@@ -2609,35 +2615,48 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * yet be copied once the file has loaded.
      */
     private copyWhileLoading(first: number, end: number): void {
-      const due = this.waiting.filter((job) => job.site >= first && job.site < end)
-      if (due.length === 0) return
+      if (this.waiting.length === 0) return
+      // A job planned for an earlier module's begin is copied there, unless
+      // its own module begins first.
+      const due = this.waiting.filter((job) => (job.site >= first && job.site < end) || job.from === first)
       this.waiting = this.waiting.filter((job) => !due.includes(job))
-      const open = openDescriptors()
       const held = activeResources()
-      const why = runtime.h.subarray(first, end).includes(1)
-        ? 'ran'
-        : calls > 0 || unanswered.size > 0
-          ? 'calls'
-          : open === undefined || this.openBeforeLoad === undefined || [...open].some((fd) => !this.openBeforeLoad!.has(fd))
-            ? 'descriptors'
-            : threadsStarted(this.threadsBeforeLoad)
-              ? 'threads'
-              : // A callback queued with `setImmediate` is due at the next turn
-              // of the loop whatever the clock says, in each copy as in the
-              // run of the suite; a timer is put off, below.
-              exceeds(new Map([...held].filter(([kind]) => kind !== 'Immediate' && kind !== 'Timeout')), this.heldBeforeLoad)
-              ? 'held'
-              : undefined
-      if (why) {
-        // The jobs are left for the next round, which makes them before the file loads.
-        if (!this.unpaused) emit({ type: 'loading', file: this.wholeFile, why, held: why === 'held' ? [...held] : undefined })
+      const shared = this.sharedWhileLoading(held)
+      const fit = this.fit
+      if (!shared) this.fit = { site: first, ms: realNow() - this.loadStart }
+      if (due.length === 0) return
+      // What the process holds refuses every job here; a site that ran, as a
+      // function of the module called through an import cycle does before it
+      // begins, only the jobs of that module, each planned here for its own.
+      const planned = (job: WholeJob) => job.from === first && job.module !== undefined && (job.site < first || job.site >= end)
+      const refused = shared ? due : due.filter((job) => runtime.h.subarray(...(planned(job) ? job.module! : [first, end])).includes(1))
+      if (refused.length > 0) {
+        // The jobs are left for the next round, which makes them at the last
+        // module's begin that was fit for a copy, or before the file loads
+        // where there was none or a job planned for such a begin was refused.
+        const from = shared !== undefined && refused.some((job) => job.from !== undefined)
+        const mutants = shared ? [] : refused.filter((job) => job.from !== undefined).map((job) => job.mutant)
+        if (!this.unpaused || from || mutants.length > 0) {
+          emit({
+            type: 'loading',
+            file: this.wholeFile,
+            why: shared ?? 'ran',
+            held: shared === 'held' ? [...held] : undefined,
+            ms: realNow() - this.loadStart,
+            ...(fit ? { fit: fit.site, fitMs: fit.ms } : {}),
+            ...(from ? { from } : {}),
+            ...(mutants.length > 0 ? { mutants } : {}),
+          })
+        }
         this.unpaused = true
-        return
+        if (refused.length === due.length) return
       }
       const stoppedAt = preciseNow()
       for (const job of due) {
+        if (refused.includes(job)) continue
         if (!this.open(job) || !claim(`whole.${job.id}`)) continue
         if (this.copy(job, 'copied while loading')) {
+          if (job.site < first || job.site >= end) this.wholeFrom = first
           stoodStill(preciseNow() - stoppedAt)
           runtime.m = undefined
           this.waiting = []
@@ -2649,6 +2668,28 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
       }
       stoodStill(preciseNow() - stoppedAt)
+    }
+
+    /**
+     * What this process holds, while the file loads, that a copy made now
+     * would share with it or be without, if anything: a call to the main
+     * process unanswered, or a descriptor, a thread or a request it did not
+     * have before loading.
+     */
+    private sharedWhileLoading(held: Map<string, number>): string | undefined {
+      const open = openDescriptors()
+      return calls > 0 || unanswered.size > 0
+        ? 'calls'
+        : open === undefined || this.openBeforeLoad === undefined || [...open].some((fd) => !this.openBeforeLoad!.has(fd))
+          ? 'descriptors'
+          : threadsStarted(this.threadsBeforeLoad)
+            ? 'threads'
+            : // A callback queued with `setImmediate` is due at the next turn
+            // of the loop whatever the clock says, in each copy as in the
+            // run of the suite; a timer is put off, in `copyWhileLoading`.
+            exceeds(new Map([...held].filter(([kind]) => kind !== 'Immediate' && kind !== 'Timeout')), this.heldBeforeLoad)
+            ? 'held'
+            : undefined
     }
 
     /** Turns the job's mutant on for the rest of the file's run. */
@@ -3531,6 +3572,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         alone: this.whole!.exclusive || this.whole!.quiet,
         quiet: this.whole!.quiet,
         by: this.wholeBy,
+        ...(this.wholeFrom !== undefined ? { from: this.wholeFrom } : {}),
         ms: preciseNow() - this.wholeStartedAt,
         ...this.spentFields(),
         ...(usage ? { faults: usage.minorPageFault, userMs: usage.userCPUTime / 1000, systemMs: usage.systemCPUTime / 1000 } : {}),

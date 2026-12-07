@@ -207,6 +207,15 @@ export interface WholeJob {
    */
   loading?: boolean
   /**
+   * The first site of a module whose begin the copy is made at instead, where
+   * the mutant's module begins after something was opened that a copy made
+   * there would share: up to that earlier begin no code of the mutant's
+   * module has run either, and the copy is made only where none has.
+   */
+  from?: number
+  /** The sites of the mutant's module, `[first, end)`, for `from`. */
+  module?: [number, number]
+  /**
    * The first test of the file whose run with no mutant on reached the
    * mutant. The run may be made in a copy of a process that ran the tests
    * before it with no mutant on and saw the mutant's code not run: up to that

@@ -20,6 +20,8 @@ let tests: { file: string; id: string; name: string; mode?: string; baseline?: s
 let lost: { file: string; lost?: string }[] = []
 /** What that run's workers wrote of `intake.test.ts`. */
 let intake: { type: string; by?: string; why?: string }[] = []
+/** What that run's workers wrote of `journal.test.ts`. */
+let journal: { type: string; by?: string; why?: string; fit?: number; from?: number; mutant?: number }[] = []
 /** What that run's workers wrote of `dice.test.ts`. */
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
@@ -56,6 +58,7 @@ beforeAll(() => {
   lost = lines.filter((line) => line.includes('"type":"plain"')).map((line) => JSON.parse(line) as { file: string; memory?: boolean; lost?: string })
     .filter((record) => !record.memory)
   intake = lines.filter((line) => line.includes('test/intake.test.ts')).map((line) => JSON.parse(line))
+  journal = lines.filter((line) => line.includes('test/journal.test.ts')).map((line) => JSON.parse(line))
   dice = lines.filter((line) => line.includes('test/dice.test.ts')).map((line) => JSON.parse(line))
   diceHook = lines.filter((line) => line.includes('test/dice-hook.test.ts')).map((line) => JSON.parse(line))
   said = lines.filter((line) => line.includes('"type":"test"') || line.includes('"type":"loaded"')).map((line) => JSON.parse(line))
@@ -177,6 +180,19 @@ describe('running the fixture project', () => {
     expect(intake.filter((record) => record.type === 'whole' && record.by === 'copied before load')).toEqual([])
     expect(statusOf('src/intake.ts', 2, 'size >= 10')).toBe('Survived')
     expect(statusOf('src/intake.ts', 2, 'size <= 10')).toBe('Killed')
+  })
+
+  // `journal.ts` opens a file as the test file loads, before `stock.ts`
+  // begins, and a copy made as `stock.ts` begins would share it: the runs of
+  // its mutants that run while it loads are copies made as `journal.ts`
+  // begins, where they had been made before the file loads.
+  it.skipIf(!addonTarget())('makes copies at an earlier module\'s begin where a later one would share what was opened', () => {
+    const stock = new Set(result.mutants.filter((mutant) => mutant.file === 'src/stock.ts').map((mutant) => mutant.id))
+    expect(journal.filter((record) => record.type === 'loading').map((record) => record.fit)).not.toContain(undefined)
+    expect(journal.filter((record) => record.type === 'whole' && record.from !== undefined && stock.has(record.mutant!)).length).toBeGreaterThan(0)
+    expect(journal.filter((record) => record.type === 'whole' && record.by === 'copied before load')).toEqual([])
+    expect(statusOf('src/stock.ts', 9, 'count >= 0')).toBe('Survived')
+    expect(statusOf('src/stock.ts', 9, 'count <= 0')).toBe('Killed')
   })
 
   it('kills a mutant a test fails on and keeps one no test notices', () => {

@@ -162,6 +162,38 @@ describe('files whose tests read a clock other than the process\'s', () => {
   })
 })
 
+describe('mutants whose module begins after the file opened something a copy would share', () => {
+  // As in homepage's widget files, where winston opens its log file as the
+  // first logger is made, before the modules that make the others begin.
+  const lead = probe(loading, loading, { mode: 'planned', killed: [0], attempts: 1, at: 3 })
+  const records = [...history().filter((record) => record.type !== 'whole' && record.type !== 'pair'), lead]
+  const job = (more: object[]) =>
+    next([...records, ...more.map((fields) => ({ type: 'loading', file: loading, why: 'held', ms: 9, at: 4, ...fields }) as SessionRecord)], 1)
+      .plan.whole[loading]?.find((planned) => planned.mutant === 0)
+
+  it('have their runs copied at the last module begin before it where a copy could be made', () => {
+    expect(job([{ fit: 7, fitMs: 5 }])).toMatchObject({ early: true, loading: true, from: 7, module: [0, 1] })
+    // Whichever process said so last.
+    expect(job([{ fit: 7 }, { fit: 3 }])?.from).toBe(3)
+    expect(job([{ fit: 3 }, { fit: 7 }])?.from).toBe(3)
+  })
+
+  it('have them copied before the file loads where no module began fit for a copy', () => {
+    const planned = job([{}])
+    expect(planned).toMatchObject({ early: true, loading: false })
+    expect(planned?.from).toBeUndefined()
+  })
+
+  it('have them copied before the file loads once that begin was refused for what the process held', () => {
+    expect(job([{ fit: 7 }, { why: 'descriptors', fit: 3, from: true }])).toMatchObject({ early: true, loading: false })
+  })
+
+  it('have only the run of a mutant whose module ran before that begin copied before the file loads', () => {
+    expect(job([{ fit: 7 }, { why: 'ran', mutants: [0] }])).toMatchObject({ early: true, loading: false })
+    expect(job([{ fit: 7 }, { why: 'ran', mutants: [1] }])).toMatchObject({ early: true, loading: true, from: 7 })
+  })
+})
+
 describe('a test that, with its file to itself, does not reach the mutant it is given', () => {
   // As in excalidraw's `textWysiwyg.test.tsx`: a test failed with the mutant
   // next to other runs of its file, the file failed in it with the mutant on,
