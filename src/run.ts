@@ -1528,17 +1528,23 @@ const GROUP_LINES = 5
 
 /**
  * Deals runs of one file, each of one mutant, into groups to be made as one
- * run each, in the order given: each goes to the first group that has room
- * and no mutant of the same source whose switch covers a line within
- * `GROUP_LINES` of its own (`Mutant.siteLines`). A mutant whose switch
- * covers another's turns the other off, and two close together are where
- * one most likely keeps the other's code from running or undoes what it
- * changed: the run would pass for a mutant whose own run fails.
+ * run each, in the order given: each goes to the first group that has room,
+ * no mutant of the same source whose switch covers a line within
+ * `GROUP_LINES` of its own (`Mutant.siteLines`), and no mutant whose site a
+ * test of the file reached that reached its own. A mutant whose switch
+ * covers another's turns the other off; one a test meets after another can
+ * undo what the other changed before the test looks, and the run would pass
+ * for a mutant whose own run fails: in yaml's lexer `nl = i + 1` six lines
+ * on hid a loop that stopped one tab short.
  */
-export function confirmGroups(runs: readonly { mutant: number; source: number; lines: readonly [number, number] }[], size = GROUP_SIZE): number[][] {
+export function confirmGroups(
+  runs: readonly { mutant: number; source: number; lines: readonly [number, number]; tests: ReadonlySet<string> }[],
+  size = GROUP_SIZE,
+): number[][] {
   const groups: (typeof runs)[number][][] = []
   const near = (a: (typeof runs)[number], b: (typeof runs)[number]) =>
-    a.source === b.source && a.lines[0] <= b.lines[1] + GROUP_LINES && b.lines[0] <= a.lines[1] + GROUP_LINES
+    (a.source === b.source && a.lines[0] <= b.lines[1] + GROUP_LINES && b.lines[0] <= a.lines[1] + GROUP_LINES) ||
+    [...a.tests].some((test) => b.tests.has(test))
   for (const run of runs) {
     const group = groups.find((members) => members.length < size && !members.some((member) => near(member, run)))
     if (group) group.push(run)
@@ -2279,6 +2285,7 @@ function planPhase(
         status.roomy.has(key) ||
         status.groupFailed.has(key) ||
         planned.has(key) ||
+        status.hookSites.get(file)?.has(siteOf[mutant]) ||
         watchedReads[mutant] !== undefined ||
         (takeLeads && status.led.has(mutant)) ||
         (fastLeads && retryAlone.has(mutant))
@@ -2342,10 +2349,20 @@ function planPhase(
     }
     for (const [file, jobs] of confirming) {
       const byMutant = new Map(jobs.map((job) => [job.mutant, job]))
-      for (const members of confirmGroups(jobs.map((job) => ({ mutant: job.mutant, source: sourceOf[job.mutant], lines: mutantLines[job.mutant] })))) {
+      // Per site, the tests of the file that reached it. A test with no
+      // record of what it reached may have reached any two of them.
+      const reachers = new Map(jobs.map((job) => [job.site, new Set<string>()]))
+      let known = true
+      for (const [id, test] of status.tests) {
+        if (test.file !== file || test.failed) continue
+        if (!test.coverage) known = false
+        else for (const site of test.coverage.reached) reachers.get(site)?.add(id)
+      }
+      const runs = jobs.map((job) => ({ mutant: job.mutant, source: sourceOf[job.mutant], lines: mutantLines[job.mutant], tests: reachers.get(job.site)! }))
+      for (const members of known ? confirmGroups(runs) : runs.map((run) => [run.mutant])) {
         if (status.exclusive.has(file) && (plan.whole[file]?.length ?? 0) >= 24) break
-        const runs = members.map((mutant) => byMutant.get(mutant)!)
-        place(runs.length === 1 ? runs[0] : groupJob(runs, file), file)
+        const group = members.map((mutant) => byMutant.get(mutant)!)
+        place(group.length === 1 ? group[0] : groupJob(group, file), file)
       }
     }
   }

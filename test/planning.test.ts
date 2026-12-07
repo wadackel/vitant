@@ -394,7 +394,7 @@ describe('with --fast, a mutant a worker was stopped on while a test tried it', 
 })
 
 describe('runs of a file that --confirm makes with several mutants on', () => {
-  const run = (mutant: number, source: number, lines: [number, number]) => ({ mutant, source, lines })
+  const run = (mutant: number, source: number, lines: [number, number], tests: string[] = []) => ({ mutant, source, lines, tests: new Set(tests) })
 
   it('take mutants of other sources, and of the same source far enough apart, up to eight a run', () => {
     const runs = Array.from({ length: 10 }, (_, i) => run(i, i % 2, [i * 20, i * 20 + 3]))
@@ -407,6 +407,11 @@ describe('runs of a file that --confirm makes with several mutants on', () => {
 
   it('keep apart a mutant whose switch covers another, however far apart their own lines', () => {
     expect(confirmGroups([run(0, 0, [10, 90]), run(1, 0, [50, 50]), run(2, 1, [50, 50])])).toEqual([[0, 2], [1]])
+  })
+
+  it('keep apart two mutants a test of the file reached both of, however far apart or in whichever sources', () => {
+    const runs = [run(0, 0, [10, 10], ['a', 'b']), run(1, 1, [10, 10], ['b']), run(2, 0, [90, 90], ['c']), run(3, 1, [90, 90], ['a'])]
+    expect(confirmGroups(runs)).toEqual([[0, 2], [1, 3]])
   })
 
   it('deal each run to the first group it fits, so that the groups do not depend on anything but the order given', () => {
