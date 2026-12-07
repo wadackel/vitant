@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { besideLeft, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -360,5 +360,35 @@ describe('a file copies of which waited for another process', () => {
     expect([...status.exclusive]).toEqual([])
     expect(status.detected.get(0)).toEqual(inspect(records).detected.get(0))
     expect(status.detected.has(1)).toBe(false)
+  })
+})
+
+describe('with --fast, a mutant a worker was stopped on while a test tried it', () => {
+  // As in h3's `cookies.test.ts`: one test looped with the mutant next to
+  // other runs of its file, and a worker trying it in another test, one still
+  // to say what it reaches, was stopped. Held back for the first test to try
+  // it alone, the mutant was pending again each round, and the other test was
+  // stopped on it each round until the file was given up on.
+  const file = '/project/chunks.test.ts'
+  const records: SessionRecord[] = [
+    probe(file, 'looped'),
+    probe(file, 'looped', { mode: 'planned', sole: false, timedOut: [0], timeoutCauses: ['loop'], attempts: 1, at: 2 }),
+  ]
+  const stop = (more: object = {}) => ({ type: 'stall', id: 'stopped', mutant: 0, cold: false, whole: false, by: 'cpu', at: 3, ...more }) as SessionRecord
+
+  it('is held back for the test that looped with it while no worker has been stopped on it', () => {
+    expect(besideLeft(inspect(records), 0)).toEqual(['looped'])
+  })
+
+  it('is not once a worker was stopped with it on, though the test it tried has no record', () => {
+    expect(besideLeft(inspect([...records, stop()]), 0)).toEqual([])
+  })
+
+  it('is not once a worker died with it on', () => {
+    expect(besideLeft(inspect([...records, { type: 'died', mutant: 0, at: 3 } as SessionRecord]), 0)).toEqual([])
+  })
+
+  it('is held back as before where the stop said nothing of the mutant', () => {
+    expect(besideLeft(inspect([...records, stop({ cold: true })]), 0)).toEqual(['looped'])
   })
 })
