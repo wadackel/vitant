@@ -243,9 +243,9 @@ describe('limiting round 1 of a run over a diff by the last run at the ref', () 
     expect(Object.keys(cache.files).sort()).toEqual(['test/area.test.ts', 'test/perimeter.test.ts'])
   }, 180_000)
 
-  it('runs every related file where a mutant is in a function the last run did not see', () => {
+  it('runs every file that loads the file of a mutant in a function new to the diff', () => {
     const limited = both(`${base}export function diagonal(width: number, height: number): number {\n  return Math.sqrt(width * width + height * height)\n}\n`)
-    expect(limited.log).toMatch(/round 1 not limited by the last run's coverage: src\/shapes\.ts:1[34] is in no function/)
+    expect(limited.log).toMatch(/round 1 limited by the last run's coverage to 2 of 2 test file\(s\): 0 whose 0 test\(s\), hooks or load reached a changed function, 2 that load a changed file it does not map/)
     expect(limited.result.testFiles).toBe(2)
   }, 180_000)
 

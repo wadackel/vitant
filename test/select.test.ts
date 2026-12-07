@@ -125,7 +125,7 @@ describe('the test files round 1 runs', () => {
   // Every test file is made as it was at the ref, the cache from a run there, then the sources changed.
   write(source, base)
   write('src/helper.ts', 'export const helper = 1\n')
-  for (const name of ['count', 'grow', 'none', 'helper', 'skips', 'stale']) write(`test/${name}.test.ts`, `// ${name}\n`)
+  for (const name of ['count', 'grow', 'none', 'helper', 'skips', 'stale', 'other']) write(`test/${name}.test.ts`, `// ${name}\n`)
   const deps = (name: string, ...more: string[]) => [`test/${name}.test.ts`, source, ...more]
   const cache: Cache = {
     fingerprint: '',
@@ -138,6 +138,7 @@ describe('the test files round 1 runs', () => {
       'test/helper.test.ts': entry(deps('helper', 'src/helper.ts'), [test([])]),
       'test/skips.test.ts': entry(deps('skips'), [test([], 'skip')]),
       'test/stale.test.ts': entry(deps('stale'), [test([])], { 'test/stale.test.ts': 'another' }),
+      'test/other.test.ts': entry(['test/other.test.ts'], [test([])]),
     },
   }
   const changeTo = (text: string, helper = false): Diff => {
@@ -167,9 +168,11 @@ describe('the test files round 1 runs', () => {
     expect(selection).toMatchObject({ reached: 1, loaded: 1, unknown: 2 })
   })
 
-  it('is not made where a mutant is in a function the last run did not see', () => {
+  it('runs every file that loads the file of a mutant in a function new to the diff', () => {
     const changed = `${base}\nexport function twice(n: number) {\n  return n * 2\n}\n`
-    expect(names(select(changed, changed.split('\n').findIndex((line) => line.includes('n * 2')) + 1))).toBe(`${source}:${changed.split('\n').findIndex((line) => line.includes('n * 2')) + 1} is in no function whose run the last run saw at the ref`)
+    const selection = select(changed, changed.split('\n').findIndex((line) => line.includes('n * 2')) + 1)
+    expect(names(selection)).toEqual(['count.test.ts', 'grow.test.ts', 'helper.test.ts', 'none.test.ts', 'skips.test.ts', 'stale.test.ts'])
+    expect(selection).toMatchObject({ reached: 0, loaded: 4, unknown: 2 })
   })
 
   it('is not made where the last run mutated the file as it was at another commit', () => {

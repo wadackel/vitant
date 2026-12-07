@@ -5,7 +5,9 @@
 // run that function's body, whose site its run at the ref then recorded. So
 // a file whose tests, hooks and load reached no site of a function the diff
 // changes, and that loads no other file the diff changes, can reach no
-// mutant on the changed lines, and the round leaves it out. What a test
+// mutant on the changed lines, and the round leaves it out. A file that
+// loads one of these files runs where the diff changes code no function
+// holds there, as it loads or in a function the ref did not have. What a test
 // reads from disk without loading it as a module is not seen, as with
 // `--incremental`. The tests of a file it runs all run: a test the last run
 // saw reach none of that code can still call a closure, or read a value,
@@ -245,7 +247,9 @@ export function selectTestFiles({ cache, root, files, mutants, diff }: {
     const file = mapped.get(source)
     if (!file) return { reason: why.get(source) ?? `the last run did not mutate ${source}` }
     const at = file.hunks.find(({ hunk }) => hunk.newStart <= mutant.line && mutant.line < hunk.newStart + hunk.newCount)
-    if (at?.reach.kind !== 'function') return { reason: `${source}:${mutant.line} is in no function whose run the last run saw at the ref` }
+    // A mutant in a hunk no function maps, as it loads or in a function new to the diff, is reached
+    // only by a test that loads its file, and every test file that loads one such runs.
+    if (!at || at.reach.kind === 'inert') return { reason: `${source}:${mutant.line} is on no line the diff maps` }
   }
 
   const atRef = new Map<string, string>()
