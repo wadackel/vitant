@@ -2798,8 +2798,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
+        // Not one to be copied before the file loads, which another worker of the file may still make.
         for (const job of shares ? (plan?.whole[this.wholeFile!] ?? []) : []) {
-          if (job.trial !== undefined && claim(`whole.${job.id}`)) untold(job, this.wholeFile!)
+          if (job.trial !== undefined && !job.early && claim(`whole.${job.id}`)) untold(job, this.wholeFile!)
         }
         let copied = false
         // Tests that run at once leave no point between two of them where
@@ -3146,6 +3147,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           runtime.t = false
           runtime.a = this.whole.mutant
           runtime.d = 0
+          // A loop ends at its count, as in the try whose lead this checks:
+          // held to what a run of the file allows it, each of yaml's leads
+          // from a loop waited out the test's five seconds, one after another.
+          if (this.whole.checksLead) runtime.x = this.loopLimit
         }
         return super.onBeforeTryTask?.(test, options)
       }

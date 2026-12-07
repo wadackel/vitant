@@ -875,6 +875,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const calms = new Map<string, number>()
   /** Per test given its one run in a copy with no mutant on, whether every such run passed. */
   const apart = new Map<string, boolean>()
+  /** Per mutant and test (`wholeKey(mutant, test)`), how the test's one run with the mutant in a copy went. */
+  const trialed = new Map<string, 'failed' | 'passed' | 'untold'>()
   /** Per mutant, the tests that failed with it and passed without it next to other runs of their file. */
   const beside = new Map<number, Set<string>>()
   /** Mutants whose test ran out of its loop's or the clock's limit while trying them next to other runs of its file. */
@@ -1060,6 +1062,18 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       tests.set(record.id, test)
     }
     for (const mutant of record.survived) test.judged.add(mutant)
+    // Without `--fast` a lead has no trial, and a test that fails by chance
+    // is found out by any lead of it whose file passed, a copy's pass or not.
+    if (fastLeads && record.copied) {
+      const said = (mutant: number, how: 'failed' | 'passed' | 'untold') => {
+        const before = trialed.get(wholeKey(mutant, record.id))
+        // A pass refutes the lead whatever another trial of it said.
+        if (before === undefined || before === 'untold' || how === 'passed') trialed.set(wholeKey(mutant, record.id), how)
+      }
+      for (const mutant of [...record.killed, ...record.timedOut]) said(mutant, 'failed')
+      for (const mutant of record.survived) said(mutant, 'passed')
+      for (const mutant of record.suspected ?? []) if (!trialed.has(wholeKey(mutant, record.id))) said(mutant, 'untold')
+    }
     for (const mutant of [...record.killed, ...record.timedOut]) {
       test.judged.add(mutant)
       leads.push({
@@ -1302,9 +1316,23 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // tests had shown, every one confirmed.
   // A test that does fail by chance passes again far more often than it
   // fails twice in a row, and is found out by those leads.
-  for (const { mutant, file, test, failedAgain } of leads) if (!failedAgain && passedWith.has(wholeKey(mutant, file))) refuted.add(test)
+  // A lead its trial refuted came to nothing for what that try left behind,
+  // which says nothing of the test's other leads: each has a trial of its own.
+  for (const { mutant, file, test, failedAgain } of leads) {
+    if (!failedAgain && passedWith.has(wholeKey(mutant, file)) && trialed.get(wholeKey(mutant, test)) !== 'passed') refuted.add(test)
+  }
   /** Per mutant, the tests whose failing with it, and passing again without it, a run made with `led` takes at its word. */
   const led = new Map<number, { tests: Set<string>; sole: boolean }>()
+  /** With `--fast`, per mutant, the tests whose lead waits for their trial before it counts. */
+  const awaiting = new Map<number, Set<string>>()
+  // Where a test's trial cannot be made, its lead goes to a run of the file as without the option.
+  // A file that leaves something open as it loads has it in a copy made before
+  // it loads: sent to runs of the file instead, h3's leads made 3,569 such runs
+  // where 741 had been, and 50 rounds where 17 had been.
+  const triable = (test: string) => {
+    const of = tests.get(test)
+    return cloning && of?.coverage !== undefined && !of.failed && apart.get(test) !== false && !uncopied.has(of.file)
+  }
   for (const { mutant, file, test, passedAgain, copied, slow, failedAgain } of leads) {
     if (flaky.has(test)) continue
     // What a copy does to the test is not the mutant's doing: without a copy
@@ -1314,19 +1342,29 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const files = suspects.get(mutant) ?? new Set()
     files.add(file)
     suspects.set(mutant, files)
+    const trial = trialed.get(wholeKey(mutant, test))
     // Eight of nine leads that `--led` took wrongly over 28 scopes had other
     // runs of their file under way: a test that times itself failed by chance.
-    if (!failedAgain && !refuted.has(test) && (!fastLeads || passedAgain)) {
+    // With its file to itself a test still fails on what the tries before it
+    // left in the worker: solid's "swap backward edge" did with `reactive`
+    // mutant 995, which it passes in a copy that tried nothing, and the suite
+    // passes. So the lead counts once that copy fails too.
+    const taken = !failedAgain && !refuted.has(test) && (!fastLeads || (passedAgain && (copied || (trial === 'failed' && apart.get(test) === true))))
+    if (taken) {
       const entry = led.get(mutant) ?? { tests: new Set(), sole: false }
       entry.tests.add(test)
       entry.sole ||= passedAgain
       led.set(mutant, entry)
+    } else if (fastLeads && !failedAgain && !refuted.has(test) && passedAgain && !copied && trial === undefined && triable(test)) {
+      awaiting.set(mutant, (awaiting.get(mutant) ?? new Set()).add(test))
     }
-    if (passedAgain && !refuted.has(test)) {
+    // Nor does a lead its trial refuted vouch for a failure of the file.
+    if (passedAgain && !refuted.has(test) && trial !== 'passed') {
       witnesses.set(mutant, (witnesses.get(mutant) ?? new Set()).add(test))
       if (slow) overrun.set(mutant, (overrun.get(mutant) ?? new Set()).add(test))
     }
   }
+  for (const mutant of led.keys()) awaiting.delete(mutant)
   for (const record of wholeRecords) {
     const key = wholeKey(record.mutant, record.file)
     const entry = whole.get(key) ?? { runs: 0, repeated: 0, beside: 0, quiet: 0, knowing: 0, died: 0, failed: 0, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, inert: 0, failures: [] }
@@ -1430,7 +1468,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1493,6 +1531,12 @@ let watchedAgain: readonly (number[] | undefined)[] = []
 let takeLeads = false
 /** See `RunOptions.fast`. */
 let fastLeads = false
+/** What the planning of a run's rounds takes from its options and from whether its workers can be copied. */
+export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean }): void {
+  takeLeads = mode.led || mode.fast
+  fastLeads = mode.fast
+  cloning = mode.cloning
+}
 const unconfirmed = new Map<number, { passed: number; open: number }>()
 /** With `--led`, the mutants whose failure next to other runs was left at that, with the file. */
 const besideOnly = new Map<number, string>()
@@ -1880,30 +1924,39 @@ function planPhase(
   plan.ignore = [...failing.values()].flat()
   const controlled = new Set<string>()
   const shown = new Set<string>()
+  const trialJob = (of: number, file: string, test: string, checksLead: boolean): WholeJob => ({
+    id: jobs++,
+    mutant: of,
+    ignore: failing.get(file) ?? [],
+    fileMs: fileMs.get(file) ?? 0,
+    fileLoops: fileLoops.get(file) ?? 0,
+    fileRss: fileRss.get(file) ?? 0,
+    stalled: false,
+    witnesses: [],
+    trial: test,
+    ...(checksLead ? { checksLead } : {}),
+    site: of < 0 ? -1 : siteOf[of],
+    // The mutant comes on at the test: the file loads without it either way.
+    // Where loading leaves something open a lead's trial is made in a copy
+    // from before it loads; those of tests that cannot be run twice are not,
+    // as nothing has checked them made that way against the suite.
+    early: checksLead && status.sharing.has(file),
+    plain: false,
+  })
+  /** First the run that shows the test passes in a copy at all, once per test. */
+  const showApart = (file: string, test: string, checksLead: boolean): boolean => {
+    if (shown.has(test)) return false
+    shown.add(test)
+    if (status.apart.get(test) === undefined) {
+      ;(plan.whole[file] ??= []).push(trialJob(-1, file, test, checksLead))
+      addWork(file, 0, 0, 1)
+    }
+    return true
+  }
   for (const { mutant, file, test } of trials) {
-    const job = (of: number): WholeJob => ({
-      id: jobs++,
-      mutant: of,
-      ignore: failing.get(file) ?? [],
-      fileMs: fileMs.get(file) ?? 0,
-      fileLoops: fileLoops.get(file) ?? 0,
-      fileRss: fileRss.get(file) ?? 0,
-      stalled: false,
-      witnesses: [],
-      trial: test,
-      site: of < 0 ? -1 : siteOf[of],
-      // The mutant comes on at the test: the file loads without it either way.
-      early: false,
-      plain: false,
-    })
+    const job = (of: number) => trialJob(of, file, test, false)
     const list = (plan.whole[file] ??= [])
-    if (!shown.has(test)) {
-      shown.add(test)
-      // First the run that shows the test passes in a copy at all, once per test.
-      if (status.apart.get(test) === undefined) {
-        list.push(job(-1))
-        addWork(file, 0, 0, 1)
-      }
+    if (showApart(file, test, false)) {
       // Then mutants the file is known to pass with, which the test is to
       // pass with too. A test trying mutants in a worker meets such mutants
       // as a matter of course, and one that fails by chance is found out by
@@ -1970,6 +2023,7 @@ function planPhase(
     // is what keeps it from being called survived.
     if (takeLeads && status.led.has(mutant) && (state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT)) return
     if (fastLeads && retryAlone.has(mutant)) return
+    if (status.awaiting.has(mutant)) return
     const already = planned.get(wholeKey(mutant, file))
     if (already) {
       already.confirm ||= confirm
@@ -2245,6 +2299,22 @@ function planPhase(
     const freshAlternative = (file: string) => alternativeFiles.has(file) && !status.whole.has(wholeKey(mutant, file))
     open.sort((a, b) => Number(freshAlternative(b)) - Number(freshAlternative(a)) || (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0))
     wholeJob(mutant, open[0], true)
+  }
+  // A lead waiting for its trial has it in the next round, beside whatever
+  // else that round makes: each test's one run with the mutant in a copy that
+  // went through the tests before it with no mutant on. Not with mutants its
+  // file passes with as well: the test has tried mutants in a worker, which
+  // is where one that fails by chance is found out.
+  for (const [mutant, ids] of status.awaiting) {
+    if (status.detected.has(mutant)) continue
+    for (const test of ids) {
+      const file = status.tests.get(test)!.file
+      showApart(file, test, true)
+      ;(plan.whole[file] ??= []).push(trialJob(mutant, file, test, true))
+      addWork(file, 0, 0, 1)
+      const work = workByFile.get(file)!
+      work.wholeMs = Math.max(work.wholeMs, testMs.get(file) ?? 0)
+    }
   }
   // The two runs of a pair wait for each other, each holding a worker, which takes two.
   // Every file of such a round has one worker, see the main loop.
@@ -2746,7 +2816,8 @@ function changedSince(before: Map<string, string>, root: string): string[] {
  * Whether the file's runs are made by one worker, one after another: those
  * of a file whose runs got in each other's way, and a test trying a mutant
  * in a copy, which is to have its file to itself as one trying it in a
- * worker has. So are the runs of a file copies of which waited for another
+ * worker has, but for one checking a lead (`WholeJob.checksLead`). So are
+ * the runs of a file copies of which waited for another
  * process (`polling`), as mikro-orm's do for the lock file its setup holds
  * each test file with: more workers on it would each hold a place, waiting
  * their turn, that copies of other files could have. That lock does not
@@ -2757,7 +2828,7 @@ function changedSince(before: Map<string, string>, root: string): string[] {
  * that needs a worker started for it still gets one of its own.
  */
 export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' | 'polling'>, plan: Pick<RoundPlan, 'whole'>, file: string): boolean {
-  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined)
+  return status.exclusive.has(file) || status.polling.has(file) || (plan.whole[file] ?? []).some((job) => job.trial !== undefined && !job.checksLead)
 }
 
 /**
@@ -2766,7 +2837,8 @@ export function runsInLine(status: Pick<ReturnType<typeof inspect>, 'exclusive' 
  * itself counts though it had tried the mutant before, next to other runs,
  * and adds no mutant to those it has judged: the tests of one file take a
  * round each for that, and three of them in a row left Effect's
- * `RateLimiter.test.ts`, with every mutant it reaches, without a verdict.
+ * `RateLimiter.test.ts`, with every mutant it reaches, without a verdict. So
+ * does a test's run with a mutant in a copy that checks a lead it had given.
  */
 export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<number>): { work: number; marked: number } {
   let count = 0
@@ -2778,6 +2850,7 @@ export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<num
   for (const tried of status.triedSole.values()) count += tried.size
   for (const missed of status.missedSole.values()) count += missed.size
   for (const asked of status.alternatives.values()) count += asked.size
+  count += status.trialed.size
   let marked = 0
   for (let mutant = 0; mutant < state.length; mutant++) if (state[mutant] !== MUTANT_PENDING) marked++
   // Withdrawing provisional detections can cancel an equal number of
@@ -2930,8 +3003,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const leftOut: RunResult['leftOut'] = { projects: {}, typeTests: 0, browserTests: 0 }
   judgeStatic = options.static
   confirmFiles = options.confirm
-  takeLeads = options.led || options.fast
-  fastLeads = options.fast
   retryAlone.clear()
   strictQuiet = options.strict
   watchedReads = []
@@ -3200,7 +3271,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const vitestStartedAt = performance.now()
   const addon = options.clone ? cloneAddon() : undefined
-  cloning = addon !== undefined
+  planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined })
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
   usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
@@ -3601,8 +3672,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // count only after its mutant had gone back: a test's one run in a
         // copy counts once a copy with no mutant has passed it, and five
         // mutants of rea's `ExecFileOutput.ts` led that way went on to be run
-        // whole, with nothing else running at the end.
-        if (takeLeads && status.led.has(mutant) && !status.detected.has(mutant)) {
+        // whole, with nothing else running at the end. With `--fast` a lead
+        // waiting for its trial is kept from other tests' tries the same way,
+        // and reported as pending should the run end before the trial.
+        if (takeLeads && (status.led.has(mutant) || status.awaiting.has(mutant)) && !status.detected.has(mutant)) {
           retryAlone.delete(mutant)
           if (state[mutant] === MUTANT_PENDING || state[mutant] === MUTANT_STALLED) {
             state[mutant] = MUTANT_KILLED
@@ -3725,7 +3798,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // line whatever is done; more workers for it would hold a place each
         // while they wait their turn.
         const serial = runsInLine(status, next.plan, spec.moduleId)
-        const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined)
+        const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined && !job.checksLead)
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns

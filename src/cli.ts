@@ -33,8 +33,9 @@ for each one whether the suite detects it.
                           as unconfirmed, not as survived, where others reach it (default: all of them)
   --led                   leave a mutant a test failed with while trying it at that, with no run of its
                           test file to confirm it, and report it as led, not as killed
-  --fast                  --led and --confirm 1, where only a test that failed with its file to itself
-                          leads, and led mutants count as detected in the score
+  --fast                  --led and --confirm 1, where only a test that failed with its file to itself,
+                          and again in a copy of a worker that had tried nothing, leads, and led mutants
+                          count as detected in the score
   --strict                make the runs that confirm a failure no lead vouches for one at a time on the
                           whole machine, not one per test file beside other files' runs
   --no-related            run every test file, not only those that import a mutated file
@@ -255,7 +256,7 @@ if (confirm !== Infinity) {
   )
 }
 if (values.fast) {
-  console.log(`--fast: ${counts.Led} mutant(s) failed a test with its file to itself and no run of a whole file confirmed it; they count as detected in the score`)
+  console.log(`--fast: ${counts.Led} mutant(s) failed a test with its file to itself and again in a copy that had tried nothing, and no run of a whole file confirmed it; they count as detected in the score`)
 } else if (values.led) {
   const sole = result.mutants.filter((mutant) => mutant.led?.sole).length
   console.log(

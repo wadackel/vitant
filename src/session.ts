@@ -196,6 +196,14 @@ export interface WholeJob {
    * in a copy, without which its failing in one says nothing.
    */
   trial?: string
+  /**
+   * With `trial`, for a test that can be run twice: the run is to show that a
+   * failure the test had with the mutant while trying it in a worker, with
+   * its file to itself, was not what earlier tries there left behind. That
+   * try had the file to itself, so this run need not: it goes beside the
+   * file's other runs and tries.
+   */
+  checksLead?: boolean
   site: number
   /** The mutant's code runs while the file loads, as far as is known. */
   early: boolean
