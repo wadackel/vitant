@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -458,5 +458,108 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
     expect(state.why.get(20)).toBe('escalated')
     expect(beyondLimit(state, mutant(8, { source: 1 }))).toEqual([])
+  })
+})
+
+describe('with --fast, a lead a test gave with its file to itself', () => {
+  // As solid's "swap backward edge" with `reactive` mutant 995: the test
+  // failed with the mutant in a worker that had tried others before it, and
+  // passed again without it, with no other run of its file under way. With
+  // the mutant on from its start in a copy that tried nothing, it passes,
+  // and so does the suite with the mutant written in.
+  const file = '/project/edge.test.ts'
+  const MUTANT_KILLED = 1
+  const records: SessionRecord[] = [
+    { type: 'file', file, tests: ['before', 'edge'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(file, 'before'),
+    probe(file, 'edge'),
+    probe(file, 'edge', { mode: 'planned', sole: true, killed: [0], attempts: 1, at: 2 }),
+  ]
+  const trial = (verdict: 'failed' | 'passed', apart: 'failed' | 'passed' = 'passed'): SessionRecord[] => [
+    { type: 'apart', file, test: 'edge', verdict: apart, at: 3 } as SessionRecord,
+    probe(file, 'edge', {
+      mode: 'planned', baseline: 'skip', copied: true, sole: false, attempts: 1, at: 4,
+      killed: verdict === 'failed' ? [0] : [], survived: verdict === 'passed' ? [0] : [],
+    }),
+  ]
+  const next = (more: SessionRecord[]) => {
+    const status = inspect([...records, ...more])
+    return { status, plan: planRound(status, new Uint8Array([MUTANT_KILLED]), [file], new Map(), [0], [0]).plan }
+  }
+  beforeEach(() => planLeads({ led: false, fast: true, cloning: true }))
+  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+
+  it('waits for its trial before it counts, with no run of the file meanwhile', () => {
+    const { status, plan } = next([])
+    expect(status.led.has(0)).toBe(false)
+    expect([...status.awaiting.get(0)!]).toEqual(['edge'])
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.checksLead])).toEqual([[-1, 'edge', true], [0, 'edge', true]])
+  })
+
+  it('has its trial beside the file\'s other runs and tries, not with the file to itself', () => {
+    const { status, plan } = next([])
+    expect(runsInLine(status, plan, file)).toBe(false)
+    expect(plan.whole[file].every((job) => !job.early)).toBe(true)
+  })
+
+  it('has its trial in a copy made before the file loads where loading leaves something open', () => {
+    // As h3's test files that hold a server open once they have loaded.
+    const { status, plan } = next([{ type: 'early', file, site: -1, at: 1 } as SessionRecord])
+    expect(status.sharing.has(file)).toBe(true)
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.early])).toEqual([[-1, 'edge', true], [0, 'edge', true]])
+  })
+
+  it('counts once the test fails with the mutant in that copy and passes without it in another', () => {
+    const { status, plan } = next(trial('failed'))
+    expect(status.led.get(0)).toEqual({ tests: new Set(['edge']), sole: true })
+    expect(status.awaiting.has(0)).toBe(false)
+    expect(plan.whole[file]).toBeUndefined()
+    const state = new Uint8Array([MUTANT_KILLED])
+    expect(headway(status, state).work).toBeGreaterThan(headway(inspect(records), state).work)
+  })
+
+  it('is refuted by a trial the test passes: it neither counts nor vouches for a failure of its file', () => {
+    const { status, plan } = next(trial('passed'))
+    expect(status.led.has(0)).toBe(false)
+    expect(status.awaiting.has(0)).toBe(false)
+    expect(status.witnesses.get(0)?.has('edge') ?? false).toBe(false)
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.witnesses])).toEqual([[0, undefined, []]])
+  })
+
+  it('does not take the test\'s other leads down with it once its file passes with the mutant', () => {
+    const records2 = [
+      ...records,
+      probe(file, 'edge', { mode: 'planned', sole: true, killed: [1], attempts: 1, at: 2 }),
+      ...trial('passed'),
+      { type: 'whole', file, mutant: 0, verdict: 'passed', by: 'copied after load', at: 5 } as SessionRecord,
+    ]
+    const status = inspect(records2)
+    expect(status.refuted.has('edge')).toBe(false)
+    expect([...status.awaiting.get(1)!]).toEqual(['edge'])
+    // Without the option a copy's pass changes nothing: the file's pass refutes the test.
+    planLeads({ led: true, fast: false, cloning: true })
+    expect(inspect(records2).refuted.has('edge')).toBe(true)
+  })
+
+  it('goes to a run of its file, as without the option, where its test fails in a copy with no mutant on', () => {
+    const { status, plan } = next(trial('failed', 'failed'))
+    expect(status.led.has(0)).toBe(false)
+    expect(status.awaiting.has(0)).toBe(false)
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.witnesses])).toEqual([[0, undefined, ['edge']]])
+  })
+
+  it('goes to a run of its file where no copy can be made', () => {
+    planLeads({ led: false, fast: true, cloning: false })
+    const { status, plan } = next([])
+    expect(status.led.has(0)).toBe(false)
+    expect(status.awaiting.has(0)).toBe(false)
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.witnesses])).toEqual([[0, undefined, ['edge']]])
+  })
+
+  it('counts at once with --led alone', () => {
+    planLeads({ led: true, fast: false, cloning: true })
+    const { status } = next([])
+    expect(status.led.has(0)).toBe(true)
+    expect(status.awaiting.has(0)).toBe(false)
   })
 })
