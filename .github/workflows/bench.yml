@@ -78,7 +78,21 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      base: ${{ steps.base.outputs.base }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        if: ${{ inputs.base }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A commit named by a prefix fails to check out; it is named in full here, once.
+      - id: base
+        if: ${{ inputs.base }}
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse --verify "origin/$BASE^{commit}")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       - id: pick
         env:
           ONLY: ${{ inputs.only }}
@@ -213,7 +227,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         if: ${{ inputs.base }}
         with:
-          ref: ${{ inputs.base }}
+          ref: ${{ needs.plan.outputs.base }}
           path: base
           persist-credentials: false
       - name: Build the tool to compare with
