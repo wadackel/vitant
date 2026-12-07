@@ -715,6 +715,8 @@ export type SessionRecord = (
   | { type: 'loading'; file: string; why?: string; ms?: number; fit?: number; fitMs?: number; from?: boolean; mutants?: number[] }
   /** A worker given the file's runs made none of them. */
   | { type: 'idle'; file: string }
+  /** A process ended with this mutant on for a test, as its word of the mutant it was trying said, see `trying` in `src/runtime/runner.ts`. */
+  | { type: 'died'; mutant: number }
   /**
    * A process that ran the file's tests to copy itself before one of them
    * made no copy there: the mutant's code had run (`mutant`), or something
@@ -857,6 +859,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
    * more, in a run of a whole file, is what a timeout is.
    */
   const blocked = new Map<number, Set<string>>()
+  /** Mutants a worker was stopped on or died with while a test tried them, whether or not that test ever said a word. */
+  const stopped = new Set<number>()
   const stalls: { mutant: number; test: string }[] = []
   /** Tests a worker stalled in where that says nothing of the mutant, see `StallRecord.cold`. */
   const cold = new Set<string>()
@@ -985,8 +989,12 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     // In a run of a whole file the record names no test, and the run's own record follows.
     if (record.type === 'stall' && record.id !== '' && !record.whole) {
       if (record.cold) cold.add(record.id)
-      else stalls.push({ mutant: record.mutant, test: record.id })
+      else {
+        stalls.push({ mutant: record.mutant, test: record.id })
+        stopped.add(record.mutant)
+      }
     }
+    if (record.type === 'died') stopped.add(record.mutant)
     if (record.type === 'calm') {
       calms.set(record.file, (calms.get(record.file) ?? 0) + 1)
       if (record.verdict !== 'passed') {
@@ -1422,7 +1430,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1497,9 +1505,15 @@ const PASS_MS = 5000
  * With `--fast`, the tests that failed or looped with a mutant next to other
  * runs of their file and can still try it with the file to themselves.
  */
-function besideLeft(status: ReturnType<typeof inspect>, mutant: number): string[] {
+export function besideLeft(status: ReturnType<typeof inspect>, mutant: number): string[] {
   // A mutant a run of a whole file has failed is settled the way it is without the option.
   if (status.evidence.get(mutant)?.some((entry) => entry.kind !== 'lead')) return []
+  // So is one a worker was stopped on or died with: kept pending for those
+  // tries, it is tried in passing by any test that reaches it, as by a test
+  // still to say what it reaches, which is stopped again. In h3 one test was
+  // stopped so round after round, said nothing of the mutants it had killed
+  // first, and its file was given up on.
+  if (status.stopped.has(mutant)) return []
   return [...(status.beside.get(mutant) ?? [])].filter((id) => {
     const test = status.tests.get(id)
     return test !== undefined && !test.done && !test.failed && test.coverage !== undefined && !status.flaky.has(id) && !status.triedSole.get(mutant)?.has(id) && !status.missedSole.get(mutant)?.has(id)
@@ -3533,6 +3547,16 @@ export async function run(options: RunOptions): Promise<RunResult> {
       const unreached = planned.filter(
         (job) => !job.plain && !heard.has(job.file) && !fs.existsSync(path.join(paths.claims, `whole.${job.id}`)) && !stopped.includes(job),
       )
+      // A worker that died with a mutant on for a test is taken to have died
+      // of it, which a test cannot be asked about again; like a mutant that
+      // blocked its worker, it is left to the runs of whole files.
+      const died: number[] = []
+      for (const name of fs.readdirSync(paths.trying)) {
+        const file = path.join(paths.trying, name)
+        const mutant = new Int32Array(new Uint8Array(fs.readFileSync(file)).buffer)[0]
+        fs.rmSync(file)
+        if (mutant !== undefined && mutant >= 0) died.push(mutant)
+      }
       const lines = [
         ...stopped.map(({ id, mutant, file, alone, quiet, knew }) => ({ type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started', ...lasted(id, mutant, file) })),
         ...silent.map(({ id, mutant, file, plain, alone, quiet, knew, roomy }) =>
@@ -3548,19 +3572,14 @@ export async function run(options: RunOptions): Promise<RunResult> {
         ),
         ...unreached.map(({ mutant, file }) => ({ type: 'plain', file, mutant })),
         ...[...new Set(unreached.map((job) => job.file))].map((file) => ({ type: 'unhanded', file })),
+        ...died.map((mutant) => ({ type: 'died', mutant })),
       ].map((record) => JSON.stringify({ ...record, at: Date.now() }))
       if (lines.length > 0) {
         fs.appendFileSync(path.join(paths.results, 'main.jsonl'), `${lines.join('\n')}\n`)
         status = inspect(readRecords(), siteOf)
       }
-      // A worker that died with a mutant on for a test is taken to have died
-      // of it, which a test cannot be asked about again; like a mutant that
-      // blocked its worker, it is left to the runs of whole files.
-      for (const name of fs.readdirSync(paths.trying)) {
-        const file = path.join(paths.trying, name)
-        const mutant = new Int32Array(new Uint8Array(fs.readFileSync(file)).buffer)[0]
-        fs.rmSync(file)
-        if (mutant === undefined || mutant < 0 || state[mutant] !== MUTANT_PENDING) continue
+      for (const mutant of died) {
+        if (state[mutant] !== MUTANT_PENDING) continue
         state[mutant] = MUTANT_STALLED
         writeStateByte(paths.state, mutant, MUTANT_STALLED)
       }
