@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { besideLeft, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -390,5 +390,73 @@ describe('with --fast, a mutant a worker was stopped on while a test tried it', 
 
   it('is held back as before where the stop said nothing of the mutant', () => {
     expect(besideLeft(inspect([...records, stop({ cold: true })]), 0)).toEqual(['looped'])
+  })
+})
+
+describe('with a limit on the files a mutant is run against, the files beyond it it is run against all the same', () => {
+  const files = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts', '/p/e.test.ts']
+  const mutant = (id: number, more: Partial<Parameters<typeof beyondLimit>[1]> = {}) =>
+    ({ id, source: 0, loading: false, ranked: files, within: new Set(files.slice(0, 1)), passedWithin: true, ...more })
+  const failure = (inert = 0) => ({ failed: 1, timedOut: 0, died: 0, inert })
+  const pass = { failed: 0, timedOut: 0, died: 0, inert: 0 }
+
+  it('are every file for a load-time mutant whose module three files or fewer load, before any has passed', () => {
+    const state = newWidening()
+    const few = files.slice(0, 3)
+    expect(beyondLimit(state, mutant(0, { loading: true, ranked: few, passedWithin: false }))).toEqual(few.slice(1))
+    expect(state.why.get(0)).toBe('few')
+    expect(beyondLimit(state, mutant(1, { loading: true, passedWithin: false }))).toEqual([])
+    expect(beyondLimit(state, mutant(2, { ranked: few, passedWithin: false }))).toEqual([])
+  })
+
+  it('are, for one more of them, the file the most others of its source failed in once the nearest passed, ties by path', () => {
+    const state = newWidening()
+    const failedLoading = new Map([[files[4], 2], [files[2], 3], [files[3], 3]])
+    expect(beyondLimit(state, mutant(0, { loading: true, passedWithin: false, failedLoading }))).toEqual([])
+    expect(beyondLimit(state, mutant(0, { loading: true, failedLoading }))).toEqual([files[2]])
+    expect(beyondLimit(state, mutant(0, { loading: true, failedLoading: new Map([...failedLoading].reverse()) }))).toEqual([files[2]])
+    expect(state.why.get(0)).toBe('affinity')
+    // A file within the limit is not one to add.
+    expect(beyondLimit(state, mutant(1, { loading: true, within: new Set(files.slice(0, 3)), failedLoading }))).toEqual([files[3]])
+    expect(beyondLimit(state, mutant(2, { loading: true }))).toEqual([])
+    expect(drawSamples(state)).toEqual([])
+  })
+
+  it('are every file for the first of a source file\'s mutants that passed the nearest, one for every eight, up to eight', () => {
+    const state = newWidening()
+    const seen = (ids: number[], source = 0) => {
+      for (const id of ids) {
+        // A mutant still to pass the nearest is not counted, and one seen again in a later round counts once.
+        beyondLimit(state, mutant(1000 + id, { source, passedWithin: false }))
+        expect(beyondLimit(state, mutant(id, { source }))).toEqual([])
+        beyondLimit(state, mutant(id, { source }))
+      }
+      return drawSamples(state)
+    }
+    expect(seen([...Array(7).keys()])).toEqual([])
+    expect(seen([7, 8, 9])).toEqual([0])
+    expect(seen(Array.from({ length: 100 }, (_, i) => 10 + i))).toEqual([1, 2, 3, 4, 5, 6, 7])
+    // Another source file draws its own.
+    expect(seen(Array.from({ length: 8 }, (_, i) => 200 + i), 1)).toEqual([200])
+    // A sampled mutant stays so in the rounds after, before it has passed the nearest too.
+    expect(beyondLimit(state, mutant(3, { passedWithin: false }))).toEqual(files.slice(1))
+    expect(state.why.get(3)).toBe('sampled')
+  })
+
+  it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
+    const state = newWidening()
+    for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
+    expect(drawSamples(state)).toEqual([0])
+    const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
+    // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
+    escalate(state, new Map([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
+    expect(state.escalated.size).toBe(0)
+    expect(beyondLimit(state, mutant(3))).toEqual([])
+    escalate(state, new Map([['0\n' + files[3], failure()]]), sourceOf)
+    expect([...state.escalated]).toEqual([[0, 0]])
+    expect(beyondLimit(state, mutant(3))).toEqual(files.slice(1))
+    expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
+    expect(state.why.get(20)).toBe('escalated')
+    expect(beyondLimit(state, mutant(8, { source: 1 }))).toEqual([])
   })
 })

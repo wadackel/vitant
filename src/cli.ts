@@ -260,6 +260,14 @@ if (confirm !== Infinity) {
   console.log(
     `--confirm ${confirm}: ${result.mutants.filter((mutant) => mutant.confirmed).length} mutant(s) passed the test files nearest to them and were not run against the rest; they count as survived in the score`,
   )
+  const { few, affinity, sampled, escalated, sources } = result.widened!
+  if (few + affinity + sampled + escalated > 0) {
+    console.log(
+      `--confirm ${confirm}: run against files beyond the nearest all the same: ${few} load-time mutant(s) whose module few test files load, ` +
+        `${affinity} load-time mutant(s) against the file the most others of their source file failed in, ${sampled} sampled mutant(s) that passed the nearest, ` +
+        `and ${escalated} in ${sources.length} source file(s) where a sampled one failed a farther file${sources.length > 0 ? ` (${some(sources)})` : ''}`,
+    )
+  }
 }
 if (values.fast) {
   console.log(`--fast: ${counts.Led} mutant(s) failed a test with its file to itself and no run of a whole file confirmed it; they count as detected in the score`)
