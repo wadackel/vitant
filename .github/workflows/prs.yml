@@ -5,10 +5,6 @@
 name: prs
 
 on:
-  # Registers the workflow so that it can be dispatched from its branch before it is on main; runs no job.
-  push:
-    branches:
-      - bench/pr-replay
   workflow_dispatch:
     inputs:
       targets:
@@ -36,12 +32,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: prs-${{ github.ref }}-${{ github.event_name }}-${{ inputs.targets }}-${{ inputs.count }}-${{ inputs.tools }}-${{ inputs.base }}-${{ inputs.truth }}
+  group: prs-${{ github.ref }}-${{ inputs.targets }}-${{ inputs.count }}-${{ inputs.tools }}-${{ inputs.base }}-${{ inputs.truth }}
   cancel-in-progress: true
 
 jobs:
   plan:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
