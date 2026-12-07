@@ -127,6 +127,14 @@ export interface RoundPlan {
   driven: Record<string, string[]>
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */
   rss: Record<string, number>
+  /**
+   * Per test file with tries in the round whose runs to be copied before a
+   * test are all trials of leads (`WholeJob.checksLead`): how many of its
+   * processes are to make them. Any process that finds such a run open takes
+   * it otherwise, and each that does leaves the tries it was given to the
+   * next round.
+   */
+  walkers: Record<string, number>
 }
 
 export interface WholeJob {
@@ -204,6 +212,8 @@ export interface WholeJob {
    * file's other runs and tries.
    */
   checksLead?: boolean
+  /** With `checksLead`, what the test took with no mutant on, from which the limits of its try are reckoned. */
+  trialMs?: number
   site: number
   /** The mutant's code runs while the file loads, as far as is known. */
   early: boolean

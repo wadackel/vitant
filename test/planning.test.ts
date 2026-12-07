@@ -493,7 +493,19 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     const { status, plan } = next([])
     expect(status.led.has(0)).toBe(false)
     expect([...status.awaiting.get(0)!]).toEqual(['edge'])
-    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.checksLead])).toEqual([[-1, 'edge', true], [0, 'edge', true]])
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.checksLead])).toEqual([[0, 'edge', true]])
+  })
+
+  it('has its trial in a copy made before the test, the process that made it running the test with no mutant on', () => {
+    const { plan } = next([])
+    expect(plan.whole[file].map((job) => [job.mutant, job.before, job.early])).toEqual([[0, 'edge', false]])
+  })
+
+  it('has its trial go through the tests before it, with a copy of its own with no mutant on, where no copy was made before the test', () => {
+    for (const walk of [{ type: 'walk', file, why: 'wrote' }, { type: 'walk', file, mutant: 0, why: 'held' }]) {
+      const { plan } = next([{ ...walk, at: 3 } as SessionRecord])
+      expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.before])).toEqual([[-1, 'edge', undefined], [0, 'edge', undefined]])
+    }
   })
 
   it('has its trial beside the file\'s other runs and tries, not with the file to itself', () => {

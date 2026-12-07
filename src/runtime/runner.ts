@@ -1811,6 +1811,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private walked = false
     /** A test failed, or an error nothing handled came, while walking or `anchoring`. */
     private walkFailed = false
+    /** The test running in a walk as the run with no mutant on for the leads it was copied for. */
+    private controlling: string | undefined
     /** `writes` as the walk began, or as the tests began in a process `anchoring`. */
     private walkWrites = 0
     /**
@@ -1934,6 +1936,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** Whether the file has nothing left for a process that takes it, see `spentIn`. */
     private spent(file: string | undefined): boolean {
       return plan !== undefined && file !== undefined && spentIn(plan, file, taken, (job) => this.open(job))
+    }
+
+    /** Whether this process is one of those the round gives the file to make its trials of leads, see `RoundPlan.walkers`. */
+    private walkerHere(file: string): boolean {
+      const count = plan?.walkers[file]
+      if (count === undefined) return true
+      const index = Object.keys(plan!.walkers).indexOf(file)
+      for (let slot = 0; slot < count; slot++) if (claim(`walker.${index}.${slot}`)) return true
+      return false
     }
 
     /** Whether this copy is to load the file once for its tries and copy itself for them, see `handTries`. */
@@ -2330,7 +2341,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // So did one that timed out: on element-plus a copy whose mutant
       // looped for 12 s held 3.76 GB where no other held 0.5 GB, and every
       // later process for the file waited for room for that much.
-      if (ended === cloner!.Ended.Done && !ranOutThere()) {
+      // Nor a copy that checks a lead, which runs one test of the file from
+      // wherever it was made: taken for a run of the file, those of immer's
+      // `base.js` that went through the tests before theirs held 346 MB where
+      // its runs held 127 MB, and sent 316 of its runs to started workers.
+      if (ended === cloner!.Ended.Done && !ranOutThere() && !job.checksLead) {
         noteHeld(this.wholeFile!, cloner!.heldPeak())
         emit({ type: 'held', file: this.wholeFile, bytes: cloner!.heldPeak() })
       }
@@ -2435,9 +2450,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * behind run ahead of the test, where the suite has it run later. Not
      * where an earlier test failed or changed the file system, or anything
      * is open or under way that was not before loading. Returns whether
-     * this is a copy.
+     * this is a copy, and where it is not, whether a copy was refused here.
      */
-    private copyBefore(jobs: WholeJob[]): boolean {
+    private copyBefore(jobs: WholeJob[]): 'copy' | 'refused' | 'walker' {
       const why = this.unfitBefore(() => threadsStarted(this.threadsBeforeLoad))
       if (why) {
         // What an earlier test failed or wrote stays for the tests after it,
@@ -2456,11 +2471,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         } else {
           for (const job of jobs) emit({ type: 'walk', file: this.wholeFile, mutant: job.mutant, why, held })
         }
-        return false
+        return 'refused'
       }
       freeze()
       for (const job of jobs) {
-        if (runtime.h[job.site] === 1) {
+        // A lead's mutant is on for its test alone, whatever ran before it.
+        if (job.trial === undefined && runtime.h[job.site] === 1) {
           emit({ type: 'walk', file: this.wholeFile, mutant: job.mutant, why: 'ran' })
           continue
         }
@@ -2472,13 +2488,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           this.walking = undefined
           timerHook.disable()
           this.begin(job, false)
-          return true
+          return 'copy'
         }
       }
-      // With no test left to copy before, the tests that follow are skipped.
-      if (this.walking && this.walking.size > 0) this.retakeRoom()
+      // With no test left to copy before, the tests that follow are skipped,
+      // but for this one where it is the run with no mutant on for leads.
+      if (this.walking && (this.walking.size > 0 || jobs.some((job) => job.checksLead))) this.retakeRoom()
       thaw()
-      return false
+      return 'walker'
     }
 
     /**
@@ -2810,7 +2827,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
             told.add(read)
             continue
           }
-          if (job.before !== undefined && !concurrent) continue
+          // A lead's copy is checked against this process's own run of its test,
+          // which tests that run at once leave no point before: the next round
+          // has the copy go through the tests before it itself.
+          if (job.before !== undefined && (!concurrent || job.trial !== undefined)) continue
           if (!claim(`whole.${job.id}`)) continue
           if (await this.clone(job, false)) {
             thaw()
@@ -2821,12 +2841,21 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if (this.threaded) break
           copied = true
         }
-        const ahead =
+        let ahead =
           (shares && !settles) || concurrent
             ? []
             : (plan?.whole[this.wholeFile!] ?? []).filter(
-                (job) => job.before !== undefined && !job.plain && !told.has(job.site) && runtime.h[job.site] !== 1 && this.open(job) && !claimed(`whole.${job.id}`),
+                (job) =>
+                  job.before !== undefined &&
+                  !job.plain &&
+                  (job.trial !== undefined || (!told.has(job.site) && runtime.h[job.site] !== 1)) &&
+                  this.open(job) &&
+                  !claimed(`whole.${job.id}`),
               )
+        // Trials of leads are made by as many processes as the round gave them, and the others go on to the file's tries:
+        // where every process that came to a file with a trial open made trials, round 2 of es-toolkit `array` made 9
+        // of the 52 tries it made without trials, and 48 waited for round 3.
+        if (ahead.length > 0 && ahead.every((job) => job.checksLead) && !this.walkerHere(this.wholeFile!)) ahead = []
         // Where the tests are run here, on to the copies before a test or as a worker the file's tries can have.
         if (ahead.length > 0 || (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!))) this.retakeRoom()
         if (this.hostsTries && ahead.length === 0 && !copied && !shares) await this.handTries()
@@ -2963,7 +2992,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.walking) {
         const jobs = this.walking.get(test.id)
         this.walking.delete(test.id)
-        if (!(jobs && this.copyBefore(jobs))) {
+        const made = jobs ? this.copyBefore(jobs) : undefined
+        if (made !== 'copy') {
+          // A test whose leads this process was to copy itself for is run here
+          // with no mutant on: the copies are of this process as it came to
+          // the test, and their failing counts only where this run passes.
+          if (made === 'walker' && jobs!.some((job) => job.checksLead) && !this.walkIgnore.includes(test.id)) {
+            this.controlling = test.id
+            return
+          }
           // Nothing is left to copy for once the last such test is reached.
           if (this.walking.size === 0 || this.walkIgnore.includes(test.id)) test.mode = 'skip'
           return
@@ -3282,12 +3319,32 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     async runTask(test: TaskLike): Promise<void> {
       const fn = vitest.getFn(test)
       if (!fn) throw new Error('Test function is not found')
-      if (this.whole) return this.runWholeBody(test, fn)
+      if (this.whole) {
+        // A lead's test is held to the limits its try had, as its loops are:
+        // of 137 trials on CI that waited out Vitest's limit, five seconds or
+        // more, 118 checked a try that this runner had ended in half a second
+        // for waiting on nothing that could settle it.
+        const whole = this.whole
+        if (whole.checksLead && whole.trial === test.id && whole.mutant >= 0) {
+          return this.runWholeBody(test, () => this.limitedTry(fn, { baselineMs: whole.trialMs ?? 0 }))
+        }
+        return this.runWholeBody(test, fn)
+      }
       const run = this.active?.test === test ? this.active.run : undefined
       if (!run || run.attempt === 'baseline') {
         await fn()
         return
       }
+      return this.limitedTry(fn, run)
+    }
+
+    /**
+     * Runs a test's body with a mutant on, or the run without it that
+     * follows a failure with it, within the limits of a try: a run still at
+     * it when they are up, or waiting on nothing that could settle it, is
+     * ended and marked as timed out.
+     */
+    private async limitedTry(fn: () => unknown, run: { baselineMs: number; timeoutCause?: TestRun['timeoutCause'] }): Promise<void> {
       // The run without the mutant that follows a failure with it is held
       // to the same limits as the run with it: it meets what the mutant
       // left behind, which can be a promise nothing will settle, and the
@@ -3387,6 +3444,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       await super.onAfterRunTask?.(test)
       if (this.walking) {
         if (test.result?.state === 'fail') this.walkFailed = true
+        if (this.controlling === test.id) {
+          this.controlling = undefined
+          // No test before it had failed, or no copy would have been made: an error nothing handled is this test's.
+          emit({ type: 'apart', file: test.file.filepath, test: test.id, verdict: test.result?.state === 'pass' && !this.walkFailed ? 'passed' : 'failed' })
+        }
         return
       }
       if (this.anchoring && test.result?.state === 'fail') this.walkFailed = true
@@ -3706,8 +3768,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         // A file counts as covered once a worker went through all of it with
         // every test running, which the first round does and probing does.
-        // A process that loaded the file only to be copied ran none of its tests.
-        const complete = (!plan || this.probes(file.file.filepath)) && !this.dropped && !this.template
+        // A process that loaded the file only to be copied ran none of its tests,
+        // and one that walked it reported none: counted as a pass, a walk that
+        // made trials of immer's `frozen.js` in a round that was to probe its
+        // tests took the file for measured, and a mutant only those tests reach
+        // was reported as survived where the suite fails.
+        const complete = (!plan || this.probes(file.file.filepath)) && !this.dropped && !this.template && !this.walked
         emit({
           type: 'file',
           file: file.file.filepath,
@@ -3719,7 +3785,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // Only a pass that gave every test its run: one that fills in what
           // a worker that was lost left out passes the others by, and one for
           // the tests that failed is for them alone.
-          pristine: plan?.pristine.includes(file.file.filepath) && plan.probe[file.file.filepath]?.length === 0 && this.probes(file.file.filepath) && !this.template,
+          pristine: plan?.pristine.includes(file.file.filepath) && plan.probe[file.file.filepath]?.length === 0 && this.probes(file.file.filepath) && !this.template && !this.walked,
           ignored: this.ignored,
           needsReplay,
           complete,

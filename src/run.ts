@@ -1678,6 +1678,8 @@ export function escalate(
 
 /** The work counted for a pass through a file that tries nothing, as if it took this long. */
 const PASS_MS = 5000
+/** What a copy made before a test to check a lead costs beside the test itself: whole runs copied so on Linux runners took 5 to 15 ms where the rest of their file took next to nothing. */
+const TRIAL_COPY_MS = 10
 
 /**
  * With `--fast`, the tests that failed or looped with a mutant next to other
@@ -1939,6 +1941,7 @@ function planPhase(
     wholeOnly: [],
     driven: {},
     rss: {},
+    walkers: {},
     settling: false,
     quiet: false,
     whole: {},
@@ -2058,7 +2061,7 @@ function planPhase(
   plan.ignore = [...failing.values()].flat()
   const controlled = new Set<string>()
   const shown = new Set<string>()
-  const trialJob = (of: number, file: string, test: string, checksLead: boolean): WholeJob => ({
+  const trialJob = (of: number, file: string, test: string, checksLead: boolean, walked = false): WholeJob => ({
     id: jobs++,
     mutant: of,
     ignore: failing.get(file) ?? [],
@@ -2068,13 +2071,14 @@ function planPhase(
     stalled: false,
     witnesses: [],
     trial: test,
-    ...(checksLead ? { checksLead } : {}),
+    ...(checksLead ? { checksLead, trialMs: status.tests.get(test)?.coverage?.baselineMs ?? 0 } : {}),
     site: of < 0 ? -1 : siteOf[of],
     // The mutant comes on at the test: the file loads without it either way.
     // Where loading leaves something open a lead's trial is made in a copy
     // from before it loads; those of tests that cannot be run twice are not,
     // as nothing has checked them made that way against the suite.
     early: checksLead && status.sharing.has(file),
+    ...(walked ? { before: test } : {}),
     plain: false,
   })
   /** First the run that shows the test passes in a copy at all, once per test. */
@@ -2469,15 +2473,27 @@ function planPhase(
   // went through the tests before it with no mutant on. Not with mutants its
   // file passes with as well: the test has tried mutants in a worker, which
   // is where one that fails by chance is found out.
+  // The copy is made before the test by a process that runs the tests before
+  // it once, as for a run of the file (`WholeJob.before`), and that process's
+  // own run of the test is the one with no mutant on. Each copy running those
+  // tests itself was two thirds of what the trials cost: 1,150 s of 1,896 s
+  // over 14 scopes, and 335 s on immer's `base.js` alone. Where the file
+  // leaves something open as it loads, or such a copy was refused for it or
+  // the mutant, the copy goes through them itself, with a copy of its own
+  // with no mutant on.
   for (const [mutant, ids] of status.awaiting) {
     if (status.detected.has(mutant)) continue
     for (const test of ids) {
       const file = status.tests.get(test)!.file
-      showApart(file, test, true)
-      ;(plan.whole[file] ??= []).push(trialJob(mutant, file, test, true))
+      const walked = cloning && !status.sharing.has(file) && !status.unwalked.has(file) && !status.unwalked.has(wholeKey(mutant, file))
+      if (!walked) showApart(file, test, true)
+      ;(plan.whole[file] ??= []).push(trialJob(mutant, file, test, true, walked))
       addWork(file, 0, 0, 1)
       const work = workByFile.get(file)!
-      work.wholeMs = Math.max(work.wholeMs, testMs.get(file) ?? 0)
+      // A copy made before the test runs that test alone: as many processes
+      // for the file as for runs of the whole file would each go through
+      // the tests before it to find the copies taken.
+      work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testMs.get(file) ?? 0))
     }
   }
   // The two runs of a pair wait for each other, each holding a worker, which takes two.
@@ -4005,6 +4021,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
         for (let i = 0; i < wholeUnits; i++) {
           units.push({ spec, workMs: (work.wholeMs * work.wholeRuns) / wholeUnits / (i + 1) })
         }
+        const walked = (next.plan.whole[spec.moduleId] ?? []).filter((job) => job.before !== undefined)
+        if (walked.length > 0 && walked.every((job) => job.checksLead) && (work.chunks > 0 || spec.moduleId in next.plan.probe)) next.plan.walkers[spec.moduleId] = wholeUnits
         // A run that a copy did not get through takes a worker of its own.
         const alone = cloning ? (next.plan.whole[spec.moduleId] ?? []).filter((job) => job.plain).length : 0
         for (let i = 0; i < alone; i++) units.push({ spec, workMs: work.wholeMs })
