@@ -4,7 +4,7 @@
 // compare the variants of this tool over many real diffs rather than the
 // one commit a `pr` scope holds.
 //
-//   node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth]
+//   node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]
 //
 // The commits are the first `--count` (10) on the first-parent line back from
 // the pinned commit, itself included, that change a file the scope mutates
@@ -17,6 +17,11 @@
 // VITANT_BASE names. `--truth` makes ground truth for the mutants of
 // `vitant`'s report of each commit, with `--related` where the scope's stored
 // ground truth was made with it, and holds every report against it.
+// `--warm` adds `vitant-fast-warm`: before a commit's runs this tool runs
+// with `--fast --incremental` over the whole scope at the commit's parent,
+// which fills the cache as a run on the branch a pull request is made
+// against would, and is timed apart from the runs compared; then
+// `vitant-fast-warm` is `vitant-fast` with `--incremental` over that cache.
 //
 // Results land in bench/results/prs/<target>/: `<commit>/<tool>.json` and
 // `.log` for each run, `<commit>/truth.json`, and `summary.json` and
@@ -35,7 +40,7 @@ import { differences, holdAgainstTruth, inScope, quantile, shapesInstall, type T
 import { projectDir, targets, toolWorkers } from './targets.ts'
 import { runLimited, toolCheckout, vitantArgs, vitantTools } from './tools.ts'
 
-const usage = 'usage: node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth]'
+const usage = 'usage: node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]'
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -46,6 +51,7 @@ const { values, positionals } = parseArgs({
     limit: { type: 'string' },
     records: { type: 'boolean', default: false },
     truth: { type: 'boolean', default: false },
+    warm: { type: 'boolean', default: false },
   },
 })
 function fail(message: string): never {
@@ -61,11 +67,16 @@ if (!scope || !('mutate' in scope)) fail(`${targetName} has no scope ${scopeName
 const globs = (scope as { mutate: string[] }).mutate
 const count = Number(values.count)
 if (!Number.isInteger(count) || count < 1) fail(`--count takes a whole number of commits, not ${values.count}`)
-const tools = values.tool.split(',')
-for (const tool of tools) {
+const given = values.tool.split(',')
+for (const tool of given) {
   if (!vitantTools.includes(tool)) fail(`${tool}: this replays the variants of this tool alone, ${vitantTools.join(', ')}`)
   if (!toolCheckout(tool)) fail(`${tool}: VITANT_BASE is to name the checkout of the tool to compare with`)
 }
+/** `vitant-fast` over the cache of a run at the commit's parent, see `--warm`. */
+const warmTool = 'vitant-fast-warm'
+const tools = values.warm ? [...given, warmTool] : given
+const argsOf = (tool: string, options: Omit<Parameters<typeof vitantArgs>[1], 'checkout'>) =>
+  tool === warmTool ? vitantArgs('vitant-fast', { ...options, checkout: toolCheckout('vitant-fast')!, incremental: true }) : vitantArgs(tool, { ...options, checkout: toolCheckout(tool)! })
 if (values.truth && !tools.includes('vitant')) fail('--truth makes ground truth for the mutants of the report of vitant, which --tool leaves out')
 /** What every other tool's time is divided by. */
 const reference = tools.includes('vitant') ? 'vitant' : tools[0]
@@ -182,11 +193,14 @@ interface Run {
   /** Mutants whose verdict differs from the reference tool's report of the commit. */
   differences?: number
   truth?: Omit<TruthTally, 'wrong'> & { wrong: number }
+  selection?: RunResult['selection']
 }
 
 interface Row extends Commit {
   runs: Record<string, Run>
   truth?: { exitCode: number | null; entries?: number }
+  /** The run at the parent that filled the cache, see `--warm`. */
+  warmup?: { seconds: number; exitCode: number | null; signal?: string }
 }
 
 const resultsDir = path.join(import.meta.dirname, 'results', 'prs', targetName)
@@ -199,21 +213,33 @@ const rows: Row[] = []
 const writeSummary = () =>
   fs.writeFileSync(
     path.join(resultsDir, 'summary.json'),
-    JSON.stringify({ target: targetName, scope: scopeName, mutate: globs, pinned, tools, reference, related, machine, scanned, skipped, commits: rows, stats: stats() }, null, 2),
+    JSON.stringify({ target: targetName, scope: scopeName, mutate: globs, pinned, tools, reference, related, warm: values.warm, machine, scanned, skipped, commits: rows, stats: stats() }, null, 2),
   )
 
 for (const [index, commit] of picked.entries()) {
-  git(['checkout', '-q', '--force', commit.sha])
   const out = path.join(resultsDir, commit.sha)
   fs.rmSync(out, { recursive: true, force: true })
   fs.mkdirSync(out, { recursive: true })
   const row: Row = { ...commit, runs: {} }
   rows.push(row)
+  if (values.warm) {
+    git(['checkout', '-q', '--force', `${commit.sha}~1`])
+    const args = vitantArgs('vitant-fast', { checkout: toolCheckout('vitant-fast')!, dir, report: path.join(out, 'warmup.json'), target, workers, mutate: globs, incremental: true })
+    fs.rmSync(path.join(dir, 'node_modules/.vitant/compile-cache'), { recursive: true, force: true })
+    const startedAt = performance.now()
+    const log = fs.openSync(path.join(out, 'warmup.log'), 'w')
+    const result = runLimited({ command: process.execPath, args, dir, target, log, limitMs, hang: path.join(out, 'warmup.hang.txt') })
+    fs.closeSync(log)
+    row.warmup = { seconds: Number(((performance.now() - startedAt) / 1000).toFixed(1)), exitCode: result.status, ...(result.signal ? { signal: result.signal } : {}) }
+    console.log(`${commit.sha.slice(0, 10)} warm-up at its parent: ${row.warmup.seconds}s (exit ${result.status})`)
+    await handleSignals()
+  }
+  git(['checkout', '-q', '--force', commit.sha])
   const reports: Record<string, RunResult> = {}
   // Each tool goes first as often as the others: the first run of a commit reads its files cold.
   for (const tool of tools.map((_, at) => tools[(at + index) % tools.length])) {
     const report = path.join(out, `${tool}.json`)
-    const args = vitantArgs(tool, { checkout: toolCheckout(tool)!, dir, report, target, workers, changed: `${commit.sha}~1`, mutate: globs })
+    const args = argsOf(tool, { dir, report, target, workers, changed: `${commit.sha}~1`, mutate: globs })
     // Node's compile cache that the tool keeps in the project, warm for whichever run follows another.
     fs.rmSync(path.join(dir, 'node_modules/.vitant/compile-cache'), { recursive: true, force: true })
     const startedAt = performance.now()
@@ -226,9 +252,10 @@ for (const [index, commit] of picked.entries()) {
     if ((values.records || result.status !== 0) && fs.existsSync(made)) fs.cpSync(made, path.join(out, `${tool}-records`), { recursive: true })
     if (fs.existsSync(report)) {
       const parsed = (reports[tool] = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult)
-      Object.assign(run, { mutants: parsed.mutants.length, counts: parsed.counts, failedBaselines: parsed.failedBaselines.length, wholeRuns: parsed.wholeRuns, work: parsed.work })
+      Object.assign(run, { mutants: parsed.mutants.length, counts: parsed.counts, failedBaselines: parsed.failedBaselines.length, wholeRuns: parsed.wholeRuns, work: parsed.work, selection: parsed.selection })
     }
-    console.log(`${commit.sha.slice(0, 10)} ${tool}: ${run.seconds}s (exit ${result.status}), ${run.mutants ?? 'no report of'} mutants`)
+    const selected = !run.selection ? '' : 'files' in run.selection ? `, round 1 on ${run.selection.files} of ${run.selection.of} test files` : `, round 1 not limited: ${run.selection.reason}`
+    console.log(`${commit.sha.slice(0, 10)} ${tool}: ${run.seconds}s (exit ${result.status}), ${run.mutants ?? 'no report of'} mutants${selected}`)
     writeSummary()
     await handleSignals()
   }
@@ -287,9 +314,11 @@ const shown = [reference, ...others]
 const ratio = (value: number | undefined) => (value === undefined ? '' : value.toFixed(2))
 const time = (run: Run | undefined) => (run === undefined ? '' : `${run.seconds.toFixed(1)}${run.exitCode === 0 ? '' : '*'}`)
 const verdicts = (run: Run | undefined) => (run === undefined ? '' : values.truth ? (run.truth ? String(run.truth.wrong) : '?') : String(run.differences ?? ''))
+const round1 = (run: Run | undefined) => (run?.selection && 'files' in run.selection ? `${run.selection.files}/${run.selection.of}` : run?.selection ? 'all' : '')
 const header = [
   'commit',
   'mutants',
+  ...(values.warm ? ['warm-up s', `${warmTool} round 1`] : []),
   ...shown.map((tool) => `${tool} s`),
   ...others.map((tool) => `${tool}/${reference}`),
   ...(values.truth ? shown : others).map((tool) => (values.truth ? `${tool} wrong` : `${tool} differ`)),
@@ -299,6 +328,7 @@ for (const row of rows) {
   lines.push([
     row.sha.slice(0, 10),
     String(row.mutants),
+    ...(values.warm ? [row.warmup ? `${row.warmup.seconds.toFixed(1)}${row.warmup.exitCode === 0 ? '' : '*'}` : '', round1(row.runs[warmTool])] : []),
     ...shown.map((tool) => time(row.runs[tool])),
     ...others.map((tool) => (row.runs[tool]?.exitCode === 0 && row.runs[reference]?.exitCode === 0 ? ratio(row.runs[tool].seconds / row.runs[reference].seconds) : '')),
     ...(values.truth ? shown : others).map((tool) => verdicts(row.runs[tool])),
@@ -307,12 +337,14 @@ for (const row of rows) {
 const summary = stats() as Record<string, { commits: number; median?: number; p90?: number; seconds?: number; referenceSeconds?: number; ofSums?: number }>
 const blank = (cells: number) => Array.from({ length: cells }, () => '')
 const tail = blank(values.truth ? shown.length : others.length)
-lines.push(['median', '', ...blank(shown.length), ...others.map((tool) => ratio(summary[tool].median)), ...tail])
-lines.push(['p90', '', ...blank(shown.length), ...others.map((tool) => ratio(summary[tool].p90)), ...tail])
+const warmBlank = blank(values.warm ? 2 : 0)
+lines.push(['median', '', ...warmBlank, ...blank(shown.length), ...others.map((tool) => ratio(summary[tool].median)), ...tail])
+lines.push(['p90', '', ...warmBlank, ...blank(shown.length), ...others.map((tool) => ratio(summary[tool].p90)), ...tail])
 const sumOf = (tool: string) => rows.reduce((sum, row) => sum + (row.runs[tool]?.seconds ?? 0), 0).toFixed(1)
 lines.push([
   'sum',
   String(rows.reduce((sum, row) => sum + row.mutants, 0)),
+  ...(values.warm ? [rows.reduce((sum, row) => sum + (row.warmup?.seconds ?? 0), 0).toFixed(1), ''] : []),
   ...shown.map(sumOf),
   ...others.map((tool) => ratio(summary[tool].ofSums)),
   ...(values.truth ? shown : others).map((tool) => String(rows.reduce((sum, row) => sum + Number(values.truth ? row.runs[tool]?.truth?.wrong ?? 0 : row.runs[tool]?.differences ?? 0), 0))),
@@ -323,6 +355,9 @@ const table = [
   ...lines.map((line) => line.map((cell, column) => (column === 0 ? cell.padEnd(widths[column]) : cell.padStart(widths[column]))).join('  ')),
   '',
   `Ratios are of the commits where both runs exited with 0 (${others.map((tool) => `${tool} ${summary[tool].commits}`).join(', ')}); the sum's is of their seconds; * exited otherwise.`,
+  ...(values.warm
+    ? [`warm-up: the run at the commit's parent that filled the cache ${warmTool} reads, not counted in any ratio; round 1: the test files it ran of those related, "all" where not limited.`]
+    : []),
   values.truth
     ? 'wrong: verdicts the suite disagrees with, a Led mutant counted as detected and an Unconfirmed one as survived.'
     : `differ: mutants whose verdict differs from ${reference}'s, a Led mutant counted as detected and an Unconfirmed one as survived.`,

@@ -27,7 +27,9 @@ for each one whether the suite detects it.
   --project <name>        the Vitest project to run, repeatable
   --report <file>         write the result as JSON
   --elements <file>       write it for mutation-testing-elements: a page for a name ending in .html, JSON otherwise
-  --incremental           reuse the last run's results for test files nothing they load has changed in
+  --incremental           reuse the last run's results for test files nothing they load has changed in;
+                          with --changed and --fast, and a last run made at the ref, the first round also
+                          leaves out the test files whose tests reached no changed function in it
   --static                also run mutants in code that only runs while a module loads
   --confirm <n>           let a mutant go once it has passed the n test files nearest to it, and report it
                           as unconfirmed, not as survived, where others reach it (default: all of them)
@@ -49,13 +51,17 @@ for each one whether the suite detects it.
   --help, --version
 
 The exit code is 1 when a test file had to be given up on, and its mutants are left pending,
-when no test ran at all, when files under version control are not as they were before the run,
+when no test ran at all (but where the last run had none reach the changed code), when files
+under version control are not as they were before the run,
 and when tests removed the temp directory they were given.
 For \`merge\`, when any share's run would have exited with 1.`
 
 /** A run whose exit code is 1, see the usage. */
 const unsoundRun = (result: RunResult) =>
-  result.abandonedFiles.length > 0 || (result.tests === 0 && result.mutants.length > 0) || result.changedFiles.length > 0 || result.removedTempDirs.length > 0
+  result.abandonedFiles.length > 0 || (result.tests === 0 && result.mutants.length > 0 && !ranNoneByChoice(result)) || result.changedFiles.length > 0 || result.removedTempDirs.length > 0
+
+/** The last run's coverage had no test file reach the changed code: not running one is the answer, not a run that found no tests. */
+const ranNoneByChoice = (result: RunResult) => result.selection !== undefined && 'files' in result.selection && result.selection.files === 0
 
 if (process.argv[2] === 'merge') {
   const { values: options, positionals: files } = (() => {
@@ -187,6 +193,7 @@ const result = await run({
   include: values.mutate ?? (values.changed ? [instrumentedGlob] : defaultInclude),
   exclude: [...defaultExclude, ...(values.exclude ?? [])],
   lines: values.changed ? changedLines(root, values.changed) : undefined,
+  changed: values.changed,
   shard,
   filters: positionals,
   projects: values.project ?? [],

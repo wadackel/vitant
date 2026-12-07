@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -172,5 +173,85 @@ describe('a project that keeps transformed modules on disk', () => {
     const fresh = verdicts(['src/words.ts'])
     expect(fresh.some((verdict) => verdict.endsWith(':Killed'))).toBe(true)
     expect(after).toEqual(fresh)
+  }, 180_000)
+})
+
+describe('limiting round 1 of a run over a diff by the last run at the ref', () => {
+  const project = path.join(owner.directory, 'diff')
+  const report = reportPath('diff')
+  const shapes = path.join(project, 'src/shapes.ts')
+  const base = [
+    'export function area(width: number, height: number): number {',
+    "  if (width < 0 || height < 0) throw new Error('negative')",
+    '  return width * height',
+    '}',
+    '',
+    'export function perimeter(width: number, height: number): number {',
+    '  return 2 * (width + height)',
+    '}',
+    '',
+    'export function unused(value: number): number {',
+    '  return value + 1',
+    '}',
+    '',
+  ].join('\n')
+  const git = (...args: string[]) => childProcess.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: project, encoding: 'utf8' })
+  const run = (args: string[]) => {
+    const cli = tool(['--root', project, '--fast', '--report', report, ...args])
+    expect(cli.status, cli.stderr.slice(-2000)).toBe(0)
+    const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
+    return { log: cli.stderr, result, verdicts: result.mutants.map((m) => `${m.location.start.line}:${m.mutator}:${m.replacement}:${m.status}`) }
+  }
+  /** A run with the cache made at HEAD, and one with none, over the same diff. */
+  const both = (source: string) => {
+    fs.writeFileSync(shapes, base)
+    run(['--incremental'])
+    fs.writeFileSync(shapes, source)
+    const limited = run(['--incremental', '--changed', 'HEAD'])
+    const plain = run(['--changed', 'HEAD'])
+    expect(limited.verdicts).toEqual(plain.verdicts)
+    expect(limited.verdicts.length).toBeGreaterThan(0)
+    return limited
+  }
+
+  beforeAll(() => {
+    fs.rmSync(project, { recursive: true, force: true })
+    fs.mkdirSync(path.join(project, 'test'), { recursive: true })
+    fs.mkdirSync(path.join(project, 'src'))
+    fs.writeFileSync(path.join(project, '.gitignore'), 'node_modules\n')
+    fs.writeFileSync(path.join(project, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['test/**/*.test.ts'] } })\n")
+    fs.writeFileSync(shapes, base)
+    fs.writeFileSync(
+      path.join(project, 'test/area.test.ts'),
+      "import { expect, it } from 'vitest'\nimport { area } from '../src/shapes'\n\nit('multiplies', () => {\n  expect(area(2, 3)).toBe(6)\n})\n\nit('refuses a negative side', () => {\n  expect(() => area(-1, 1)).toThrow()\n})\n",
+    )
+    fs.writeFileSync(
+      path.join(project, 'test/perimeter.test.ts'),
+      "import { expect, it } from 'vitest'\nimport { perimeter } from '../src/shapes'\n\nit('adds', () => {\n  expect(perimeter(2, 3)).toBe(10)\n})\n",
+    )
+    git('init', '-q')
+    git('add', '-A')
+    git('commit', '-qm', 'base')
+  })
+
+  it('runs only the test files whose tests reached the changed function, with the verdicts of a run that runs them all', () => {
+    const limited = both(base.replace('if (width < 0 ||', 'if (width <= 0 ||'))
+    expect(limited.log).toMatch(/round 1 limited by the last run's coverage to 1 of 2 test file\(s\): 1 whose 2 test\(s\)/)
+    expect(limited.result.testFiles).toBe(1)
+    // The file left out keeps what it reached at the ref for the next run over a diff.
+    const cache = JSON.parse(fs.readFileSync(path.join(project, 'node_modules/.vitant/cache.json'), 'utf8'))
+    expect(Object.keys(cache.files).sort()).toEqual(['test/area.test.ts', 'test/perimeter.test.ts'])
+  }, 180_000)
+
+  it('runs every related file where a mutant is in a function the last run did not see', () => {
+    const limited = both(`${base}export function diagonal(width: number, height: number): number {\n  return Math.sqrt(width * width + height * height)\n}\n`)
+    expect(limited.log).toMatch(/round 1 not limited by the last run's coverage: src\/shapes\.ts:1[34] is in no function/)
+    expect(limited.result.testFiles).toBe(2)
+  }, 180_000)
+
+  it('runs no test file where no test reached the changed function, and leaves its mutants uncovered', () => {
+    const limited = both(base.replace('return value + 1', 'return value + 2'))
+    expect(limited.log).toMatch(/round 1 limited by the last run's coverage to 0 of 2 test file\(s\)/)
+    expect(new Set(limited.result.mutants.map((m) => m.status))).toEqual(new Set(['NoCoverage']))
   }, 180_000)
 })

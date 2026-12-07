@@ -61,7 +61,7 @@ Positional arguments are passed to Vitest as test file filters.
 
 ### In CI
 
-The score never fails the run: there is no threshold option. The exit code is 1 when a test file had to be given up on and its mutants are left pending, when no test ran at all, when files under version control are not as they were before the run, or when tests removed the temp directory they were given. Bad arguments exit with 2. For a pull request check, `--changed <ref>` keeps the run to the lines changed since that git ref, compared with the working tree, so pass the merge base rather than a branch that has moved on. `--incremental` reuses the last run's results for test files that loaded nothing that changed; the results live in `node_modules/.vitant/`, which a fresh runner starts without, so keep that directory in the CI cache.
+The score never fails the run: there is no threshold option. The exit code is 1 when a test file had to be given up on and its mutants are left pending, when no test ran at all (unless the last run's coverage showed that none had to), when files under version control are not as they were before the run, or when tests removed the temp directory they were given. Bad arguments exit with 2. For a pull request check, `--changed <ref>` keeps the run to the lines changed since that git ref, compared with the working tree, so pass the merge base rather than a branch that has moved on. `--incremental` reuses the last run's results for test files that loaded nothing that changed; the results live in `node_modules/.vitant/`, which a fresh runner starts without, so keep that directory in the CI cache.
 
 A run can be split across jobs. `--shard <i>/<n>` mutates only the i-th of n shares of the files, dealt so that each has about as many mutants, and every machine deals the same sources the same way. `vitant merge` makes one report of the shares' reports, and refuses a share left out, given twice or with another count:
 
@@ -85,7 +85,7 @@ Shares are of whole files, so a file with most of the mutants makes its share th
 | `--project <name>` | every project | The Vitest project to run. Repeatable. |
 | `--report <file>` | | Write every mutant with its status as JSON. |
 | `--elements <file>` | | Write the result for [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements): a page for a name ending in `.html`, JSON otherwise. |
-| `--incremental` | off | Reuse the last run's results for test files nothing they load has changed in; a change to comments, layout or types alone is no change. |
+| `--incremental` | off | Reuse the last run's results for test files nothing they load has changed in; a change to comments, layout or types alone is no change. With `--changed <ref>` and `--fast`, over a cache from a run made at the ref, the first round also leaves out the test files whose tests reached no function the diff changes. |
 | `--static` | off | Judge mutants reached only while a module loads. |
 | `--confirm <n>` | every test file that reaches the mutant | Let a mutant go once it has passed the `n` test files nearest to it, and report it as Unconfirmed, not Survived, where others reach it. |
 | `--fast` | off | `--led` and `--confirm 1`, with a lead counted only from a test that failed with its file to itself, and led mutants counted as detected in the score. About 1.5 to 5 times as fast as without it on the benchmark targets. |
