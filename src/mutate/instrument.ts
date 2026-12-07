@@ -22,6 +22,12 @@ export interface Mutant {
   end: number
   loc: { start: Position; end: Position }
   /**
+   * The first and last line of the code its switch covers: while it is on,
+   * no switch of another mutant in there is, and in a block it empties none
+   * of that code runs.
+   */
+  siteLines: [number, number]
+  /**
    * Whether the unmutated run records if this mutant would have changed a
    * value. An untracked mutant counts as changing behaviour wherever it runs.
    */
@@ -694,6 +700,7 @@ export function instrument(
           start: positionAt(lineStarts, mutation.start),
           end: positionAt(lineStarts, mutation.end),
         },
+        siteLines: [positionAt(lineStarts, site.start).line, positionAt(lineStarts, site.end).line],
         tracked: false,
       })
     }
@@ -882,6 +889,16 @@ export function instrument(
   }
 
   const active = `${RUNTIME_GLOBAL}.a`
+  // Several mutants are on at once (`Runtime.q`) where `a` is NaN, which
+  // every range test below lets through, so the table is read only after a
+  // test that already fails with no mutant on or with one mutant elsewhere: a
+  // second test of its own on that path would be paid on every evaluation.
+  // The index is kept only past that test: NaN kept in it is a number
+  // allocated at every evaluation of a run with several mutants on.
+  const onAt = (site: Site, n: number) =>
+    `(${active}-${site.firstMutant})>>>0<${n}&&(${active}===${active}?(__vitant_t=${active}-${site.firstMutant},1):(__vitant_t=${RUNTIME_GLOBAL}.q[${site.id}]-${site.firstMutant})>>>0<${n})`
+  const blockOn = (site: Site) =>
+    `!((${active}-${site.firstMutant})>>>0)&&(${active}===${active}||${RUNTIME_GLOBAL}.q[${site.id}]===${site.firstMutant})`
   const hit = (site: Site) => `${RUNTIME_GLOBAL}.h[${site.id}]=1`
   const reached = `${RUNTIME_GLOBAL}.r=1`
   const differed = `${RUNTIME_GLOBAL}.d=1`
@@ -931,7 +948,7 @@ export function instrument(
     const n = site.mutations.length
     let inner = differingText(n - 1)
     for (let i = n - 2; i >= 0; i--) inner = `__vitant_t===${i}?${differingText(i)}:${inner}`
-    return `((__vitant_t=${active}-${site.firstMutant})>>>0<${n}?(${reached},${inner}):${plain})`
+    return `(${onAt(site, n)}?(${reached},${inner}):${plain})`
   }
 
   const render = (site: Site, range: (from: number, to: number, children: Site[]) => string, original: (site: Site) => string): string => {
@@ -943,12 +960,12 @@ export function instrument(
       // `var x` next to `function x() {}` would no longer be allowed.
       if (site.functionBody) {
         return (
-          `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed};return}${hit(site)};` +
+          `${source.slice(site.start, site.bodyStart)}if(${blockOn(site)}){${reached};${differed};return}${hit(site)};` +
           `${range(site.bodyStart, site.end - 1, site.children)}}`
         )
       }
       return (
-        `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
+        `${source.slice(site.start, site.bodyStart)}if(${blockOn(site)}){${reached};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end - 1, site.children)}}}`
       )
     }
@@ -956,7 +973,7 @@ export function instrument(
       const head = site.children.filter((child) => child.end <= site.bodyStart)
       const body = site.children.filter((child) => child.start >= site.bodyStart)
       return (
-        `${range(site.start, site.bodyStart, head)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
+        `${range(site.start, site.bodyStart, head)}if(${blockOn(site)}){${reached};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end, body)}}`
       )
     }

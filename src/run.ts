@@ -228,6 +228,15 @@ export interface RunResult {
     wholeMs: { passed: number; detected: number }
     /** Worker processes Vitest started. */
     workers: number
+    /**
+     * Runs of a file with several mutants on, see `WholeJob.group`: those
+     * that passed and the mutants they passed for, those that did not, which
+     * said nothing of theirs, and the time each kind took. Counted in
+     * `wholeRuns` as well, and in `wholeMs.passed` where they passed. Absent
+     * from the reports of versions that made none, which `bench/moves.ts`
+     * merges beside these.
+     */
+    groups?: { passed: number; members: number; failed: number; passedMs: number; failedMs: number }
   }
   /**
    * Without a limit on the files a mutant is run against, what `--confirm`
@@ -443,6 +452,19 @@ interface WholeRecord {
    * another. Absent where that was not counted.
    */
   outward?: boolean
+}
+
+/**
+ * Outcome of a run of a whole file with several mutants on, see
+ * `WholeJob.group`. A pass is each one's pass; anything else, `lost` for a
+ * run that ended without a verdict, says nothing of any of them.
+ */
+interface GroupRecord extends Omit<WholeRecord, 'type' | 'verdict'> {
+  type: 'group'
+  /** The job's id, by which the main process finds a run that left no word. */
+  job: number
+  mutants: number[]
+  verdict: WholeRecord['verdict'] | 'lost'
 }
 
 interface WholeState {
@@ -696,6 +718,7 @@ export type SessionRecord = (
   | TestRecord
   | FileRecord
   | WholeRecord
+  | GroupRecord
   | StallRecord
   | EarlyRecord
   | PlainRecord
@@ -890,6 +913,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
    */
   const missedSole = new Map<number, Set<string>>()
   const wholeRecords: (WholeRecord & { at: number })[] = []
+  /** Runs of a mutant with a file, `wholeKey`, that a run with other mutants on did not pass: each is made alone. */
+  const groupFailed = new Set<string>()
   /** Per file, the pairs of unmutated runs asked for, the runs that met their other half, and those of them that failed. */
   const pairs = new Map<string, { asked: number; met: number; failed: number }>()
   const pairFailures: PairRecord[] = []
@@ -1034,14 +1059,22 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       for (const mutant of [...(record.staticMutants ?? []), ...(record.hookMutants ?? [])]) set.add(mutant)
       staticMutants.set(record.file, set)
     }
-    if (record.type === 'whole') {
-      wholeRecords.push(record)
+    if (record.type === 'whole' || (record.type === 'group' && record.verdict !== 'lost')) {
       if (record.ms !== undefined) {
         const took = wholeTook.get(record.file) ?? { ms: 0, runs: 0 }
         took.ms += record.ms
         took.runs++
         wholeTook.set(record.file, took)
       }
+    }
+    if (record.type === 'whole') {
+      wholeRecords.push(record)
+      continue
+    }
+    if (record.type === 'group') {
+      const { job, mutants, type, verdict, ...run } = record
+      if (verdict === 'passed') for (const mutant of mutants) wholeRecords.push({ ...run, type: 'whole', mutant, verdict })
+      else for (const mutant of mutants) groupFailed.add(wholeKey(mutant, record.file))
       continue
     }
     if (record.type !== 'test') continue
@@ -1430,7 +1463,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, groupFailed, order, unwalked, fileWall, led, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1485,6 +1518,34 @@ let watchedReads: readonly (readonly number[] | undefined)[] = []
 let strictQuiet = false
 /** Per such mutant, the same sites where its bindings can be made again, see `Mutant.again`. */
 let watchedAgain: readonly (number[] | undefined)[] = []
+/** Per mutant, the first and last line of the code its switch covers, see `Mutant.siteLines`. */
+let mutantLines: readonly [number, number][] = []
+
+/** The most mutants one run of a file has on together, see `WholeJob.group`. */
+const GROUP_SIZE = 8
+/** How many lines apart two mutants of one source file in such a run are at the least. */
+const GROUP_LINES = 5
+
+/**
+ * Deals runs of one file, each of one mutant, into groups to be made as one
+ * run each, in the order given: each goes to the first group that has room
+ * and no mutant of the same source whose switch covers a line within
+ * `GROUP_LINES` of its own (`Mutant.siteLines`). A mutant whose switch
+ * covers another's turns the other off, and two close together are where
+ * one most likely keeps the other's code from running or undoes what it
+ * changed: the run would pass for a mutant whose own run fails.
+ */
+export function confirmGroups(runs: readonly { mutant: number; source: number; lines: readonly [number, number] }[], size = GROUP_SIZE): number[][] {
+  const groups: (typeof runs)[number][][] = []
+  const near = (a: (typeof runs)[number], b: (typeof runs)[number]) =>
+    a.source === b.source && a.lines[0] <= b.lines[1] + GROUP_LINES && b.lines[0] <= a.lines[1] + GROUP_LINES
+  for (const run of runs) {
+    const group = groups.find((members) => members.length < size && !members.some((member) => near(member, run)))
+    if (group) group.push(run)
+    else groups.push([run])
+  }
+  return groups.map((members) => members.map((member) => member.mutant))
+}
 /**
  * Whether a mutant a test failed with while trying it, and passed again
  * without, is left at that: no run of a whole file confirms it, and it is
@@ -1964,42 +2025,8 @@ function planPhase(
     if (!range) moduleSites.set(sourceOf[mutant], [siteOf[mutant], siteOf[mutant] + 1])
     else range[1] = Math.max(range[1], siteOf[mutant] + 1)
   }
-  const wholeJob = (mutant: number, file: string, confirm: boolean, quiet = false) => {
-    // Only while the lead is all there is: a mutant whose runs of a file failed
-    // without settling anything is pending again, and the run that settles it
-    // is what keeps it from being called survived.
-    if (takeLeads && status.led.has(mutant) && (state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT)) return
-    if (fastLeads && retryAlone.has(mutant)) return
-    const already = planned.get(wholeKey(mutant, file))
-    if (already) {
-      already.confirm ||= confirm
-      return
-    }
-    // A run stopped for its memory is made again with the machine's memory
-    // to hold, which only a run with nothing else running may have.
-    if (!quiet && status.roomy.has(wholeKey(mutant, file))) {
-      // With `--led` no such run is made, as below: the mutant is to be left
-      // open, where with nothing found it was reported as survived.
-      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
-      else quietJobs.push([mutant, file])
-      return
-    }
-    const entry = status.whole.get(wholeKey(mutant, file))
-    // Unless a test of the file has given a lead that no run so far knew of: a run that goes on to it comes first.
-    const unknown =
-      entry?.knowing === 0 && [...(status.witnesses.get(mutant) ?? [])].some((id) => status.tests.get(id)?.file === file)
-    if (!quiet && !unknown && entry && entry.passed === 0 && entry.repeated === 0 && entry.failed + entry.timedOut + entry.died > 0) {
-      // With `--led` the run made with nothing else running is left out like the run a lead would get: in rea's
-      // `ReverseEngineeringService.ts` it was a round of its own for two mutants that a run had stopped hanging.
-      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
-      else quietJobs.push([mutant, file])
-      return
-    }
-    // The runs of a file that is run one process at a time stand in one
-    // line, and what the round learns of its tests, that one fails by
-    // itself for one, the runs still in the line do not: in h3 a thousand
-    // of them waited five seconds each for a test that was to be left out.
-    if (status.exclusive.has(file) && (plan.whole[file]?.length ?? 0) >= 24) return
+  /** The run of a mutant with a file as `wholeJob` would plan it. */
+  const jobFor = (mutant: number, file: string, { confirm, quiet, entry }: { confirm: boolean; quiet: boolean; entry: WholeState | undefined }): WholeJob => {
     const hung = entry !== undefined && entry.timedOut + entry.died > 0
     // A binding the file reads in its tests alone can be made again in a copy
     // made after it loaded, where its value was made with the mutant off. Not
@@ -2032,7 +2059,7 @@ function planPhase(
       ((status.sharing.has(file) && !later) ||
         !status.staticSites.has(file) ||
         status.staticSites.get(file)!.has(siteOf[mutant]))
-    ;(plan.whole[file] ??= []).push({
+    return {
       id: jobs++,
       mutant,
       ignore: failing.get(file) ?? [],
@@ -2088,18 +2115,28 @@ function planPhase(
         outgrown.has(file) ||
         hung ||
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
-    })
-    const job = plan.whole[file].at(-1)!
+    }
+  }
+  /** One run of a file with the mutants of `runs` on together, copied at the earliest point any of theirs would be. */
+  const groupJob = (runs: WholeJob[], file: string): WholeJob => {
+    const order = status.order.get(file) ?? []
+    const at = (job: WholeJob) => (job.before === undefined ? -1 : order.indexOf(job.before))
+    const first = runs.reduce((earliest, job) => (at(job) < at(earliest) ? job : earliest))
+    return { ...runs[0], id: jobs++, before: first.before, group: runs.map(({ mutant, site }) => ({ mutant, site })) }
+  }
+  /** Puts a run in the plan of its file. */
+  const place = (job: WholeJob, file: string) => {
+    ;(plan.whole[file] ??= []).push(job)
     if (job.loading && status.unpaused.has(file)) {
       job.from = status.fitBegins.get(file)
-      job.module = moduleSites.get(sourceOf[mutant])
+      job.module = moduleSites.get(sourceOf[job.mutant])
     }
-    planned.set(wholeKey(mutant, file), job)
-    const by = early ? 'copied before load' : 'copied after load'
+    for (const { mutant } of job.group ?? [job]) planned.set(wholeKey(mutant, file), job)
+    const by = job.early ? 'copied before load' : 'copied after load'
     if (cloning && !job.plain && status.lost.has(file) && !status.controls.has(`${by}\n${file}`) && !controlled.has(`${by}\n${file}`)) {
       controlled.add(`${by}\n${file}`)
       // First in the list, so that the worker that takes the file's jobs makes this run before theirs.
-      plan.whole[file].unshift({ ...job, id: jobs++, mutant: -1, control: true, confirm: true, witnesses: [], site: -1, stalled: false })
+      plan.whole[file].unshift({ ...job, id: jobs++, mutant: -1, control: true, confirm: true, witnesses: [], site: -1, stalled: false, group: undefined })
     }
     addWork(file, 0, 0, 1)
     // What a run of the file takes with a mutant on is not what its tests
@@ -2109,6 +2146,45 @@ function planPhase(
     // after another. Where runs have been made, what they took counts.
     const took = status.wholeTook.get(file)
     workByFile.get(file)!.wholeMs = Math.max(testMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
+  }
+  const wholeJob = (mutant: number, file: string, confirm: boolean, quiet = false) => {
+    // Only while the lead is all there is: a mutant whose runs of a file failed
+    // without settling anything is pending again, and the run that settles it
+    // is what keeps it from being called survived.
+    if (takeLeads && status.led.has(mutant) && (state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT)) return
+    if (fastLeads && retryAlone.has(mutant)) return
+    const already = planned.get(wholeKey(mutant, file))
+    if (already) {
+      already.confirm ||= confirm
+      return
+    }
+    // A run stopped for its memory is made again with the machine's memory
+    // to hold, which only a run with nothing else running may have.
+    if (!quiet && status.roomy.has(wholeKey(mutant, file))) {
+      // With `--led` no such run is made, as below: the mutant is to be left
+      // open, where with nothing found it was reported as survived.
+      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
+      else quietJobs.push([mutant, file])
+      return
+    }
+    const entry = status.whole.get(wholeKey(mutant, file))
+    // Unless a test of the file has given a lead that no run so far knew of: a run that goes on to it comes first.
+    const unknown =
+      entry?.knowing === 0 && [...(status.witnesses.get(mutant) ?? [])].some((id) => status.tests.get(id)?.file === file)
+    if (!quiet && !unknown && entry && entry.passed === 0 && entry.repeated === 0 && entry.failed + entry.timedOut + entry.died > 0) {
+      // With `--led` the run made with nothing else running is left out like the run a lead would get: in rea's
+      // `ReverseEngineeringService.ts` it was a round of its own for two mutants that a run had stopped hanging.
+      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
+      else quietJobs.push([mutant, file])
+      return
+    }
+    // The runs of a file that is run one process at a time stand in one
+    // line, and what the round learns of its tests, that one fails by
+    // itself for one, the runs still in the line do not: in h3 a thousand
+    // of them waited five seconds each for a test that was to be left out.
+    if (status.exclusive.has(file) && (plan.whole[file]?.length ?? 0) >= 24) return
+    const job = jobFor(mutant, file, { confirm, quiet, entry })
+    place(job, file)
   }
   if (workByFile.size === 0) {
     const covering = new Map<number, Set<string>>()
@@ -2183,6 +2259,35 @@ function planPhase(
     }
     unconfirmed.clear()
     const { unsure } = status
+    /** Per file, the runs of `--confirm` that may be made together, see `WholeJob.group`. */
+    const confirming = new Map<string, WholeJob[]>()
+    /**
+     * The run of a mutant with a file, where it may be made with others on:
+     * the file's first, of a mutant no test has failed or stopped with, that
+     * runs nothing while a module loads and is copied where its own run would be.
+     */
+    const groupable = (mutant: number, file: string): WholeJob | undefined => {
+      const key = wholeKey(mutant, file)
+      if (
+        confirmFiles === Infinity ||
+        state[mutant] !== MUTANT_PENDING ||
+        status.stopped.has(mutant) ||
+        status.suspects.has(mutant) ||
+        status.blocked.has(mutant) ||
+        status.whole.has(key) ||
+        status.plain.has(key) ||
+        status.roomy.has(key) ||
+        status.groupFailed.has(key) ||
+        planned.has(key) ||
+        watchedReads[mutant] !== undefined ||
+        (takeLeads && status.led.has(mutant)) ||
+        (fastLeads && retryAlone.has(mutant))
+      ) {
+        return undefined
+      }
+      const job = jobFor(mutant, file, { confirm: false, quiet: false, entry: undefined })
+      return job.early || job.loading || job.again || job.plain || job.stalled || job.roomy || job.witnesses?.length ? undefined : job
+    }
     for (let mutant = 0; mutant < state.length; mutant++) {
       // Code no test reaches is reported as such and not run.
       if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) continue
@@ -2229,7 +2334,19 @@ function planPhase(
       const wave = cloning ? (done > 0 ? open.length : 4) : Math.max(1, done)
       const likely = done === 0 && open.length > 0 && familiarity(open[0], source) > 0
       const batch = suspect.length > 0 ? suspect : (rarelyFails && !likely) || confirmFiles !== Infinity ? open : open.slice(0, wave)
-      for (const file of batch) wholeJob(mutant, file, false)
+      for (const file of batch) {
+        const job = groupable(mutant, file)
+        if (job) confirming.set(file, [...(confirming.get(file) ?? []), job])
+        else wholeJob(mutant, file, false)
+      }
+    }
+    for (const [file, jobs] of confirming) {
+      const byMutant = new Map(jobs.map((job) => [job.mutant, job]))
+      for (const members of confirmGroups(jobs.map((job) => ({ mutant: job.mutant, source: sourceOf[job.mutant], lines: mutantLines[job.mutant] })))) {
+        if (status.exclusive.has(file) && (plan.whole[file]?.length ?? 0) >= 24) break
+        const runs = members.map((mutant) => byMutant.get(mutant)!)
+        place(runs.length === 1 ? runs[0] : groupJob(runs, file), file)
+      }
     }
   }
   // Confirming every file that gave a lead repeats a mutant's detection;
@@ -2778,6 +2895,8 @@ export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<num
   for (const tried of status.triedSole.values()) count += tried.size
   for (const missed of status.missedSole.values()) count += missed.size
   for (const asked of status.alternatives.values()) count += asked.size
+  // A run of several mutants that did not pass plans each of them alone.
+  count += status.groupFailed.size
   let marked = 0
   for (let mutant = 0; mutant < state.length; mutant++) if (state[mutant] !== MUTANT_PENDING) marked++
   // Withdrawing provisional detections can cancel an equal number of
@@ -2787,7 +2906,7 @@ export function headway(status: ReturnType<typeof inspect>, state: ArrayLike<num
 
 /** What a run of a whole file is for, in a word. */
 function jobKind(job: WholeJob): string {
-  return job.calm ? 'calm' : job.trial !== undefined ? 'trial' : job.control ? 'control' : job.pair ? 'pair' : job.quiet ? 'quiet' : job.exclusive ? 'exclusive' : job.plain ? 'plain' : 'whole'
+  return job.calm ? 'calm' : job.trial !== undefined ? 'trial' : job.control ? 'control' : job.pair ? 'pair' : job.quiet ? 'quiet' : job.group ? 'group' : job.exclusive ? 'exclusive' : job.plain ? 'plain' : 'whole'
 }
 
 /**
@@ -2841,6 +2960,10 @@ export function stalledRound(
     if (job.trial !== undefined) {
       if (job.mutant < 0) return { ...of, ended: verdict(take((record): record is ApartRecord & { at: number } => record.type === 'apart' && record.test === job.trial)) }
       return { ...of, ended: tried(job.trial, job.mutant) }
+    }
+    if (job.group) {
+      const group = take((record): record is GroupRecord & { at: number } => record.type === 'group' && record.job === job.id)
+      return { ...of, mutants: job.group.map((member) => member.mutant), ended: group?.verdict === 'lost' ? 'left no verdict' : verdict(group) }
     }
     const whole = take((record): record is WholeRecord & { at: number } => record.type === 'whole' && record.mutant === job.mutant)
     if (whole) return { ...of, ended: whole.died ? 'its worker died' : verdict(whole) }
@@ -2942,6 +3065,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const generateMs = performance.now() - startedAt
   watchedReads = generated.mutants.map((mutant) => mutant.reads)
   watchedAgain = generated.mutants.map((mutant) => mutant.again)
+  mutantLines = generated.mutants.map((mutant) => mutant.siteLines)
   options.log(
     `${generated.mutants.length} mutants in ${generated.files.size} files (${Math.round(generateMs)} ms)`,
   )
@@ -3325,6 +3449,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       generated = generate({ ...options, leave })
       watchedReads = generated.mutants.map((mutant) => mutant.reads)
       watchedAgain = generated.mutants.map((mutant) => mutant.again)
+      mutantLines = generated.mutants.map((mutant) => mutant.siteLines)
       writeMutants(sessionDir, generated, config)
       runtimeBinding.set(createRuntime(generated.siteMutants.length, generated.mutants.length))
       if (options.incremental) {
@@ -3396,6 +3521,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     let leading = 0
     /** The whole-file runs of the round in flight, with how many records each pair had before it. */
     let planned: { id: number; mutant: number; file: string; had: number; plain: boolean; roomy: boolean; alone: boolean; quiet: boolean; knew: boolean }[] = []
+    let plannedGroups: { id: number; file: string; mutant: number; mutants: number[] }[] = []
     let plannedAt = 0
     let stalled = 0
     /** The plans of the last rounds, for saying what a file given up on had been given to do. */
@@ -3571,6 +3697,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
               : { type: 'plain', file, mutant },
         ),
         ...unreached.map(({ mutant, file }) => ({ type: 'plain', file, mutant })),
+        // A run of several mutants that was taken on and left no word says nothing of any of them, see `WholeJob.group`.
+        ...plannedGroups
+          .filter(({ id }) => !recent.some((record) => record.type === 'group' && record.job === id) && fs.existsSync(path.join(paths.claims, `whole.${id}`)))
+          .map(({ id, file, mutant, mutants }) => ({ type: 'group', job: id, file, mutant, mutants, verdict: 'lost' })),
         ...[...new Set(unreached.map((job) => job.file))].map((file) => ({ type: 'unhanded', file })),
         ...died.map((mutant) => ({ type: 'died', mutant })),
       ].map((record) => JSON.stringify({ ...record, at: Date.now() }))
@@ -3653,8 +3783,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
         fs.appendFileSync(path.join(paths.results, 'main.jsonl'), `${lines.join('\n')}\n`)
       }
       plannedAt = Date.now()
+      plannedGroups = Object.entries(next.plan.whole).flatMap(([file, jobs]) =>
+        jobs.flatMap((job) => (job.group ? [{ id: job.id, file, mutant: job.mutant, mutants: job.group.map((member) => member.mutant) }] : [])),
+      )
       planned = Object.entries(next.plan.whole).flatMap(([file, jobs]) =>
-        jobs.filter((job) => !job.control && job.trial === undefined).map(({ id, mutant, plain, roomy, exclusive, quiet, witnesses }) => ({
+        jobs.filter((job) => !job.control && job.trial === undefined && !job.group).map(({ id, mutant, plain, roomy, exclusive, quiet, witnesses }) => ({
           id,
           mutant,
           file,
@@ -4010,11 +4143,23 @@ export async function run(options: RunOptions): Promise<RunResult> {
     Pending: 0,
   }
   const wholeRuns: WholeRuns = { started: 0, 'copied before load': 0, 'copied while loading': 0, 'copied after load': 0, 'copied before a test': 0, lost: 0 }
-  const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0 }
+  const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0, groups: { passed: 0, members: 0, failed: 0, passedMs: 0, failedMs: 0 } }
   for (const record of records) {
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
       work.wholeMs[record.verdict === 'passed' ? 'passed' : 'detected'] += record.ms ?? 0
+    } else if (record.type === 'group') {
+      if (record.verdict === 'lost') wholeRuns.lost++
+      else if (record.by) wholeRuns[record.by]++
+      if (record.verdict === 'passed') {
+        work.groups.passed++
+        work.groups.members += record.mutants.length
+        work.groups.passedMs += record.ms ?? 0
+        work.wholeMs.passed += record.ms ?? 0
+      } else {
+        work.groups.failed++
+        work.groups.failedMs += record.ms ?? 0
+      }
     } else if (record.type === 'plain' && !record.memory) wholeRuns.lost++
     else if (record.type === 'test') {
       work.trials += record.attempts
@@ -4024,6 +4169,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   work.trialCpuMs = Math.round(work.trialCpuMs)
   work.wholeMs.passed = Math.round(work.wholeMs.passed)
   work.wholeMs.detected = Math.round(work.wholeMs.detected)
+  work.groups.passedMs = Math.round(work.groups.passedMs)
+  work.groups.failedMs = Math.round(work.groups.failedMs)
   let nearest: RunResult['nearest']
   if (confirmFiles === Infinity) {
     const places = Math.max(0, ...[...nearestFiles.values()].map((files) => files.length))

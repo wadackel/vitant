@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { besideLeft, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { besideLeft, confirmGroups, headway, inspect, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -390,5 +390,69 @@ describe('with --fast, a mutant a worker was stopped on while a test tried it', 
 
   it('is held back as before where the stop said nothing of the mutant', () => {
     expect(besideLeft(inspect([...records, stop({ cold: true })]), 0)).toEqual(['looped'])
+  })
+})
+
+describe('runs of a file that --confirm makes with several mutants on', () => {
+  const run = (mutant: number, source: number, lines: [number, number]) => ({ mutant, source, lines })
+
+  it('take mutants of other sources, and of the same source far enough apart, up to eight a run', () => {
+    const runs = Array.from({ length: 10 }, (_, i) => run(i, i % 2, [i * 20, i * 20 + 3]))
+    expect(confirmGroups(runs)).toEqual([[0, 1, 2, 3, 4, 5, 6, 7], [8, 9]])
+  })
+
+  it('keep apart two mutants whose switches cover lines within five of each other', () => {
+    expect(confirmGroups([run(0, 0, [10, 12]), run(1, 0, [17, 17]), run(2, 0, [18, 18])])).toEqual([[0, 2], [1]])
+  })
+
+  it('keep apart a mutant whose switch covers another, however far apart their own lines', () => {
+    expect(confirmGroups([run(0, 0, [10, 90]), run(1, 0, [50, 50]), run(2, 1, [50, 50])])).toEqual([[0, 2], [1]])
+  })
+
+  it('deal each run to the first group it fits, so that the groups do not depend on anything but the order given', () => {
+    const runs = [run(0, 0, [1, 1]), run(1, 0, [3, 3]), run(2, 0, [5, 5]), run(3, 0, [20, 20])]
+    expect(confirmGroups(runs)).toEqual([[0, 3], [1], [2]])
+    expect(confirmGroups(runs)).toEqual(confirmGroups(runs.map((each) => ({ ...each }))))
+  })
+})
+
+describe('a run of a file with several mutants on', () => {
+  const file = '/project/group.test.ts'
+  const base: SessionRecord[] = [
+    { type: 'file', file, tests: ['a', 'b'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(file, 'a'),
+    probe(file, 'b'),
+  ]
+  const group = (verdict: string, more: object = {}) =>
+    ({ type: 'group', job: 7, file, mutant: 3, mutants: [3, 5, 9], verdict, by: 'copied after load', ms: 40, at: 2, ...more }) as SessionRecord
+
+  it('counts a pass as a pass of the file for each of its mutants', () => {
+    const status = inspect([...base, group('passed')])
+    for (const mutant of [3, 5, 9]) expect(status.whole.get(`${mutant}\n${file}`)).toMatchObject({ runs: 1, passed: 1, failed: 0 })
+    expect(status.wholeTook.get(file)).toEqual({ ms: 40, runs: 1 })
+    expect(status.groupFailed.size).toBe(0)
+  })
+
+  it('concludes nothing for any of its mutants from a failure, a timeout or a run that left no verdict', () => {
+    for (const ended of [group('failed', { test: 'a', tests: ['a'] }), group('timeout', { test: 'b', tests: ['b'] }), group('lost')]) {
+      // Twice, and once with nothing else running: as two such runs of one mutant would settle it.
+      const status = inspect([...base, ended, { ...ended, quiet: true, alone: true, at: 3 } as SessionRecord])
+      for (const mutant of [3, 5, 9]) {
+        expect(status.whole.has(`${mutant}\n${file}`)).toBe(false)
+        expect(status.detected.has(mutant)).toBe(false)
+        expect(status.groupFailed.has(`${mutant}\n${file}`)).toBe(true)
+      }
+      expect(status.flaky.size).toBe(0)
+      expect(status.exclusive.size).toBe(0)
+      expect(status.evidence.size).toBe(0)
+    }
+  })
+
+  it("leaves what a mutant's own runs of the file say as they say it", () => {
+    const own = { type: 'whole', file, mutant: 5, verdict: 'failed', test: 'a', tests: ['a'], by: 'copied after load', at: 4 } as SessionRecord
+    const status = inspect([...base, group('failed', { test: 'a', tests: ['a'] }), own, { ...own, quiet: true, alone: true, at: 5 } as SessionRecord])
+    expect(status.whole.get(`5\n${file}`)).toMatchObject({ runs: 2, failed: 2 })
+    expect(status.detected.get(5)).toBe(1)
+    expect(status.detected.has(3)).toBe(false)
   })
 })

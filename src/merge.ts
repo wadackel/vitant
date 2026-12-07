@@ -95,6 +95,17 @@ export function mergeReports(reports: RunResult[]): RunResult {
         detected: sum(reports.map((report) => report.work.wholeMs.detected)),
       },
       workers: sum(reports.map((report) => report.work.workers)),
+      ...(reports.some((report) => report.work.groups)
+        ? {
+            groups: {
+              passed: sum(reports.map((report) => report.work.groups?.passed ?? 0)),
+              members: sum(reports.map((report) => report.work.groups?.members ?? 0)),
+              failed: sum(reports.map((report) => report.work.groups?.failed ?? 0)),
+              passedMs: sum(reports.map((report) => report.work.groups?.passedMs ?? 0)),
+              failedMs: sum(reports.map((report) => report.work.groups?.failedMs ?? 0)),
+            },
+          }
+        : {}),
     },
     nearest,
     unplaced: sum(reports.map((report) => report.unplaced)),

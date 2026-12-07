@@ -285,6 +285,13 @@ console.log(
       `${started} in workers started for them` +
       (lost > 0 ? `; ${lost} copies ended without a verdict and were run again` : ''),
   )
+  const { groups } = result.work
+  if (groups && groups.passed + groups.failed > 0) {
+    console.log(
+      `of those, ${groups.passed + groups.failed} with several mutants on: ${groups.passed} passed for ${groups.members} mutants, ` +
+        `${groups.failed} did not and had each of theirs run alone`,
+    )
+  }
 }
 if (result.nearest) {
   const { detected: found, ms } = result.nearest

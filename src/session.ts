@@ -226,6 +226,13 @@ export interface WholeJob {
   plain: boolean
   /** It gets the machine's memory to hold, in a worker started for it: a copy was stopped in this run for the memory it held, or it is the run made with nothing else running of a mutant whose run of the file timed out or died. */
   roomy?: boolean
+  /**
+   * Mutants on together, each at a site of its own, `mutant` the first of
+   * them: runs that `--confirm` makes of files whose tests passed with each
+   * while trying it. A pass counts for each as its own run passing would;
+   * anything else says nothing of any of them, and each is run alone.
+   */
+  group?: { mutant: number; site: number }[]
 }
 
 export interface PlannedTest {
@@ -239,8 +246,10 @@ export interface PlannedTest {
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */
 export interface Runtime {
-  /** Active mutant id, or -1. */
+  /** Active mutant id, or -1; NaN where the mutants of `q` are on together. */
   a: number
+  /** Per site, the mutant on there while `a` is NaN, or -1: see `WholeJob.group`. */
+  q: Int32Array
   /** One byte per site, set when the site's original code is evaluated. */
   h: Uint8Array
   /** One byte per mutant, set when a probe saw the mutant would have changed a value. */
@@ -395,6 +404,7 @@ export interface HookObserver {
 export function createRuntime(siteCount: number, mutantCount: number): Runtime {
   const runtime: Runtime = {
     a: -1,
+    q: new Int32Array(siteCount).fill(-1),
     h: new Uint8Array(siteCount),
     i: new Uint8Array(mutantCount),
     b: new Int32Array(siteCount),

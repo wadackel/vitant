@@ -342,6 +342,21 @@ function writeState(mutant: number, value: number): void {
  */
 const failedMark = (mutant: number): string => path.join(paths.claims, `failed.${mutant}`)
 
+/** The mutants a run of a whole file has on. */
+const membersOf = (job: WholeJob): number[] => job.group?.map((member) => member.mutant) ?? [job.mutant]
+/** The sites whose code having run says the run cannot be copied from here, see `WholeJob.before`. */
+const sitesOf = (job: WholeJob): number[] => job.group?.map((member) => member.site) ?? [job.site]
+
+/**
+ * What a run of a whole file says, as a record of it: a run of several
+ * mutants is a record of its own, which nothing that reads the runs of one
+ * mutant takes for one of them.
+ */
+function wholeRecord(job: WholeJob, fields: Record<string, unknown>): Record<string, unknown> {
+  if (!job.group) return { type: 'whole', mutant: job.mutant, ...fields }
+  return { ...fields, type: 'group', job: job.id, mutant: job.mutant, mutants: membersOf(job) }
+}
+
 function markFailed(mutant: number): void {
   if (mutant < 0) return
   try {
@@ -2223,10 +2238,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
 
     private open(job: WholeJob): boolean {
       if (job.control || job.trial !== undefined) return true
-      const state = readState(job.mutant)
       // A run asked for by name is made whatever a test has since written of the mutant.
       if (job.confirm === true || job.quiet === true) return true
-      return (state === MUTANT_PENDING || state === MUTANT_STALLED) && !fs.existsSync(failedMark(job.mutant))
+      return membersOf(job).every((mutant) => {
+        const state = readState(mutant)
+        return (state === MUTANT_PENDING || state === MUTANT_STALLED) && !fs.existsSync(failedMark(mutant))
+      })
     }
 
     /**
@@ -2241,14 +2258,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // What the wait for the main process let run may have reached the
       // mutant's code since it was looked at, and a copy from here would
       // have had it off for that.
-      if (!beforeLoad && job.trial === undefined && (job.again ?? [job.site]).some((site) => runtime.h[site] === 1)) {
-        emit({ type: 'early', file: this.wholeFile, site: job.site, mutant: job.mutant })
+      const ran = beforeLoad || job.trial !== undefined ? undefined : (job.again ?? sitesOf(job)).find((site) => runtime.h[site] === 1)
+      if (ran !== undefined) {
+        emit({ type: 'early', file: this.wholeFile, site: job.group ? ran : job.site, ...(job.group ? {} : { mutant: job.mutant }) })
         return false
       }
       // So may it have started a thread, the end of a read the file began.
       if (!beforeLoad && threadsStarted(this.threadsBeforeLoad)) {
         // A test's one run is no run of the main process's plan, and its mutant would withdraw one that is.
-        emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], threads: true, ...(job.trial === undefined ? { mutant: job.mutant } : {}) })
+        emit({ type: 'early', file: this.wholeFile, site: -1, held: [...activeResources()], threads: true, ...(job.trial === undefined && !job.group ? { mutant: job.mutant } : {}) })
         // A test that was to have its one run in such a copy has had its turn, as where the file shares what it holds.
         if (job.trial !== undefined) untold(job, this.wholeFile!)
         this.threaded = true
@@ -2316,7 +2334,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         pid = cloner!.fork(forkLock, room)
       } catch {
         // No copy could be made; a worker started for the job makes the run.
-        emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant })
+        emit(job.group ? wholeRecord(job, { file: this.wholeFile, verdict: 'lost' }) : { type: 'plain', file: this.wholeFile, mutant: job.mutant })
         return false
       }
       if (pid === 0) {
@@ -2358,20 +2376,22 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (ended !== cloner!.Ended.Done) emit({ type: 'control', file: this.wholeFile, verdict: 'failed', by })
       } else if (ended === cloner!.Ended.Blocked) {
         const state = readState(job.mutant)
-        if (state === MUTANT_PENDING || state === MUTANT_STALLED) writeState(job.mutant, MUTANT_TIMEOUT)
+        if (!job.group && (state === MUTANT_PENDING || state === MUTANT_STALLED)) writeState(job.mutant, MUTANT_TIMEOUT)
         const test = stoppedIn()
-        emit({
-          type: 'whole',
-          file: this.wholeFile,
-          mutant: job.mutant,
-          verdict: 'timeout',
-          ...(test ? { test, tests: [test] } : {}),
-          knew: (job.witnesses?.length ?? 0) > 0,
-          alone: job.exclusive || job.quiet,
-          quiet: job.quiet,
-          by,
-          ms: preciseNow() - copiedAt,
-        })
+        emit(
+          wholeRecord(job, {
+            file: this.wholeFile,
+            verdict: 'timeout',
+            ...(test ? { test, tests: [test] } : {}),
+            knew: (job.witnesses?.length ?? 0) > 0,
+            alone: job.exclusive || job.quiet,
+            quiet: job.quiet,
+            by,
+            ms: preciseNow() - copiedAt,
+          }),
+        )
+      } else if (job.group && ended !== cloner!.Ended.Done) {
+        emit(wholeRecord(job, { file: this.wholeFile, verdict: 'lost', by, ms: preciseNow() - copiedAt }))
       } else if (ended === cloner!.Ended.Memory) {
         // The suite sets no limit on memory: a run that holds this much and
         // then ends passes there. It is made again alone, with the machine's memory to hold.
@@ -2468,14 +2488,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           emit({ type: 'walk', file: this.wholeFile, why })
           this.walking = new Map()
         } else {
-          for (const job of jobs) emit({ type: 'walk', file: this.wholeFile, mutant: job.mutant, why, held })
+          for (const job of jobs) for (const mutant of membersOf(job)) emit({ type: 'walk', file: this.wholeFile, mutant, why, held })
         }
         return false
       }
       freeze()
       for (const job of jobs) {
-        if (runtime.h[job.site] === 1) {
-          emit({ type: 'walk', file: this.wholeFile, mutant: job.mutant, why: 'ran' })
+        const ran = (job.group ?? [job]).filter((member) => runtime.h[member.site] === 1)
+        if (ran.length > 0) {
+          for (const { mutant } of ran) emit({ type: 'walk', file: this.wholeFile, mutant, why: 'ran' })
           continue
         }
         if (!this.open(job) || !claim(`whole.${job.id}`)) continue
@@ -2704,7 +2725,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeOutside = false
       this.wholeStartedAt = preciseNow()
       // A mutant that is only to be on for one test comes on at that test.
-      runtime.a = job.control || job.trial !== undefined ? NO_MUTANT : job.mutant
+      runtime.a = job.control || job.trial !== undefined ? NO_MUTANT : job.group ? NaN : job.mutant
+      for (const { mutant, site } of job.group ?? []) runtime.q[site] = mutant
       runtime.d = 0
       // A module the file has not loaded yet makes the value as it loads, with the mutant on.
       if (!beforeLoad) for (const site of job.again ?? []) for (const remake of runtime.e[site] ?? []) remake()
@@ -2717,7 +2739,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       runtime.t = false
       runtime.l = job.fileLoops * config.loopFactor + config.loopSlack
       heartbeat()
-      beatMutant[0] = job.mutant
+      // A stop is no verdict on any one of a group's mutants.
+      beatMutant[0] = job.group ? -1 : job.mutant
       beatMutant[1] = 1
       noteTest()
       // No stretch of the run can take longer than the whole file does. A
@@ -2817,7 +2840,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // A binding that is to be made again was read while this process
           // loaded the file, after all: what read it had the value made with
           // the mutant off.
-          const read = job.again ? job.again.find((site) => runtime.h[site] === 1) : job.trial === undefined && runtime.h[job.site] === 1 ? job.site : undefined
+          const read = job.trial === undefined ? (job.again ?? sitesOf(job)).find((site) => runtime.h[site] === 1) : undefined
           if (read !== undefined) {
             if (!told.has(read)) emit({ type: 'early', file: this.wholeFile, site: read })
             told.add(read)
@@ -2838,7 +2861,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           (shares && !settles) || concurrent
             ? []
             : (plan?.whole[this.wholeFile!] ?? []).filter(
-                (job) => job.before !== undefined && !job.plain && !told.has(job.site) && runtime.h[job.site] !== 1 && this.open(job) && !claimed(`whole.${job.id}`),
+                (job) => job.before !== undefined && !job.plain && sitesOf(job).every((site) => !told.has(site) && runtime.h[site] !== 1) && this.open(job) && !claimed(`whole.${job.id}`),
               )
         // Where the tests are run here, on to the copies before a test or as a worker the file's tries can have.
         if (ahead.length > 0 || (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!))) this.retakeRoom()
@@ -3557,14 +3580,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         cloner!.done()
         return cloner!.exit(0)
       }
-      if (this.wholeFailure && !this.inert()) markFailed(this.whole!.mutant)
+      if (this.wholeFailure && !this.inert() && !this.whole!.group) markFailed(this.whole!.mutant)
       // A copy starts its counts at nought, so these are what the run itself
       // cost, the pages it wrote of those it shares with its parent included.
       const usage = cloned ? process.resourceUsage() : undefined
-      emit({
-        type: 'whole',
+      emit(wholeRecord(this.whole!, {
         file: this.wholeFile,
-        mutant: this.whole!.mutant,
         verdict: this.wholeFailure ?? 'passed',
         test: this.wholeTest,
         tests: this.wholeTests,
@@ -3576,7 +3597,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         ms: preciseNow() - this.wholeStartedAt,
         ...this.spentFields(),
         ...(usage ? { faults: usage.minorPageFault, userMs: usage.userCPUTime / 1000, systemMs: usage.systemCPUTime / 1000 } : {}),
-      })
+      }))
       cloner!.done()
       return cloner!.exit(0)
     }
@@ -3590,7 +3611,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      */
     private async withdraw(): Promise<never> {
       await quiet()
-      emit({ type: 'early', file: this.wholeFile, site: -1, clock: true, mutant: this.whole!.mutant })
+      emit({ type: 'early', file: this.wholeFile, site: -1, clock: true, ...(this.whole!.group ? {} : { mutant: this.whole!.mutant }) })
       if (!this.trialSaid) untold(this.whole!, this.wholeFile!)
       cloner!.done()
       return cloner!.exit(0)
@@ -3653,6 +3674,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           }
         }
         runtime.a = -1
+        for (const { site } of this.whole.group ?? []) runtime.q[site] = -1
         limitStretch(0)
         wallDeadline[0] = 0
         wallDeadline[1] = 0
@@ -3672,11 +3694,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })
         }
         for (const file of this.whole.pair || this.whole.calm ? [] : files) {
-          if (this.wholeFailure && !this.inert()) markFailed(this.whole.mutant)
-          emit({
-            type: 'whole',
+          if (this.wholeFailure && !this.inert() && !this.whole.group) markFailed(this.whole.mutant)
+          emit(wholeRecord(this.whole, {
             file: file.file.filepath,
-            mutant: this.whole.mutant,
             verdict: this.wholeFailure ?? 'passed',
             test: this.wholeTest,
             tests: this.wholeTests,
@@ -3686,7 +3706,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
             by: this.wholeBy,
             ms: preciseNow() - this.wholeStartedAt,
             ...this.spentFields(),
-          })
+          }))
         }
         this.whole = undefined
         this.wholeFailure = undefined

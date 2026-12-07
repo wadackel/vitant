@@ -24,6 +24,19 @@ function evaluate(code: string, active: number, siteCount: number): unknown {
 
 const endless = Symbol('endless loop')
 
+/** The same with several mutants on together, each at its own site, see `Runtime.q`. */
+function evaluateGroup(code: string, members: { id: number; site: number }[], siteCount: number): unknown {
+  const runtime = createRuntime(siteCount, 1000)
+  runtime.a = Number.NaN
+  for (const { id, site } of members) runtime.q[site] = id
+  runtime.l = 10_000
+  try {
+    return new Function(RUNTIME_GLOBAL, `${code}; return main()`)(runtime)
+  } catch (error) {
+    return runtime.t ? endless : `threw ${(error as Error).constructor.name}`
+  }
+}
+
 const samples: Record<string, string> = {
   arithmetic: 'const f = (a, b) => a + b * 2 - (a % 3); return [f(1, 2), f(7, 5)]',
   comparison: 'const f = (a, b) => (a < b ? "lt" : a >= b ? "ge" : "?"); return [f(1, 2), f(2, 2), f(3, 2)]',
@@ -71,7 +84,54 @@ describe('instrument', () => {
         expect(actual, `${mutant.mutator} -> ${mutant.replacement}`).toEqual(evaluate(mutated, -1, 0))
       }
     })
+
   }
+
+  it('switches on several mutants together, each as with the source written in, where their switches cover no line of each other', () => {
+    const source = [
+      'function main() {',
+      '  const list = [3, 1, 2]',
+      '  let total = 0',
+      '  for (let i = 0; i < list.length; i++) {',
+      '    total += list[i] * 2',
+      '  }',
+      '  const label = total > 10 ? "big" : "small"',
+      '  function pick(n) {',
+      '    if (n === 2) return "two"',
+      '    return n < 2 ? "low" : "high"',
+      '  }',
+      '  const flags = [!total, total >= 12, label === "big" && total % 2 === 0]',
+      '  const text = `${label}-${pick(total % 4)}`.toUpperCase()',
+      '  return [total, label, flags, text, list.filter((x) => x > 1).length]',
+      '}',
+    ].join('\n')
+    const result = mutantsOf(source, 'sample.js')
+    const verbatim = (mutant: (typeof result.mutants)[number]) =>
+      ['BlockStatement', 'MethodExpression', 'OptionalChaining'].includes(mutant.mutator) || /^(case|default)\b/.test(mutant.replacement)
+    const written = (mutant: (typeof result.mutants)[number]) => (verbatim(mutant) ? mutant.replacement : `(${mutant.replacement})`)
+    for (const mutant of result.mutants) {
+      expect(evaluateGroup(result.code, [{ id: mutant.id, site: mutant.site }], result.siteCount), `${mutant.mutator} -> ${mutant.replacement}`).toEqual(
+        evaluate(result.code, mutant.id, result.siteCount),
+      )
+    }
+    let pairs = 0
+    for (const a of result.mutants) {
+      for (const b of result.mutants) {
+        if (a.siteLines[1] >= b.siteLines[0]) continue
+        const actual = evaluateGroup(result.code, [a, b].map(({ id, site }) => ({ id, site })), result.siteCount)
+        if (actual === endless) continue
+        const mutated = source.slice(0, a.start) + written(a) + source.slice(a.end, b.start) + written(b) + source.slice(b.end)
+        expect(actual, `${a.mutator} -> ${a.replacement}, ${b.mutator} -> ${b.replacement}`).toEqual(evaluate(mutated, -1, 0))
+        pairs++
+      }
+    }
+    expect(pairs).toBeGreaterThan(100)
+  })
+
+  it('leaves a site no mutant of the group is at as it was, and every site so with none', () => {
+    const result = mutantsOf(wrap('const f = (a, b) => (a < b ? a + b : a - b); return [f(1, 2), f(5, 3)]'), 'sample.js')
+    expect(evaluateGroup(result.code, [], result.siteCount)).toEqual(evaluate(result.code, -1, result.siteCount))
+  })
 
   it('records which sites the original code evaluated', () => {
     const result = mutantsOf(wrap('const f = (a) => (a > 0 ? a + 1 : a - 1); return f(-1)'), 'sample.js')

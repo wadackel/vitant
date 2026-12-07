@@ -34,6 +34,8 @@ describe('with a limit on the test files a mutant is run against', () => {
     const lost = limited.mutants.filter((m) => m.status === 'Unconfirmed' && result.mutants[m.id].status !== 'Survived').length
     expect(result.nearest!.detected.slice(1).reduce((sum, count) => sum + count, 0)).toBeGreaterThanOrEqual(lost)
     expect(limited.nearest).toBeUndefined()
+    // Some of those passes came from runs with several mutants on, which the verdicts above hold for.
+    expect(limited.work.groups!.passed).toBeGreaterThan(0)
   }, basicRunMs)
 })
 
