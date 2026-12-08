@@ -283,6 +283,44 @@ describe('runs of a file that failed in a different test each time', () => {
   })
 })
 
+describe('with --fast, runs of a file that failed in a different test each time with no lead', () => {
+  // As headlamp's `nodeSummaryApi.ts` mutant 513: an interval left running
+  // fails one or another story of `storybook.test.tsx`, a different one in
+  // each run, and the suite fails with it in 6 runs of 8.
+  const file = '/project/stories.test.ts'
+  const [t1, t2, t3] = ['t1', 't2', 't3']
+  const calm = (verdict: 'failed' | 'passed' = 'passed', at = 6) =>
+    ({ type: 'calm', file, verdict, tests: verdict === 'failed' ? [t3] : [], together: false, at }) as SessionRecord
+  const records = (before: 'failed' | 'timeout' = 'failed'): SessionRecord[] => [
+    { type: 'file', file, tests: [t1, t2, t3], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    ...[t1, t2, t3].map((id) => probe(file, id)),
+    ...[t1, t2, t3].map((id) => probe(file, id, { mode: 'planned', survived: [0], attempts: 1, at: 2 })),
+    ...[3, 4].map((at) => ({ type: 'pair', file, verdict: 'passed', met: true, at }) as SessionRecord),
+    { type: 'whole', file, mutant: 0, verdict: before, test: t1, tests: [t1], by: 'copied before a test', at: 5 } as SessionRecord,
+    calm(),
+    calm(),
+    { type: 'whole', file, mutant: 0, verdict: 'failed', test: t2, tests: [t2], alone: true, quiet: true, by: 'copied before a test', at: 7 } as SessionRecord,
+  ]
+  const plan = (more: SessionRecord[]) => planRound(inspect(more), new Uint8Array([0]), [file], new Map(), [0], [0]).plan
+  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+
+  it('are run no further where every run of the file with no mutant on passed', () => {
+    planLeads({ led: false, fast: true, cloning: true })
+    const runs = [...records(), calm('passed', 8)]
+    expect(inspect(runs).unstable.get(0)?.map(({ file }) => file)).toEqual([file])
+    expect(plan(runs).whole[file]).toBeUndefined()
+  })
+
+  it('get a third run without the option, where such a run failed, or where a run timed out', () => {
+    expect(plan([...records(), calm('passed', 8)]).whole[file]?.filter((job) => job.mutant === 0).map((job) => job.quiet)).toEqual([true])
+    planLeads({ led: false, fast: true, cloning: true })
+    expect(inspect([...records(), calm('failed', 8)]).unstable.size).toBe(0)
+    expect(plan([...records(), calm('failed', 8)]).whole[file]?.filter((job) => job.mutant === 0).map((job) => job.quiet)).toEqual([true])
+    expect(inspect([...records('timeout'), calm('passed', 8)]).unstable.size).toBe(0)
+    expect(plan([...records('timeout'), calm('passed', 8)]).whole[file]?.filter((job) => job.mutant === 0).map((job) => job.quiet)).toEqual([true])
+  })
+})
+
 describe('a mutant back for its tests after every file a test led to failed with it', () => {
   // As in fast-check's `NoRegression.spec.ts`: two mutants loop in every test
   // of the file, its runs with them timed out and died naming no test, and

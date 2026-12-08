@@ -1,6 +1,6 @@
 import type { MutantStatus, RunResult } from './run.ts'
 
-const statuses: MutantStatus[] = ['Killed', 'Survived', 'Unconfirmed', 'Led', 'Timeout', 'NoCoverage', 'Static', 'Pending']
+const statuses: MutantStatus[] = ['Killed', 'Survived', 'Unconfirmed', 'Unstable', 'Led', 'Timeout', 'NoCoverage', 'Static', 'Pending']
 
 const union = (lists: string[][]) => [...new Set(lists.flat())].sort()
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)

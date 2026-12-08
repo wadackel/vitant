@@ -30,7 +30,7 @@ const mutant = (file: string, line: number, status: MutantResult['status']): Mut
   ({ id: 0, file, mutator: 'BooleanLiteral', replacement: 'false', location: { start: { line, column: 0 }, end: { line, column: 4 } }, status, static: false, coveredBy: 0, killedBy: 0 }) as MutantResult
 
 const report = (index: number, count: number, mutants: MutantResult[]): RunResult => {
-  const counts = { Killed: 0, Survived: 0, Unconfirmed: 0, Led: 0, Timeout: 0, NoCoverage: 0, Static: 0, Pending: 0 }
+  const counts = { Killed: 0, Survived: 0, Unconfirmed: 0, Unstable: 0, Led: 0, Timeout: 0, NoCoverage: 0, Static: 0, Pending: 0 }
   for (const m of mutants) counts[m.status]++
   return {
     mutants: mutants.map((m, id) => ({ ...m, id })),

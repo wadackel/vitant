@@ -236,7 +236,7 @@ const order: Move[] = ['detection', 'explained', 'without a verdict', 'killed or
 const heading: Record<Move, string> = {
   detection: 'Between detected and undetected',
   explained: 'Between detected and undetected, of a mutant whose verdict bench/truth/ explains',
-  'without a verdict': 'To or from a status without a verdict (Static, Unconfirmed, Led, Pending)',
+  'without a verdict': 'To or from a status without a verdict (Static, Unconfirmed, Unstable, Led, Pending)',
   'killed or timeout': 'Between Killed and Timeout, benign',
   'survived or no coverage': 'Between Survived and NoCoverage, which the suite passes alike',
 }

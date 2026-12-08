@@ -35,7 +35,7 @@ export function quantile(values: number[], q: number): number {
 /**
  * What a status says the suite does: a Led mutant counts as detected, as
  * the score of `--fast` counts it, and an Unconfirmed one as survived, as
- * every score does. Static and Pending say nothing.
+ * every score does. Static, Unstable and Pending say nothing.
  */
 export function verdictOf(status: string): 'detected' | 'undetected' | undefined {
   if (status === 'Killed' || status === 'Timeout' || status === 'Led') return 'detected'

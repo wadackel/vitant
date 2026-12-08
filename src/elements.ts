@@ -28,6 +28,10 @@ const languages: Record<string, string> = { '.ts': 'typescript', '.tsx': 'typesc
 
 function reason(mutant: MutantResult): string | undefined {
   if (mutant.status === 'Static') return 'runs only while a module loads; --static has such mutants run'
+  if (mutant.unstable) {
+    const { file, beside, quiet } = mutant.unstable
+    return `unstable: ${file} failed in ${beside.join('; ')} next to other runs and in ${quiet.join('; ')} with nothing else running (--fast)`
+  }
   if (mutant.wavered) return `unconfirmed: failed in one run of their file with it and not in another, ${mutant.wavered.join('; ')}`
   if (mutant.doubted) return `unconfirmed: failed only in what fails by chance, ${mutant.doubted.join('; ')}`
   if (mutant.leftOut) return `unconfirmed: left out of every run for failing by themselves, ${mutant.leftOut.join('; ')}`
@@ -60,7 +64,7 @@ export function toElements(result: RunResult, root: string, version: string): El
       replacement: mutant.replacement,
       // The format counts columns from one.
       location: { start: { line: start.line, column: start.column + 1 }, end: { line: end.line, column: end.column + 1 } },
-      status: mutant.status === 'Static' ? 'Ignored' : mutant.status === 'Unconfirmed' || mutant.status === 'Led' ? 'Survived' : mutant.status,
+      status: mutant.status === 'Static' || mutant.status === 'Unstable' ? 'Ignored' : mutant.status === 'Unconfirmed' || mutant.status === 'Led' ? 'Survived' : mutant.status,
       statusReason: reason(mutant),
       static: mutant.static,
     })

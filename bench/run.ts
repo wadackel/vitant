@@ -288,7 +288,7 @@ for (const tool of vitantTools) {
     const differing = mutants.filter((mutant) => {
       const was = full.get(keyOf(mutant))
       if (was === undefined) return false
-      if (mutant.status === 'Unconfirmed' || mutant.status === 'Led') {
+      if (mutant.status === 'Unconfirmed' || mutant.status === 'Unstable' || mutant.status === 'Led') {
         open[kind(was)] = (open[kind(was)] ?? 0) + 1
         return kind(was) !== 'detected' && was !== 'Survived'
       }

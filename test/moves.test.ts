@@ -131,7 +131,7 @@ it('passes where only benign moves happened, and fails where a share or a run is
   const benign = compare([first, second])
   expect(benign.passed, benign.summary).toBe(true)
   expect(benign.summary).toContain('No mutant moved between detected and undetected in 1 scope runs, and every report holds against the suite; no stored ground truth for .moves-test scope.')
-  expect(benign.summary).toContain('To or from a status without a verdict (Static, Unconfirmed, Led, Pending): 1')
+  expect(benign.summary).toContain('To or from a status without a verdict (Static, Unconfirmed, Unstable, Led, Pending): 1')
 
   fs.rmSync(path.join(dir, second.artifact), { recursive: true })
   const missing = compare([first, second])

@@ -96,7 +96,7 @@ if (process.argv[2] === 'merge') {
     fs.mkdirSync(path.dirname(path.resolve(options.elements)), { recursive: true })
     fs.writeFileSync(path.resolve(options.elements), options.elements.endsWith('.html') ? elementsPage(report) : JSON.stringify(report))
   }
-  const statuses: MutantStatus[] = ['Killed', 'Timeout', 'Survived', 'Unconfirmed', 'Led', 'NoCoverage', 'Static', 'Pending']
+  const statuses: MutantStatus[] = ['Killed', 'Timeout', 'Survived', 'Unconfirmed', 'Unstable', 'Led', 'NoCoverage', 'Static', 'Pending']
   console.log(`${files.length} shares, ${merged.mutants.length} mutants`)
   console.log(statuses.map((status) => `${status} ${merged.counts[status]}`).join('  '))
   process.exit(unsoundRun(merged) ? 1 : 0)
@@ -224,6 +224,7 @@ const { counts } = result
 // With `--fast` a led mutant counts as detected: that is what the option is for.
 const detected = counts.Killed + counts.Timeout + (values.fast ? counts.Led : 0)
 // Unconfirmed counts as survived: a score that is to be relied on must not rest on runs that were not made.
+// Unstable counts as neither: the suite fails some runs with it and may pass others.
 const covered = detected + counts.Survived + counts.Unconfirmed + (values.fast ? 0 : counts.Led)
 const percent = (part: number, whole: number) =>
   whole === 0 ? 'n/a' : `${((part / whole) * 100).toFixed(2)}%`
@@ -231,6 +232,15 @@ const percent = (part: number, whole: number) =>
 const some = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '))
 
 for (const mutant of result.mutants) {
+  if (mutant.status === 'Unstable') {
+    const { file, beside, quiet } = mutant.unstable!
+    const { line, column } = mutant.location.start
+    console.log(
+      `Unstable (${file} failed in ${some(beside)} next to other runs and in ${some(quiet)} with nothing else running) ` +
+        `${mutant.file}:${line}:${column + 1} ${mutant.mutator} -> ${mutant.replacement.split('\n')[0].slice(0, 60)}`,
+    )
+    continue
+  }
   if (mutant.status !== 'Survived' && mutant.status !== 'Unconfirmed') continue
   const { line, column } = mutant.location.start
   const why = [
@@ -252,6 +262,7 @@ const order: MutantStatus[] = [
   'Survived',
   ...(confirm === Infinity && counts.Unconfirmed === 0 ? [] : (['Unconfirmed'] as const)),
   ...(values.led || values.fast ? (['Led'] as const) : []),
+  ...(values.fast ? (['Unstable'] as const) : []),
   'NoCoverage',
   'Static',
   'Pending',
@@ -272,6 +283,12 @@ if (confirm !== Infinity) {
 }
 if (values.fast) {
   console.log(`--fast: ${counts.Led} mutant(s) failed a test with its file to itself and again in a copy that had tried nothing, and no run of a whole file confirmed it; they count as detected in the score`)
+  if (counts.Unstable > 0) {
+    console.log(
+      `--fast: ${counts.Unstable} mutant(s) failed two runs of a test file in different tests, one with nothing else running, where the file passed every run with no mutant on; ` +
+        'they are unstable, and count neither as detected nor as survived in the score',
+    )
+  }
 } else if (values.led) {
   const sole = result.mutants.filter((mutant) => mutant.led?.sole).length
   console.log(

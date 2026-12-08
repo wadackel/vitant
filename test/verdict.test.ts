@@ -162,6 +162,27 @@ describe('what the runs of whole files settle', () => {
     expect(inspect([...beside, whole(1, 'failed', { test: 't3', alone: true, quiet: true })]).scattered.has(1)).toBe(true)
   })
 
+  it('takes two runs that failed in different tests, the second with nothing else running, as unstable only with no lead and every unmutated run passing', () => {
+    const calm = (verdict: 'failed' | 'passed' = 'passed') => ({ type: 'calm', file, verdict, tests: verdict === 'failed' ? ['t3'] : [], at: at++ }) as SessionRecord
+    const runs = [whole(0, 'failed', { test: 't1' }), calm(), whole(0, 'failed', { test: 't2', alone: true, quiet: true }), calm()]
+    const status = inspect(runs)
+    expect([status.detected.has(0), status.scattered.has(0)]).toEqual([false, false])
+    expect(status.unstable.get(0)).toEqual([{ file, failures: [{ keys: ['t1'], quiet: false, how: 'failed' }, { keys: ['t2'], quiet: true, how: 'failed' }] }])
+    // Not with no run of the file with no mutant on, nor where one failed.
+    expect(inspect(runs.filter((record) => record.type !== 'calm')).unstable.size).toBe(0)
+    expect(inspect([...runs, calm('failed')]).unstable.size).toBe(0)
+    // Not where a test gave a lead, in the file or another.
+    expect(inspect([lead(0, 't9'), ...runs]).unstable.size).toBe(0)
+    // Not where either run timed out or its worker died, or a third run was made.
+    expect(inspect([whole(0, 'timeout', { test: 't1' }), ...runs.slice(1)]).unstable.size).toBe(0)
+    expect(inspect([...runs.slice(0, 2), whole(0, 'failed', { died: true, alone: true, quiet: true }), calm()]).unstable.size).toBe(0)
+    expect(inspect([...runs, whole(0, 'failed', { test: 't3', alone: true, quiet: true })]).unstable.size).toBe(0)
+    // Not where a test failed twice next to other runs before it.
+    expect(inspect([whole(0, 'failed', { test: 't1' }), ...runs]).unstable.size).toBe(0)
+    // Nor where the second run failed in the same test: that is a detection.
+    expect(inspect([...runs.slice(0, 2), whole(0, 'failed', { test: 't1', alone: true, quiet: true }), calm()]).detected.get(0)).toBe(MUTANT_KILLED)
+  })
+
   it('takes a worker dying twice, or a file failing twice with no test named, as the same failure, and neither for a test failing', () => {
     const died = (more: object = {}) => whole(0, 'failed', { died: true, ...more })
     expect(inspect([died(), died({ alone: true, quiet: true })]).detected.get(0)).toBe(MUTANT_KILLED)

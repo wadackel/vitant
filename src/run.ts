@@ -51,6 +51,7 @@ export type MutantStatus =
   | 'Killed'
   | 'Survived'
   | 'Unconfirmed'
+  | 'Unstable'
   | 'Led'
   | 'Timeout'
   | 'NoCoverage'
@@ -91,6 +92,13 @@ export interface MutantResult {
    * else running to repeat one: each test, and how it failed.
    */
   scattered?: string[]
+  /**
+   * With `--fast`, for an unstable mutant: the test file whose run with it
+   * made with nothing else running failed in other tests than the run before
+   * it, made next to other runs, while every run of the file with no mutant
+   * on passed; the tests that failed in each.
+   */
+  unstable?: { file: string; beside: string[]; quiet: string[] }
   /**
    * For a led mutant, the tests that failed with it while trying it in a
    * worker and passed again without it, and whether one of them did so with
@@ -607,6 +615,23 @@ function wholeVerdict(state: WholeState | undefined): WholeRecord['verdict'] | '
   return state.failures.some((failure) => failure.how !== 'timed out') ? 'failed' : 'timeout'
 }
 
+/**
+ * A file whose one run made with nothing else running failed in other tests
+ * than the one run before it, made next to other runs, each failure a test
+ * failing: no third run is made for it with `--fast`, see `inspect`'s
+ * `unstable`. Not where a run timed out or its worker died: solid's
+ * `reactive` mutant 347, which the suite fails, timed out in its third.
+ */
+function wavering(state: WholeState): boolean {
+  if (wholeVerdict(state) !== undefined || state.repeated > 0 || state.quiet !== 1 || state.quietDoubted + state.doubted > 0) return false
+  if (state.failures.length !== 2) return false
+  const [before, quiet] = state.failures[0].quiet ? [state.failures[1], state.failures[0]] : [state.failures[0], state.failures[1]]
+  if (before.quiet || !quiet.quiet) return false
+  const plain = (failure: WholeState['failures'][number]) =>
+    failure.how === 'failed' && failure.keys.length > 0 && failure.keys.every((key) => !key.startsWith('\0'))
+  return plain(before) && plain(quiet) && quiet.keys.every((key) => !before.keys.includes(key))
+}
+
 /** A run of the file is still to say what the mutant does there: none has been made, or none so far has failed or settled it. */
 function awaitsRun(state: WholeState | undefined): boolean {
   return !wholeVerdict(state) && (state === undefined || state.failed + state.timedOut + state.died === 0)
@@ -892,6 +917,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const restless = new Set<string>()
   /** Per file, how many such runs have been made. */
   const calms = new Map<string, number>()
+  /** Files such a run of which failed, in a test or not. */
+  const calmFailed = new Set<string>()
   /** Per file, how many of them passed, beside other files' runs and with the machine to themselves, see `CalmRecord.together`. */
   const calmsPassed = new Map<string, { together: number; apart: number }>()
   /** Per file, its runs with a mutant made with nothing else running, see `WholeJob.quiet`. */
@@ -1028,6 +1055,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         calmsPassed.set(record.file, passed)
       }
       if (record.verdict !== 'passed') {
+        calmFailed.add(record.file)
         if (record.tests?.length) for (const test of record.tests) restive.add(test)
         else restless.add(record.file)
       }
@@ -1459,6 +1487,20 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     else if (verdict === 'timeout' && !detected.has(mutant)) detected.set(mutant, MUTANT_TIMEOUT)
     else if (verdict === 'scattered') scattered.set(mutant, [...(scattered.get(mutant) ?? []), { file, failures: entry.failures }])
   }
+  // With no lead, and every run of the file with no mutant on, the run
+  // made with nothing else running among them, passing, two runs of the file
+  // that failed in different tests are the mutant's doing, and the suite with
+  // it fails some runs and maybe not others. A third run that failed in either
+  // test would have called it detected: on headlamp it did so in 5 of 12 jobs
+  // for a mutant the suite passes 2 times in 8, a chain of 155 to 466 s.
+  /** Per mutant no test gave a lead for, the files its runs failed in different tests, see `wavering`. */
+  const unstable = new Map<number, { file: string; failures: WholeState['failures'] }[]>()
+  for (const [key, entry] of whole) {
+    const [id, file] = key.split('\n')
+    const mutant = Number(id)
+    if (suspects.has(mutant) || !calms.has(file) || calmFailed.has(file) || !wavering(entry)) continue
+    unstable.set(mutant, [...(unstable.get(mutant) ?? []), { file, failures: entry.failures }])
+  }
   for (const [file, runs] of finished) {
     if (runs.some((ids) => ids.every((id) => tests.has(id)))) completeFiles.add(file)
   }
@@ -1497,7 +1539,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, unstable, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2159,7 +2201,8 @@ function planPhase(
   // that would take the file off the list: in mikro-orm one such file had
   // the same six runs of half a minute planned round after round, and the
   // run never ended. The file is reported as given up on instead.
-  const unjudged = (mutant: number, file: string) => !status.restless.has(file) && !wholeVerdict(status.whole.get(wholeKey(mutant, file)))
+  const unjudged = (mutant: number, file: string) =>
+    !status.restless.has(file) && !wholeVerdict(status.whole.get(wholeKey(mutant, file))) && !(fastLeads && status.unstable.get(mutant)?.some((entry) => entry.file === file))
   /** Per source file, the sites of its module, `[first, end)`: each site has a mutant, and a module's sites run on. */
   const moduleSites = new Map<number, [number, number]>()
   for (let mutant = 0; mutant < state.length; mutant++) {
@@ -4352,6 +4395,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     Killed: 0,
     Survived: 0,
     Unconfirmed: 0,
+    Unstable: 0,
     Led: 0,
     Timeout: 0,
     NoCoverage: 0,
@@ -4405,7 +4449,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     nearest.ms = nearest.ms.map(Math.round)
   }
   const pending = abandonedFiles.length > 0
-  const { detected, doubted: doubtedIn, scattered: scatteredIn, tests: known, led: ledBy } = status
+  const { detected, doubted: doubtedIn, scattered: scatteredIn, unstable: unstableIn, tests: known, led: ledBy } = status
   const proof = (mutant: number): Evidence[] =>
     (status.evidence.get(mutant) ?? []).map((entry) => ({
       ...entry,
@@ -4450,6 +4494,14 @@ export async function run(options: RunOptions): Promise<RunResult> {
       return reachedBy.get(file)!
     },
   }))
+  const unstableOf = ({ file, failures }: { file: string; failures: WholeState['failures'] }) => {
+    const names = (keys: string[]) => keys.map((key) => (known.get(key) ? label(known.get(key)!) : key))
+    return {
+      file: relative(options.root, file),
+      beside: names(failures.filter((failure) => !failure.quiet).flatMap((failure) => failure.keys)),
+      quiet: names(failures.filter((failure) => failure.quiet).flatMap((failure) => failure.keys)),
+    }
+  }
   const mutants = generated.mutants.map((mutant): MutantResult => {
     const isStatic = staticSites.has(mutant.site)
     const leftOut = [...(leftOutOf.get(mutant.id) ?? []), ...everywhere]
@@ -4480,6 +4532,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     else if (detected.has(mutant.id)) status = 'Timeout'
     else if (pending || retryAlone.has(mutant.id)) status = 'Pending'
     else if (takeLeads && (state[mutant.id] === MUTANT_KILLED || state[mutant.id] === MUTANT_TIMEOUT)) status = ledBy.has(mutant.id) ? 'Led' : 'Pending'
+    else if (fastLeads && unstableIn.has(mutant.id)) status = 'Unstable'
     else if (coveredBy[mutant.id] > 0 || (isStatic && judgeStatic)) status = unconfirmed.has(mutant.id) || besideOnly.has(mutant.id) || scatteredIn.has(mutant.id) || leftOut.length + wavered.length + doubted.length > 0 ? 'Unconfirmed' : 'Survived'
     else status = isStatic ? 'Static' : 'NoCoverage'
     counts[status]++
@@ -4499,6 +4552,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       wavered: status === 'Unconfirmed' && wavered.length > 0 ? wavered : undefined,
       doubted: status === 'Unconfirmed' && doubted.length > 0 ? doubted : undefined,
       scattered: status === 'Unconfirmed' && scattered.length > 0 ? scattered : undefined,
+      unstable: status === 'Unstable' ? unstableOf(unstableIn.get(mutant.id)![0]) : undefined,
       besideOnly: status === 'Unconfirmed' && besideOnly.has(mutant.id) ? relative(options.root, besideOnly.get(mutant.id)!) : undefined,
       led: status === 'Led' ? { tests: [...ledBy.get(mutant.id)!.tests].map((id) => (known.get(id) ? label(known.get(id)!) : id)), sole: ledBy.get(mutant.id)!.sole } : undefined,
       evidence: detected.has(mutant.id) ? proof(mutant.id) : undefined,
