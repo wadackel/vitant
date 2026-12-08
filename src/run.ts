@@ -1549,10 +1549,11 @@ let takeLeads = false
 /** See `RunOptions.fast`. */
 let fastLeads = false
 /** What the planning of a run's rounds takes from its options and from whether its workers can be copied. */
-export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean }): void {
+export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean; confirm?: number }): void {
   takeLeads = mode.led || mode.fast
   fastLeads = mode.fast
   cloning = mode.cloning
+  confirmFiles = mode.confirm ?? Infinity
 }
 const unconfirmed = new Map<number, { passed: number; open: number }>()
 /** With `--led`, the mutants whose failure next to other runs was left at that, with the file. */
@@ -1817,6 +1818,22 @@ function planPhase(
         if (!test?.done || test.failed || !test.coverage || !test.pristine || status.apart.get(id) === false) continue
         if (status.triedSole.get(mutant)?.has(id)) continue
         trials.push({ mutant, file, test: id })
+      }
+    }
+  }
+  // A limit on the files a mutant is run against may leave such a test's file
+  // never run with a mutant it reaches, and the test, done since it was found
+  // unable to run twice, never tries it: `--fast` so left open 8 mutants that
+  // mikro-orm `core`'s suite detects. Such a test has this one run with each
+  // mutant still open that it reaches, has not tried, and its file was not run with.
+  if (settling && cloning && confirmFiles !== Infinity) {
+    for (const [id, test] of status.tests) {
+      if (!test.done || test.failed || !test.coverage || !test.pristine || status.apart.get(id) === false || status.flaky.has(id)) continue
+      if (status.sharing.has(test.file) || status.uncopied.has(test.file)) continue
+      for (const mutant of test.coverage.covered) {
+        if (state[mutant] !== MUTANT_PENDING || settledIn.has(mutant) || status.whole.has(wholeKey(mutant, test.file))) continue
+        if ((test.judged.has(mutant) && !test.unverified.has(mutant)) || status.triedSole.get(mutant)?.has(id) || status.trialed.has(wholeKey(mutant, id))) continue
+        trials.push({ mutant, file: test.file, test: id })
       }
     }
   }
@@ -3227,7 +3244,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
   let treeWarned = false
   const leftOut: RunResult['leftOut'] = { projects: {}, typeTests: 0, browserTests: 0 }
   judgeStatic = options.static
-  confirmFiles = options.confirm
   retryAlone.clear()
   strictQuiet = options.strict
   watchedReads = []
@@ -3499,7 +3515,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const vitestStartedAt = performance.now()
   const addon = options.clone ? cloneAddon() : undefined
-  planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined })
+  planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined, confirm: options.confirm })
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
   usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)

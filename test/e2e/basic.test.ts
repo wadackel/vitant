@@ -552,6 +552,7 @@ describe('running the fixture project', () => {
     expect(elsewhere.sort()).toEqual([
       'test/banner.test.ts > prints the banner once',
       'test/sequence.test.ts > starts at one',
+      'test/stamp.once.test.ts > stamps a single count once',
       'test/words.test.ts > reads the first word from the start of the file',
     ])
     // Re-running the test in place fails with or without the mutant; a worker
@@ -568,6 +569,8 @@ describe('running the fixture project', () => {
     expect(statusOf('src/banner.ts', 17, 'n >= 0')).toBe('Killed')
     // With it the test passes however often it runs, and so does the suite.
     expect(statusOf('src/banner.ts', 15, 'printed -= 1')).toBe('Survived')
+    // Its file fails in the test that cannot run twice, which then fails in its one run in a copy.
+    expect(statusOf('src/stamp.ts', 11, 'count >= 1')).toBe('Killed')
   })
 
   it('keeps the modules Vitest hands its workers out of reach of a test that removes the temp directory, and says it was removed', () => {
