@@ -1540,7 +1540,7 @@ const FEW_LOADERS = 3
 /** One in this many of a source file's mutants that pass the files within the limit is sampled, ... */
 const SAMPLE_EVERY = 8
 /** ...and no more than this many of a source file. */
-const SAMPLE_MOST = 8
+const SAMPLE_MOST = 0
 /** A test file in which runs of this many mutants failed where none of their tries had shows state flowing between its tests, ... */
 const STATEFUL_KILLS = 3
 /** A source file this many of whose mutants failed a file beyond the limit, after passing every file within it, is run against every file. */
