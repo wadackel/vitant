@@ -52,7 +52,7 @@ const report = (index: number, count: number, mutants: MutantResult[]): RunResul
     abandonedFiles: [],
     rounds: index,
     wholeRuns: { started: 1, 'copied before load': 0, 'copied while loading': 0, 'copied after load': index, 'copied before a test': 0, lost: 0 },
-    work: { trials: 1, trialCpuMs: 1, wholeMs: { passed: 1, detected: 1 }, workers: 1 },
+    work: { trials: 1, trialCpuMs: 1, wholeMs: { passed: 1, detected: 1 }, workers: 1, loads: 1, loadMs: 1 },
     unplaced: 0,
     skippedFiles: [],
     vitestVersion: '5.0.3',

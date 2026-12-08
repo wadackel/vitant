@@ -29,6 +29,7 @@ import { divergence } from './transformed.ts'
 import { type Selection, selectTestFiles } from './select.ts'
 import { addonTarget } from './platform.ts'
 import { mendPool } from './pool.ts'
+import { keptPool } from './keep.ts'
 import { writeHookObserver } from './hooks.ts'
 import {
   createRuntime,
@@ -231,6 +232,9 @@ export interface RunResult {
     wholeMs: { passed: number; detected: number }
     /** Worker processes Vitest started. */
     workers: number
+    /** Times a process loaded a test file, and the time that took. */
+    loads: number
+    loadMs: number
   }
   /**
    * Without a limit on the files a mutant is run against, what `--confirm`
@@ -3242,7 +3246,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const vitestVersion: string = JSON.parse(fs.readFileSync(vitestPackage, 'utf8')).version
   const vitestDist = fs.realpathSync(path.join(path.dirname(vitestPackage), 'dist'))
   const mended = /^4\./.test(vitestVersion) ? mendPool(vitestDist) : () => false
-  const { createVitest } = await import(
+  const { createVitest, ForksPoolWorker } = await import(
     pathToFileURL(path.join(path.dirname(vitestPackage), 'dist/node.js')).href
   )
 
@@ -3493,6 +3497,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const addon = options.clone ? cloneAddon() : undefined
   planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined })
   handing = cloning && major >= 4 && !reusesEnded
+  // Only workers that hand their files over can be kept, see `src/keep.ts`.
+  const kept = handing && ForksPoolWorker ? keptPool(ForksPoolWorker) : undefined
   workers = options.maxWorkers
   usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
   workerArgv.length = 0
@@ -3533,7 +3539,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       ...(options.projects.length > 0 ? { project: options.projects } : {}),
       watch: false,
       runner: paths.runner,
-      pool: 'forks',
+      pool: kept ? kept.pool : 'forks',
       // A fresh worker has to mean fresh modules.
       ...(major < 4 ? {} : { isolate: true }),
       sequence: { sequencer: PlannedOrder },
@@ -4187,6 +4193,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const tearsDown = [vitest.config, ...(vitest.projects ?? []).map((project: { config: typeof vitest.config }) => project.config)].some(
       (config) => [config.globalSetup ?? []].flat().length > 0,
     )
+    if (kept) {
+      if (process.env.VITANT_DEBUG) options.log(`workers handed to a later call: ${kept.adopted()}`)
+      await kept.release()
+    }
     await Promise.race([
       vitest.close(),
       new Promise((resolve) => (limit = setTimeout(resolve, 15_000))),
@@ -4338,7 +4348,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     Pending: 0,
   }
   const wholeRuns: WholeRuns = { started: 0, 'copied before load': 0, 'copied while loading': 0, 'copied after load': 0, 'copied before a test': 0, lost: 0 }
-  const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0 }
+  const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0, loads: 0, loadMs: 0 }
   for (const record of records) {
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
@@ -4348,8 +4358,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
       work.trials += record.attempts
       work.trialCpuMs += record.cpuMs
     } else if (record.type === 'worker') work.workers++
+    else if (record.type === 'loaded') {
+      work.loads++
+      work.loadMs += record.ms
+    }
   }
   work.trialCpuMs = Math.round(work.trialCpuMs)
+  work.loadMs = Math.round(work.loadMs)
   work.wholeMs.passed = Math.round(work.wholeMs.passed)
   work.wholeMs.detected = Math.round(work.wholeMs.detected)
   let widened: RunResult['widened']

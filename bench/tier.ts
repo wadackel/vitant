@@ -21,7 +21,7 @@ const slow = ['h3:session', 'excalidraw:angle', 'effect:option', 'solid:schedule
 const apps = ['umami:constants', 'formbricks:validate', 'immich:album']
 
 const scopes = process.argv[2] === 'slow' ? slow : process.argv[2] === 'apps' ? apps : process.argv.length > 2 ? process.argv.slice(2) : quick
-const rows: string[][] = [['scope', 's', 'whole runs', 'whole s pass/det', 'trials', 'trial cpu s', 'workers', 'quiet', 'rounds', 'changed', 'truth']]
+const rows: string[][] = [['scope', 's', 'whole runs', 'whole s pass/det', 'trials', 'trial cpu s', 'workers', 'loads', 'load s', 'quiet', 'rounds', 'changed', 'truth']]
 let wrong = false
 for (const name of scopes) {
   const [target, scope] = name.split(':')
@@ -49,6 +49,8 @@ for (const name of scopes) {
     String(report.work.trials),
     seconds(report.work.trialCpuMs),
     String(report.work.workers),
+    String(report.work.loads ?? ''),
+    report.work.loadMs === undefined ? '' : seconds(report.work.loadMs),
     String(report.quiet),
     String(report.rounds),
     String(report.changed ?? ''),

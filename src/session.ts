@@ -470,6 +470,9 @@ export function createRuntime(siteCount: number, mutantCount: number): Runtime {
   return runtime
 }
 
+/** The message a worker kept for a later call takes that call's `VITEST_POOL_ID` from, see `src/keep.ts`. */
+export const POOL_ID_MESSAGE = '__vitant_pool_id__'
+
 /**
  * Keeps count, from the start of a worker, of the calls it has sent to the
  * main process and has no answer to. A copy of the worker reads the same
@@ -509,6 +512,9 @@ if (send) {
     if (answer && answer.t === 's') unanswered.delete(answer.i)
   })
 }
+process.on('message', (message) => {
+  if (message !== null && typeof message === 'object' && '${POOL_ID_MESSAGE}' in message) process.env.VITEST_POOL_ID = String(message['${POOL_ID_MESSAGE}'])
+})
 `
 
 export function sessionPaths(dir: string) {

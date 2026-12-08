@@ -104,6 +104,8 @@ export function mergeReports(reports: RunResult[]): RunResult {
         detected: sum(reports.map((report) => report.work.wholeMs.detected)),
       },
       workers: sum(reports.map((report) => report.work.workers)),
+      loads: sum(reports.map((report) => report.work.loads)),
+      loadMs: sum(reports.map((report) => report.work.loadMs)),
     },
     nearest,
     widened,
