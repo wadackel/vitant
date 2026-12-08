@@ -1223,6 +1223,8 @@ const staticMutants = new Uint8Array(config.mutantCount)
  */
 const hookHits = new Uint8Array(config.siteCount)
 const hookMutants = new Uint8Array(config.mutantCount)
+/** Of those, the mutants a test left to run as the project set it up reached, see `admit`. */
+const apartMutants = new Uint8Array(config.mutantCount)
 /** Whether the test file is past its imports and `describe` bodies. */
 let loaded = false
 let plan: RoundPlan | undefined
@@ -1258,12 +1260,14 @@ function replays(file: string): boolean {
  * Folds hits recorded outside any test (module load, `beforeAll`) into the
  * static set, with the mutants that would have made a difference there.
  */
-function drainStaticHits(): void {
+function drainStaticHits(apart = false): void {
   // A draw while the file loaded or in a hook outside the tests makes what
   // the probes saw there one draw's, as it does for a test.
   const drew = draws() !== drawsWhenEmptied
   const reached = drainCoverage()
-  outside(drew ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached)
+  const hits = drew ? { sites: reached.sites, mutants: reached.sites.flatMap(mutantsAt) } : reached
+  outside(hits)
+  if (apart) for (const mutant of hits.mutants) apartMutants[mutant] = 1
 }
 
 /** `draws()` when the marks of what ran were last taken or emptied. */
@@ -3787,6 +3791,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           staticMutants: mutants,
           hookSites: marked(hookHits),
           hookMutants: marked(hookMutants),
+          apartMutants: marked(apartMutants),
           // Only a pass that gave every test its run: one that fills in what
           // a worker that was lost left out passes the others by, and one for
           // the tests that failed is for them alone.
@@ -3991,7 +3996,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.passive) {
         // What a test reached that this worker only passed through is
         // another worker's to report.
-        if (this.passiveApart) drainStaticHits()
+        if (this.passiveApart) drainStaticHits(true)
         forgetHits()
         this.passive = false
         limitStretch(0)

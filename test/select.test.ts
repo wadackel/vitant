@@ -118,7 +118,7 @@ describe('the test files round 1 runs', () => {
   })
   const entry = (deps: string[], tests: CachedTest[], at: Record<string, string> = {}): CachedFile => ({
     deps: Object.fromEntries(deps.map((dep) => [dep, at[dep] ?? hashFile(path.join(dir, dep))])),
-    staticSites: [], hookSites: [], staticMutants: [], whole: {}, reads: [],
+    staticSites: [], hookSites: [], staticMutants: [], apartMutants: [], whole: {}, reads: [],
     tests: Object.fromEntries(tests.map((t, i) => [`id${i}`, t])),
   })
 
@@ -181,7 +181,7 @@ describe('the test files round 1 runs', () => {
 })
 
 describe('the cache a run over a diff leaves', () => {
-  const file = (deps: string[]): CachedFile => ({ deps: Object.fromEntries(deps.map((dep) => [dep, 'h'])), staticSites: [], hookSites: [], staticMutants: [], whole: {}, tests: {}, reads: [] })
+  const file = (deps: string[]): CachedFile => ({ deps: Object.fromEntries(deps.map((dep) => [dep, 'h'])), staticSites: [], hookSites: [], staticMutants: [], apartMutants: [], whole: {}, tests: {}, reads: [] })
   const earlier: Cache = {
     fingerprint: 'f',
     mutants: { 'src/a.ts': ['a1', 'a2', 'a3'], 'src/b.ts': ['b1'] },

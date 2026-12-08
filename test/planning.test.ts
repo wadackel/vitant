@@ -422,6 +422,21 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(drawSamples(state)).toEqual([])
   })
 
+  it('are every file for a mutant a test run apart reached, once the nearest passed, before any other file it may have failed', () => {
+    // A retried test tries nothing: what it reaches is recorded apart from the file's hooks.
+    const status = inspect([{ type: 'file', file: files[0], tests: [], staticSites: [], hookMutants: [3, 4], apartMutants: [3], complete: true, at: 0 } as SessionRecord])
+    expect([...status.staticMutants.get(files[0])!]).toEqual([3, 4])
+    expect([...status.apartMutants.get(files[0])!]).toEqual([3])
+    const state = newWidening()
+    const failedLoading = new Map([[files[2], 3]])
+    expect(beyondLimit(state, mutant(3, { loading: true, apart: true, passedWithin: false, failedLoading }))).toEqual([])
+    expect(beyondLimit(state, mutant(3, { loading: true, apart: true, failedLoading }))).toEqual(files.slice(1))
+    expect(state.why.get(3)).toBe('apart')
+    expect(beyondLimit(state, mutant(4, { loading: true, failedLoading }))).toEqual([files[2]])
+    // It goes to every file already, so it is no sample.
+    expect(drawSamples(state)).toEqual([])
+  })
+
   it('are every file for the first of a source file\'s mutants that passed the nearest, one for every eight, up to eight', () => {
     const state = newWidening()
     const seen = (ids: number[], source = 0) => {

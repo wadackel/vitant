@@ -382,6 +382,8 @@ interface FileRecord {
   hookSites?: number[]
   /** Mutants that would have changed a value there. */
   hookMutants?: number[]
+  /** Of those, the ones a test run apart reached: one that is expected to fail, retried or repeated, which tries no mutant. */
+  apartMutants?: number[]
   /** The pass was made to measure the tests with no mutant tried, and gave every test its run. */
   pristine?: boolean
   /** How many tests that pass left out for failing with no mutant on. */
@@ -819,6 +821,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const taints = new Map<string, number>()
   /** Per test file, the mutants that would have changed a value while it loaded. */
   const staticMutants = new Map<string, Set<number>>()
+  /** Per test file, those of them a test run apart reached, see `FileRecord`. */
+  const apartMutants = new Map<string, Set<number>>()
   /** Test files that open something while they load which copies made afterwards would share. */
   const sharing = new Set<string>()
   /** Per test file, the most a copy made for a run of it held of its own, see `HeldRecord`. */
@@ -1052,6 +1056,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       const set = staticMutants.get(record.file) ?? new Set()
       for (const mutant of [...(record.staticMutants ?? []), ...(record.hookMutants ?? [])]) set.add(mutant)
       staticMutants.set(record.file, set)
+      const apartSet = apartMutants.get(record.file) ?? new Set()
+      for (const mutant of record.apartMutants ?? []) apartSet.add(mutant)
+      apartMutants.set(record.file, apartSet)
     }
     if (record.type === 'whole') {
       wholeRecords.push(record)
@@ -1485,7 +1492,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, apartMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1561,7 +1568,7 @@ const besideOnly = new Map<number, string>()
 const nearestFiles = new Map<number, string[]>()
 
 /** Why a mutant was run against test files beyond the limit, see `beyondLimit`. */
-export type Widened = 'few' | 'affinity' | 'sampled' | 'escalated'
+export type Widened = 'few' | 'apart' | 'affinity' | 'sampled' | 'escalated'
 /** What `beyondLimit` and `drawSamples` have decided so far in a run. */
 export type Widening = {
   why: Map<number, Widened>
@@ -1582,8 +1589,15 @@ const SAMPLE_MOST = 8
 /**
  * With a limit on the files a mutant is run against, the files beyond it the
  * mutant is run against all the same. The tests' share of a source file
- * ranks the files well for most code and badly for two kinds of it. Code
- * that runs while a module loads gives no test a share: where three test
+ * ranks the files well for most code and badly for three kinds of it. Code
+ * that only tests run apart reach, tests that are expected to fail, retried
+ * or repeated and so try no mutant, gives no test a share, and each file
+ * uses it in its own way: once the files within the limit have passed, the
+ * mutant is run against every file that reaches it. In comfyui, whose tests
+ * are all retried, the nearest was the first file by path and 13 of 226
+ * survivors failed another file; running the rest, replayed over the 49
+ * scopes of a `--fast` run, cost about one hundredth of their time. Code
+ * that runs while a module loads gives no test a share either: where three test
  * files or fewer load the module the mutant is run against all of them, and
  * otherwise, once the files within the limit have passed, against the file
  * in which the most other load-time mutants of its source failed, as one
@@ -1602,6 +1616,8 @@ export function beyondLimit(
     source: number
     /** Whether the mutant's code runs while some test file loads. */
     loading: boolean
+    /** Whether a test run apart, which tries no mutant, reached its code (`FileRecord.apartMutants`). */
+    apart?: boolean
     /** The files that reach it, nearest first. */
     ranked: readonly string[]
     within: ReadonlySet<string>
@@ -1624,6 +1640,10 @@ export function beyondLimit(
     return rest
   }
   if (!mutant.passedWithin) return []
+  if (mutant.apart) {
+    state.why.set(id, 'apart')
+    return rest
+  }
   if (mutant.loading) {
     const failed = mutant.failedLoading
     let best: string | undefined
@@ -2378,7 +2398,9 @@ function planPhase(
     const failedLoading = new Map<number, Map<string, number>>()
     /** Per mutant that passed the files within the limit, the files beyond it. */
     const beyond = new Map<number, string[]>()
+    const untried = new Set<number>()
     if (confirmFiles !== Infinity) {
+      for (const mutants of status.apartMutants.values()) for (const mutant of mutants) untried.add(mutant)
       escalate(widening, status.whole, sourceOf)
       const loading = new Set<number>()
       for (const mutants of status.staticMutants.values()) for (const mutant of mutants) loading.add(mutant)
@@ -2421,7 +2443,7 @@ function planPhase(
       if (confirmFiles !== Infinity) {
         const passedWithin = [...within].every((file) => wholeVerdict(status.whole.get(wholeKey(mutant, file))) === 'passed')
         const failed = failedLoading.get(source)
-        for (const file of beyondLimit(widening, { id: mutant, source, loading, ranked, within, passedWithin, failedLoading: failed })) within.add(file)
+        for (const file of beyondLimit(widening, { id: mutant, source, loading, apart: untried.has(mutant), ranked, within, passedWithin, failedLoading: failed })) within.add(file)
         if (widening.passed.get(source)?.has(mutant)) beyond.set(mutant, ranked.filter((file) => !within.has(file)))
       }
       const open = ranked.filter((file) => within.has(file) && unjudged(mutant, file))
@@ -2687,6 +2709,7 @@ function restore(
         staticSites: [...sites(cached.staticSites), ...[...bindingKeys(generated, root)].filter(([, key]) => cached.reads.includes(key) || !cache.watched.includes(key)).map(([site]) => site)],
         hookSites: sites(cached.hookSites),
         staticMutants: ids(cached.staticMutants ?? []),
+        apartMutants: ids(cached.apartMutants),
         complete: true,
         modules: Object.keys(cached.deps).map((dep) => path.join(root, dep)),
         at: 0,
@@ -4278,6 +4301,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         staticSites: pass.staticSites.filter((site) => !generated.readSites.has(site)).map(siteKey),
         hookSites: (pass.hookSites ?? []).filter((site) => !generated.readSites.has(site)).map(siteKey),
         staticMutants: toKeys(status.staticMutants.get(file) ?? []),
+        apartMutants: toKeys(status.apartMutants.get(file) ?? []),
         whole: {},
         tests: {},
         reads: [...readKeys].filter(([site]) => status.staticSites.get(file)?.has(site) || status.hookSites.get(file)?.has(site) || status.exercised.get(file)?.has(site)).map(([, key]) => key),
@@ -4354,7 +4378,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   work.wholeMs.detected = Math.round(work.wholeMs.detected)
   let widened: RunResult['widened']
   if (confirmFiles !== Infinity) {
-    widened = { few: 0, affinity: 0, sampled: 0, escalated: 0, sources: [] }
+    widened = { few: 0, apart: 0, affinity: 0, sampled: 0, escalated: 0, sources: [] }
     for (const why of widening.why.values()) widened[why]++
     widened.sources = [...widening.escalated.values()].map((mutant) => relative(options.root, generated.mutants[mutant].file)).sort()
   }

@@ -17,7 +17,7 @@ import { relative } from './session.ts'
  * version of the tool, so results the instrumenter got wrong before a fix
  * would be reused.
  */
-const FORMAT = 18
+const FORMAT = 19
 
 export interface CachedTest {
   name: string
@@ -43,6 +43,8 @@ export interface CachedFile {
   hookSites: string[]
   /** Mutants that would have changed a value while the file loaded. */
   staticMutants: string[]
+  /** Of those, the ones a test run apart reached. */
+  apartMutants: string[]
   /** How a run of the whole file with the mutant always on ended. */
   whole: Record<string, 'failed' | 'timeout' | 'passed'>
   tests: Record<string, CachedTest>

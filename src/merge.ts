@@ -52,6 +52,7 @@ export function mergeReports(reports: RunResult[]): RunResult {
   const widened = reports.every((report) => report.widened)
     ? {
         few: sum(reports.map((report) => report.widened!.few)),
+        apart: sum(reports.map((report) => report.widened!.apart)),
         affinity: sum(reports.map((report) => report.widened!.affinity)),
         sampled: sum(reports.map((report) => report.widened!.sampled)),
         escalated: sum(reports.map((report) => report.widened!.escalated)),
