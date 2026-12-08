@@ -642,6 +642,8 @@ interface CalmRecord {
   tests?: string[]
   /** How long the run took. */
   ms?: number
+  /** Other files' runs could go beside it, see `RoundPlan.together`. */
+  together?: boolean
 }
 
 interface ControlRecord {
@@ -890,6 +892,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const restless = new Set<string>()
   /** Per file, how many such runs have been made. */
   const calms = new Map<string, number>()
+  /** Per file, how many of them passed, beside other files' runs and with the machine to themselves, see `CalmRecord.together`. */
+  const calmsPassed = new Map<string, { together: number; apart: number }>()
+  /** Per file, its runs with a mutant made with nothing else running, see `WholeJob.quiet`. */
+  const quietRuns = new Map<string, number>()
   /** Per test given its one run in a copy with no mutant on, whether every such run passed. */
   const apart = new Map<string, boolean>()
   /** Per mutant and test (`wholeKey(mutant, test)`), how the test's one run with the mutant in a copy went. */
@@ -1016,6 +1022,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.type === 'died') stopped.add(record.mutant)
     if (record.type === 'calm') {
       calms.set(record.file, (calms.get(record.file) ?? 0) + 1)
+      if (record.verdict === 'passed' && record.together !== undefined) {
+        const passed = calmsPassed.get(record.file) ?? { together: 0, apart: 0 }
+        passed[record.together ? 'together' : 'apart']++
+        calmsPassed.set(record.file, passed)
+      }
       if (record.verdict !== 'passed') {
         if (record.tests?.length) for (const test of record.tests) restive.add(test)
         else restless.add(record.file)
@@ -1055,6 +1066,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     }
     if (record.type === 'whole') {
       wholeRecords.push(record)
+      if (record.quiet) quietRuns.set(record.file, (quietRuns.get(record.file) ?? 0) + 1)
       if (record.ms !== undefined) {
         const took = wholeTook.get(record.file) ?? { ms: 0, runs: 0 }
         took.ms += record.ms
@@ -1485,7 +1497,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2555,6 +2567,11 @@ function planPhase(
       asked.add(mutant)
       wholeJob(mutant, file, false, true)
     }
+    // What two files can do to each other in a plain run they do here too,
+    // and a busy machine is what the runs that pass with no mutant on are
+    // there to show: those of a file whose runs have failed each other wait
+    // for the machine to themselves, every other file goes beside them.
+    const together = new Set(strictQuiet ? [] : Object.keys(plan.whole).filter((file) => !status.exclusive.has(file)))
     // Among them runs with no mutant on, as alone as they are: two before
     // the first of a file, one after every six and one at the end. One such
     // run passes one time in five for a test that fails four times in five
@@ -2575,21 +2592,25 @@ function planPhase(
         early: status.sharing.has(file) || !status.staticSites.has(file),
         plain: status.uncopied.has(file),
       })
-      const mixed: WholeJob[] = [calm(), calm()]
+      // The two before and every sixth are counted over the file's rounds of
+      // such runs, the one at the end is each round's own: a third run of
+      // headlamp's `storybook.test.tsx` for a mutant whose two failures named
+      // two tests came with three of these, 227 s to 339 s of a round with one
+      // run to make. Only those made as alone as these count: a test that fails
+      // alone can pass beside other files' runs, and the other way round.
+      const made = status.quietRuns.get(file) ?? 0
+      const passed = status.calmsPassed.get(file)?.[together.has(file) ? 'together' : 'apart'] ?? 0
+      const mixed: WholeJob[] = Array.from({ length: Math.max(0, 2 - passed) }, calm)
       list.forEach((job, index) => {
         mixed.push(job)
-        if ((index + 1) % 6 === 0 && index + 1 < list.length) mixed.push(calm())
+        if ((made + index + 1) % 6 === 0 && index + 1 < list.length) mixed.push(calm())
       })
       mixed.push(calm())
       addWork(file, 0, 0, mixed.length - list.length)
       plan.whole[file] = mixed
     }
     plan.quiet = Object.keys(plan.whole).length > 0
-    // What two files can do to each other in a plain run they do here too,
-    // and a busy machine is what the runs that pass with no mutant on are
-    // there to show: those of a file whose runs have failed each other wait
-    // for the machine to themselves, every other file goes beside them.
-    plan.together = strictQuiet ? [] : Object.keys(plan.whole).filter((file) => !status.exclusive.has(file))
+    plan.together = [...together]
     if (plan.quiet) return { plan, workByFile, alternatives }
   }
   for (const file of workers < 2 ? [] : status.pairWanted) {
