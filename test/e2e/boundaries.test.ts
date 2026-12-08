@@ -201,9 +201,11 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(statusOf(19, 'n / 2')).toBe('Killed')
   expect(statusOf(17, 'n <= 0')).toBe('Survived')
   expect(statusOf(15, 'printed -= 1')).toBe('Survived')
+  expect(statusOf(19, 'prefix')).toBe('Survived')
   const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
   const said = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
-    .filter((line) => line.includes('test/banner.test.ts')).map((line) => JSON.parse(line) as { type: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number })
+    .filter((line) => line.includes('test/banner.test.ts'))
+    .map((line) => JSON.parse(line) as { type: string; nonRepeatable?: boolean; replayMs?: number; why?: string; copies?: number; attempts?: number; suspected?: number[] })
   const anchors = said.filter((record) => record.type === 'anchor')
   expect(anchors.filter((record) => record.why !== undefined)).toEqual([])
   expect(anchors.length).toBeGreaterThan(0)
@@ -211,6 +213,11 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   const found = said.filter((record) => record.type === 'test' && record.nonRepeatable)
   expect(found.filter((record) => (record.replayMs ?? Infinity) < 50).length).toBeGreaterThan(0)
   expect(found.filter((record) => (record.replayMs ?? 0) >= 85).length).toBeGreaterThan(0)
+  // A try after one that passed is the test's second run in its process, which
+  // fails whatever is on, and names no mutant as one the test failed with.
+  const second = found.filter((record) => (record.attempts ?? 0) > 2)
+  expect(second.length).toBeGreaterThan(0)
+  expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
 describe('a test file that fails outside its tests with no mutant on', () => {

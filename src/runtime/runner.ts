@@ -3949,7 +3949,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // The processes of the round that come to the test after this one copy themselves before it, see `anchor`.
           claim(`once.${test.id}`)
           run.unverified.push(run.mutant)
-          run.suspected.push(run.mutant)
+          // A failure after a try that ran here is the test's second run, which
+          // fails whatever is on: named as a lead, it had a run of the file made
+          // for that mutant under `--fast`, 344 of them in a run of freelens.
+          if (run.attempts === 2) run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
           run.attempt = 'mutant'
         } else if (failed) {
