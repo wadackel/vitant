@@ -49,6 +49,15 @@ export function mergeReports(reports: RunResult[]): RunResult {
         ms: reports.map((report) => report.nearest!.ms).reduce((a, b) => Array.from({ length: Math.max(a.length, b.length) }, (_, i) => (a[i] ?? 0) + (b[i] ?? 0))),
       }
     : undefined
+  const widened = reports.every((report) => report.widened)
+    ? {
+        few: sum(reports.map((report) => report.widened!.few)),
+        affinity: sum(reports.map((report) => report.widened!.affinity)),
+        sampled: sum(reports.map((report) => report.widened!.sampled)),
+        escalated: sum(reports.map((report) => report.widened!.escalated)),
+        sources: reports.flatMap((report) => report.widened!.sources).sort(),
+      }
+    : undefined
   const wholeRuns = { ...reports[0].wholeRuns }
   for (const kind of Object.keys(wholeRuns) as (keyof typeof wholeRuns)[]) wholeRuns[kind] = sum(reports.map((report) => report.wholeRuns[kind]))
 
@@ -97,6 +106,7 @@ export function mergeReports(reports: RunResult[]): RunResult {
       workers: sum(reports.map((report) => report.work.workers)),
     },
     nearest,
+    widened,
     unplaced: sum(reports.map((report) => report.unplaced)),
     // A file with another extension is left out by every share.
     skippedFiles: [...new Map(reports.flatMap((report) => report.skippedFiles).map((skipped) => [skipped.file, skipped])).values()].sort((a, b) => (a.file < b.file ? -1 : 1)),
