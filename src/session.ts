@@ -127,6 +127,14 @@ export interface RoundPlan {
   driven: Record<string, string[]>
   /** Per test file, the most resident memory a worker had at the end of one of its tests, unmutated, where that was measured. */
   rss: Record<string, number>
+  /**
+   * Per test file with tries in the round whose runs to be copied before a
+   * test are all trials of leads (`WholeJob.checksLead`): how many of its
+   * processes are to make them. Any process that finds such a run open takes
+   * it otherwise, and each that does leaves the tries it was given to the
+   * next round.
+   */
+  walkers: Record<string, number>
 }
 
 export interface WholeJob {
@@ -196,6 +204,25 @@ export interface WholeJob {
    * in a copy, without which its failing in one says nothing.
    */
   trial?: string
+  /**
+   * With `trial`, for a test that can be run twice: the run is to show that a
+   * failure the test had with the mutant while trying it in a worker, with
+   * its file to itself, was not what earlier tries there left behind. That
+   * try had the file to itself, so this run need not: it goes beside the
+   * file's other runs and tries.
+   */
+  checksLead?: boolean
+  /** With `checksLead`, what the test took with no mutant on, from which the limits of its try are reckoned. */
+  trialMs?: number
+  /** With `checksLead`, how many loop iterations the test ran with no mutant on, from which its try's count was reckoned. */
+  trialLoops?: number
+  /**
+   * With `checksLead`, made in place of the try with its file to itself that
+   * a test is to make of a mutant it failed or looped with next to other runs
+   * of its file: the file has no other process in the round, so that a
+   * failure here is that try's and the trial's at once.
+   */
+  alone?: boolean
   site: number
   /** The mutant's code runs while the file loads, as far as is known. */
   early: boolean
