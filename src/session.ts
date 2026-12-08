@@ -412,11 +412,16 @@ export function globalBinding<T>(name: string, make: () => T): { value: T; set: 
 /** The binding the hook observer (`writeHookObserver`) makes in a worker, which the runner and Vitest's rewritten `withTimeout` read. */
 export const HOOK_GLOBAL = '__vitant_hook'
 
+/** The binding `channelWatch` makes for the runner to tell a test that nothing can wake before its limit, see `endHung` there. */
+export const HUNG_GLOBAL = '__vitant_hung'
+
 export interface HookObserver {
   /** The module of Vitest that was rewritten, once it has loaded. */
   patched: { module: string; hash: string } | false
   /** Called as a hook with a deadline begins; what it returns follows the hook, see `MutationRunner`. */
   start?: (timeout: number) => object | undefined
+  /** Called as a test with a deadline begins, with the timer Vitest set for it, see `endHung` in the runner. */
+  test?: (timer: unknown) => void
 }
 
 export function createRuntime(siteCount: number, mutantCount: number): Runtime {
@@ -508,6 +513,38 @@ if (send) {
     const answer = envelope(message, 0)
     if (answer && answer.t === 's') unanswered.delete(answer.i)
   })
+}
+// Every timer and immediate of Node's from the start, those it makes for
+// itself included, and the handles there before the project's code runs.
+const hung = require('node:vm').runInThisContext('let ${HUNG_GLOBAL} = { on: false, base: 0, pending: new Set(), check: undefined }; ${HUNG_GLOBAL}')
+if (process.env.VITANT_FORK) {
+  let promises = false
+  let limit = 1024
+  const hook = require('node:async_hooks').createHook({
+    init(_id, type, _trigger, resource) {
+      if (type === 'PROMISE') promises = true
+      if (type !== 'Timeout' && type !== 'Immediate') return
+      hung.pending.add(resource)
+      if (hung.pending.size <= limit) return
+      for (const held of hung.pending) if (held._destroyed) hung.pending.delete(held)
+      limit = Math.max(1024, hung.pending.size * 2)
+    },
+    // A hook told of promises slows every one; a Node without the option tells.
+    trackPromises: false,
+  })
+  hook.enable()
+  void new Promise(() => {})
+  if (!promises) {
+    const addon = require(process.env.VITANT_FORK)
+    const probe = setTimeout(() => {}, 1)
+    hung.base = typeof addon.quietLoopNow === 'function' ? addon.quietLoopNow() - probe._idleStart : 0
+    hung.on = typeof addon.quietStart === 'function' && addon.quietStart((now, otherDueIn) => hung.check?.(now, otherDueIn))
+    clearTimeout(probe)
+  }
+  if (!hung.on) {
+    hook.disable()
+    hung.pending.clear()
+  }
 }
 `
 
