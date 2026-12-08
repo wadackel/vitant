@@ -3170,10 +3170,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           runtime.t = false
           runtime.a = this.whole.mutant
           runtime.d = 0
-          // A loop ends at its count, as in the try whose lead this checks:
-          // held to what a run of the file allows it, each of yaml's leads
-          // from a loop waited out the test's five seconds, one after another.
-          if (this.whole.checksLead) runtime.x = this.loopLimit
+          // A loop ends at the count of the try whose lead this checks, and a
+          // stretch without a pause at its limit: held to the file's, yaml's
+          // trials of `json-test-suite.ts` counted to 48 million iterations
+          // where their tries had stopped at about one million, and took 4 to 9 s each.
+          if (this.whole.checksLead) {
+            runtime.x = this.loopLimit
+            runtime.l = (this.whole.trialLoops ?? 0) * config.loopFactor + config.loopSlack
+            limitStretch(limitMs({ baselineMs: this.whole.trialMs ?? 0 }))
+          }
         }
         return super.onBeforeTryTask?.(test, options)
       }

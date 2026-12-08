@@ -214,6 +214,15 @@ export interface WholeJob {
   checksLead?: boolean
   /** With `checksLead`, what the test took with no mutant on, from which the limits of its try are reckoned. */
   trialMs?: number
+  /** With `checksLead`, how many loop iterations the test ran with no mutant on, from which its try's count was reckoned. */
+  trialLoops?: number
+  /**
+   * With `checksLead`, made in place of the try with its file to itself that
+   * a test is to make of a mutant it failed or looped with next to other runs
+   * of its file: the file has no other process in the round, so that a
+   * failure here is that try's and the trial's at once.
+   */
+  alone?: boolean
   site: number
   /** The mutant's code runs while the file loads, as far as is known. */
   early: boolean

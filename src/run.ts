@@ -2071,7 +2071,7 @@ function planPhase(
     stalled: false,
     witnesses: [],
     trial: test,
-    ...(checksLead ? { checksLead, trialMs: status.tests.get(test)?.coverage?.baselineMs ?? 0 } : {}),
+    ...(checksLead ? { checksLead, trialMs: status.tests.get(test)?.coverage?.baselineMs ?? 0, trialLoops: status.tests.get(test)?.coverage?.baselineLoops ?? 0 } : {}),
     site: of < 0 ? -1 : siteOf[of],
     // The mutant comes on at the test: the file loads without it either way.
     // Where loading leaves something open a lead's trial is made in a copy
@@ -2494,6 +2494,43 @@ function planPhase(
       // for the file as for runs of the whole file would each go through
       // the tests before it to find the copies taken.
       work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testMs.get(file) ?? 0))
+    }
+  }
+  // With `--fast` a test that failed or looped with a mutant next to other
+  // runs of its file tries it again with the file to itself, and a failure
+  // there waits a round for its trial: of the trials on CI, 4,170 of 5,144 on
+  // immich `services` and 2,003 of 2,043 on element-plus `table` were such,
+  // and their rounds took 247 s and 114 s. Where those tries are all the
+  // file has to do in the round, each is made as its trial instead, the file
+  // given one process: a copy that fails where that process passes the test
+  // is the try with the file to itself and the trial at once. The file's
+  // other tries wait for the next round: on immer one try of another mutant
+  // sent 299 such tries of `base.js` to a round of their own.
+  if (fastLeads && settling && cloning) {
+    const retries = new Map<string, { mutant: number; test: string }[]>()
+    const kept = new Set<string>()
+    for (const [id, entry] of Object.entries(plan.tests)) {
+      const test = status.tests.get(id)
+      if (!test) continue
+      // A test's run with no mutant on to see whether it fails again is the file's run to make.
+      if (entry.mutants === undefined) kept.add(test.file)
+      if (entry.mutants === undefined || test.coverage === undefined || test.failed || status.apart.get(id) === false) continue
+      for (const mutant of entry.mutants) {
+        if (!retryAlone.has(mutant) || !besideLeft(status, mutant).includes(id) || status.unwalked.has(wholeKey(mutant, test.file))) continue
+        ;(retries.get(test.file) ?? retries.set(test.file, []).get(test.file)!).push({ mutant, test: id })
+      }
+    }
+    for (const [file, pairs] of retries) {
+      if (kept.has(file) || file in plan.probe || (plan.whole[file]?.length ?? 0) > 0) continue
+      if (status.sharing.has(file) || status.uncopied.has(file) || status.unwalked.has(file)) continue
+      for (const id of Object.keys(plan.tests)) if (status.tests.get(id)?.file === file) delete plan.tests[id]
+      workByFile.delete(file)
+      for (const { mutant, test } of pairs) {
+        ;(plan.whole[file] ??= []).push({ ...trialJob(mutant, file, test, true, true), alone: true })
+        addWork(file, 0, 0, 1)
+        const work = workByFile.get(file)!
+        work.wholeMs = Math.max(work.wholeMs, (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS)
+      }
     }
   }
   // The two runs of a pair wait for each other, each holding a worker, which takes two.
@@ -4012,10 +4049,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // while they wait their turn.
         const serial = runsInLine(status, next.plan, spec.moduleId)
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined && !job.checksLead)
+        const retriesAlone = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.alone)
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns
-            : serial
+            : serial || retriesAlone
               ? 1
               : Math.max(1, Math.min(work.wholeRuns, worth, Math.ceil(3 * options.maxWorkers * share)))
         for (let i = 0; i < wholeUnits; i++) {
