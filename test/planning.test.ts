@@ -575,3 +575,33 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     expect(status.awaiting.has(0)).toBe(false)
   })
 })
+
+describe('a mutant held as detected while files a test led to are still to be run', () => {
+  // As in freelens's `utils`: tests of twelve files failed with a mutant next
+  // to other runs of their files, and the files were run one a round, each
+  // round waiting on its slowest run, eleven of them after the first passed.
+  const files = Array.from({ length: 4 }, (_, i) => `/project/lead-${i}.test.ts`)
+  const records: SessionRecord[] = [
+    ...files.map((file) => ({ type: 'file', file, tests: [file], staticSites: [], complete: true, at: 0 }) as SessionRecord),
+    ...files.map((file) => probe(file)),
+    ...files.map((file) => probe(file, file, { mode: 'planned', sole: false, suspected: [0], unverified: [0], attempts: 2, at: 2 })),
+  ]
+  const run = (file: string, verdict: 'passed' | 'failed', at: number) =>
+    ({ type: 'whole', file, mutant: 0, verdict, test: file, by: 'copied after load', at }) as SessionRecord
+  const planned = (more: SessionRecord[]) => {
+    const { plan } = planRound(inspect([...records, ...more]), new Uint8Array([1]), files, new Map(), [0], [0])
+    return Object.keys(plan.whole).filter((file) => plan.whole[file].some((job) => job.mutant === 0))
+  }
+
+  it('has them run one at a time while none has passed, since one that fails settles it', () => {
+    expect(planned([])).toEqual([files[0]])
+  })
+
+  it('has more of them run at once after one passed', () => {
+    expect(planned([run(files[0], 'passed', 3), run(files[1], 'passed', 4)])).toEqual([files[2], files[3]])
+  })
+
+  it('has one run at a time again while a run that failed is still to be settled', () => {
+    expect(planned([run(files[0], 'passed', 3), run(files[1], 'passed', 4), run(files[2], 'failed', 5)])).toHaveLength(1)
+  })
+})

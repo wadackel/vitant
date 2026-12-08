@@ -2455,7 +2455,11 @@ function planPhase(
     }
   }
   // Confirming every file that gave a lead repeats a mutant's detection;
-  // one file can settle it, with another tried if that run passes.
+  // one file can settle it, with another tried if that run passes. Once one
+  // has passed, the rest go as for files no test led to, all at once where
+  // runs are copies: one a round, a mutant of freelens's `utils` waited
+  // eleven rounds after its first passed, and over the 50 benchmark scopes
+  // the runs at once would have added a single run.
   for (const [mutant, files] of status.suspects) {
     if (status.detected.has(mutant)) continue
     const open = [...files].filter((file) => unjudged(mutant, file))
@@ -2466,7 +2470,11 @@ function planPhase(
     // The cheaper loading failure cannot confirm a witness found in another file.
     const freshAlternative = (file: string) => alternativeFiles.has(file) && !status.whole.has(wholeKey(mutant, file))
     open.sort((a, b) => Number(freshAlternative(b)) - Number(freshAlternative(a)) || (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0))
-    wholeJob(mutant, open[0], true)
+    const passed = [...files].filter((file) => wholeVerdict(status.whole.get(wholeKey(mutant, file))) === 'passed').length
+    // A failure still to be settled goes alone: what settles it ends the search.
+    const unsettled = open.some((file) => !awaitsRun(status.whole.get(wholeKey(mutant, file))))
+    const wave = passed === 0 || unsettled ? 1 : cloning ? open.length : passed
+    for (const file of open.slice(0, wave)) wholeJob(mutant, file, true)
   }
   // A lead waiting for its trial has it in the next round, beside whatever
   // else that round makes: each test's one run with the mutant in a copy that
