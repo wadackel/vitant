@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planRound, runsInLine, type SessionRecord, stalledRound, statefulFiles } from '../src/run.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -458,5 +458,54 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
     expect(state.why.get(20)).toBe('escalated')
     expect(beyondLimit(state, mutant(8, { source: 1 }))).toEqual([])
+  })
+
+  it('are, once the nearest passed, the files in which three mutants or more failed where no try of theirs had', () => {
+    const killed = { runs: 1, repeated: 1, beside: 0, quiet: 1, knowing: 0, died: 0, failed: 1, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, inert: 0, failures: [{ keys: ['t'], quiet: true, how: 'failed' }] }
+    const whole = new Map([
+      ...[0, 1, 2].map((id) => [`${id}\n${files[3]}`, killed] as const),
+      // A failure a lead in the same file foretold, one of a load-time mutant, and a pass do not count.
+      ...[3, 4].map((id) => [`${id}\n${files[4]}`, killed] as const),
+      [`5\n${files[4]}`, { ...killed, passed: 1 }],
+      [`6\n${files[4]}`, killed],
+      [`7\n${files[4]}`, killed],
+    ])
+    const evidence = new Map([
+      [3, [{ kind: 'lead' as const, file: files[4] }]],
+      // A lead in another file does not hold a failure back.
+      [6, [{ kind: 'lead' as const, file: files[0] }]],
+    ])
+    expect(statefulFiles(whole, evidence, new Set([7]))).toEqual(new Set([files[3]]))
+    expect(statefulFiles(whole, evidence, new Set())).toEqual(new Set([files[3], files[4]]))
+
+    const state = newWidening()
+    const stateful = new Set([files[0], files[3]])
+    expect(beyondLimit(state, mutant(0, { stateful, passedWithin: false }))).toEqual([])
+    // A file within the limit is not one to add.
+    expect(beyondLimit(state, mutant(0, { stateful }))).toEqual([files[3]])
+    expect([...state.stateful]).toEqual([[0, new Set([files[3]])]])
+    // Nor are they for a load-time mutant, which has its own.
+    expect(beyondLimit(state, mutant(1, { stateful, loading: true }))).toEqual([])
+    // Such a mutant is still one of those samples are drawn from.
+    for (let id = 2; id < 9; id++) beyondLimit(state, mutant(id))
+    expect(drawSamples(state)).toEqual([0])
+  })
+
+  it('are every file for every mutant of a source once two of its mutants failed a file where state flows', () => {
+    const state = newWidening()
+    const stateful = new Set([files[3]])
+    for (const id of [0, 1, 2]) beyondLimit(state, mutant(id, { stateful }))
+    const sourceOf = [0, 0, 0]
+    // The first failure, and a failure of a file the mutant was not run against for state, leave the source as it is.
+    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[4]}`, failure()], [`2\n${files[3]}`, pass]]), sourceOf)
+    expect(state.escalated.size).toBe(0)
+    expect(beyondLimit(state, mutant(2, { stateful }))).toEqual([files[3]])
+    // Nor does a failure that changed nothing.
+    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[3]}`, failure(1)]]), sourceOf)
+    expect(state.escalated.size).toBe(0)
+    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[3]}`, failure()]]), sourceOf)
+    expect([...state.escalated]).toEqual([[0, 1]])
+    expect(beyondLimit(state, mutant(2, { stateful }))).toEqual(files.slice(1))
+    expect(state.why.get(2)).toBe('escalated')
   })
 })

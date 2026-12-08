@@ -55,6 +55,7 @@ export function mergeReports(reports: RunResult[]): RunResult {
         affinity: sum(reports.map((report) => report.widened!.affinity)),
         sampled: sum(reports.map((report) => report.widened!.sampled)),
         escalated: sum(reports.map((report) => report.widened!.escalated)),
+        stateful: sum(reports.map((report) => report.widened!.stateful)),
         sources: reports.flatMap((report) => report.widened!.sources).sort(),
       }
     : undefined

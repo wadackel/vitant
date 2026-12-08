@@ -243,10 +243,11 @@ export interface RunResult {
   nearest?: { detected: number[]; ms: number[] }
   /**
    * With a limit, how many mutants were run against files beyond it all the
-   * same, by why (see `beyondLimit`), and the source files a sampled mutant
-   * of which failed a file beyond the limit, every mutant of which was.
+   * same, by why (see `beyondLimit`), how many of those that passed the
+   * files within it were run against files where state flows between tests,
+   * and the source files every mutant of which was run against every file.
    */
-  widened?: Record<Widened, number> & { sources: string[] }
+  widened?: Record<Widened, number> & { stateful: number; sources: string[] }
   unplaced: number
   skippedFiles: SkippedFile[]
   vitestVersion: string
@@ -1523,10 +1524,14 @@ export type Widening = {
   why: Map<number, Widened>
   /** Per source file, its mutants that passed every file within the limit, in the order they were seen to. */
   passed: Map<number, Set<number>>
-  /** Per source file a sampled mutant of which failed a file beyond the limit, that mutant. */
+  /** Per source file whose every mutant is run against every file, the mutant whose failure beyond the limit decided it. */
   escalated: Map<number, number>
+  /** Per mutant that passed every file within the limit, the files beyond it it was run against for state flowing between their tests. */
+  stateful: Map<number, Set<string>>
+  /** Per source file, its mutants that failed such a file. */
+  failedStateful: Map<number, Set<number>>
 }
-export const newWidening = (): Widening => ({ why: new Map(), passed: new Map(), escalated: new Map() })
+export const newWidening = (): Widening => ({ why: new Map(), passed: new Map(), escalated: new Map(), stateful: new Map(), failedStateful: new Map() })
 const widening = newWidening()
 /** A load-time mutant whose module this many test files or fewer load is run against all of them. */
 const FEW_LOADERS = 3
@@ -1534,6 +1539,10 @@ const FEW_LOADERS = 3
 const SAMPLE_EVERY = 8
 /** ...and no more than this many of a source file. */
 const SAMPLE_MOST = 8
+/** A test file in which runs of this many mutants failed where none of their tries had shows state flowing between its tests, ... */
+const STATEFUL_KILLS = 3
+/** ...and a source file this many of whose mutants fail such a file beyond the limit is run against every file. */
+const STATEFUL_ESCALATE = 2
 
 /**
  * With a limit on the files a mutant is run against, the files beyond it the
@@ -1547,9 +1556,11 @@ const SAMPLE_MOST = 8
  * that file took the place of a nearest file that detected 28 mutants it
  * passed with, over the 32 scopes of a `--fast` run. And where state flows
  * from test to test, a mutant whose every try passed can fail the run of a
- * file other than the nearest: see `drawSamples`. Which mutants go further
- * depends on the runs' verdicts and the mutants' order, never on how long
- * anything took.
+ * file other than the nearest: once the files within the limit have passed
+ * it is run against the files where that has been seen (see
+ * `statefulFiles`), and samples of its source file against every file (see
+ * `drawSamples`). Which mutants go further depends on the runs' verdicts and
+ * the mutants' order, never on how long anything took.
  */
 export function beyondLimit(
   state: Widening,
@@ -1565,6 +1576,8 @@ export function beyondLimit(
     passedWithin: boolean
     /** Per test file, how many load-time mutants of the same source failed in it, in a run of the file or a try of one of its tests. */
     failedLoading?: ReadonlyMap<string, number>
+    /** The test files where state flows between tests, see `statefulFiles`. */
+    stateful?: ReadonlySet<string>
   },
 ): string[] {
   const { id, source, ranked, within } = mutant
@@ -1595,7 +1608,39 @@ export function beyondLimit(
   }
   const passed = state.passed.get(source) ?? new Set()
   state.passed.set(source, passed.add(id))
-  return []
+  const flowing = rest.filter((file) => mutant.stateful?.has(file))
+  if (flowing.length === 0) return []
+  const files = state.stateful.get(id) ?? new Set()
+  for (const file of flowing) files.add(file)
+  state.stateful.set(id, files)
+  return flowing
+}
+
+/**
+ * The test files where state flows between tests: those in which runs of
+ * at least three mutants of code that runs in tests failed where none of
+ * the mutant's tries in the file had. Such a run fails on what an earlier
+ * test left behind, which the nearest files say nothing of. Counted per
+ * source file instead, from its own mutants' failures alone, solid's
+ * scheduler lost the files it fails beyond the limit: only mutants of other
+ * sources had failed there.
+ */
+export function statefulFiles(
+  whole: ReadonlyMap<string, WholeState>,
+  evidence: ReadonlyMap<number, readonly Evidence[]>,
+  loading: ReadonlySet<number>,
+): Set<string> {
+  const failures = new Map<string, number>()
+  for (const [key, entry] of whole) {
+    const verdict = wholeVerdict(entry)
+    if (verdict !== 'failed' && verdict !== 'timeout') continue
+    const newline = key.indexOf('\n')
+    const mutant = Number(key.slice(0, newline))
+    const file = key.slice(newline + 1)
+    if (loading.has(mutant) || evidence.get(mutant)?.some((entry) => entry.kind === 'lead' && entry.file === file)) continue
+    failures.set(file, (failures.get(file) ?? 0) + 1)
+  }
+  return new Set([...failures].filter(([, count]) => count >= STATEFUL_KILLS).map(([file]) => file))
 }
 
 /**
@@ -1619,7 +1664,16 @@ export function drawSamples(state: Widening): number[] {
   return drawn
 }
 
-/** Marks the source files a sampled mutant of which failed a run of a file: every file within the limit had passed with it. */
+/**
+ * Marks the source files a mutant of which failed a file beyond the limit
+ * after every file within it had passed: one sampled mutant, or two run
+ * against files where state flows between tests. Such runs reach many of a
+ * source's mutants, and one failure among them says less of the rest than
+ * a sample's. Samples alone hinged on which mutants were drawn: of solid's
+ * `signal.ts`, 10 of 182 that passed the nearest file failed a farther one,
+ * and the first eight of a random order of passing hold none of them nearly
+ * two times in three.
+ */
 export function escalate(
   state: Widening,
   whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert'>>,
@@ -1627,8 +1681,18 @@ export function escalate(
 ): void {
   for (const [key, entry] of whole) {
     if (entry.failed + entry.timedOut + entry.died - entry.inert === 0) continue
-    const mutant = Number(key.slice(0, key.indexOf('\n')))
-    if (state.why.get(mutant) === 'sampled' && !state.escalated.has(sourceOf[mutant])) state.escalated.set(sourceOf[mutant], mutant)
+    const newline = key.indexOf('\n')
+    const mutant = Number(key.slice(0, newline))
+    const source = sourceOf[mutant]
+    if (state.escalated.has(source)) continue
+    if (state.why.get(mutant) === 'sampled') {
+      state.escalated.set(source, mutant)
+      continue
+    }
+    if (!state.stateful.get(mutant)?.has(key.slice(newline + 1))) continue
+    const failed = state.failedStateful.get(source) ?? new Set()
+    state.failedStateful.set(source, failed.add(mutant))
+    if (failed.size >= STATEFUL_ESCALATE) state.escalated.set(source, mutant)
   }
 }
 
@@ -2320,6 +2384,7 @@ function planPhase(
     const failedLoading = new Map<number, Map<string, number>>()
     /** Per mutant that passed the files within the limit, the files beyond it. */
     const beyond = new Map<number, string[]>()
+    let stateful = new Set<string>()
     if (confirmFiles !== Infinity) {
       escalate(widening, status.whole, sourceOf)
       const loading = new Set<number>()
@@ -2331,6 +2396,7 @@ function planPhase(
           failedLoading.set(sourceOf[mutant], counts)
         }
       }
+      stateful = statefulFiles(status.whole, status.evidence, loading)
     }
     for (let mutant = 0; mutant < state.length; mutant++) {
       // Code no test reaches is reported as such and not run.
@@ -2363,7 +2429,7 @@ function planPhase(
       if (confirmFiles !== Infinity) {
         const passedWithin = [...within].every((file) => wholeVerdict(status.whole.get(wholeKey(mutant, file))) === 'passed')
         const failed = failedLoading.get(source)
-        for (const file of beyondLimit(widening, { id: mutant, source, loading, ranked, within, passedWithin, failedLoading: failed })) within.add(file)
+        for (const file of beyondLimit(widening, { id: mutant, source, loading, ranked, within, passedWithin, failedLoading: failed, stateful })) within.add(file)
         if (widening.passed.get(source)?.has(mutant)) beyond.set(mutant, ranked.filter((file) => !within.has(file)))
       }
       const open = ranked.filter((file) => within.has(file) && unjudged(mutant, file))
@@ -3105,6 +3171,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   widening.why.clear()
   widening.passed.clear()
   widening.escalated.clear()
+  widening.stateful.clear()
+  widening.failedStateful.clear()
   let generated = generate(options)
   const generateMs = performance.now() - startedAt
   watchedReads = generated.mutants.map((mutant) => mutant.reads)
@@ -4225,7 +4293,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   work.wholeMs.detected = Math.round(work.wholeMs.detected)
   let widened: RunResult['widened']
   if (confirmFiles !== Infinity) {
-    widened = { few: 0, affinity: 0, sampled: 0, escalated: 0, sources: [] }
+    widened = { few: 0, affinity: 0, sampled: 0, escalated: 0, stateful: widening.stateful.size, sources: [] }
     for (const why of widening.why.values()) widened[why]++
     widened.sources = [...widening.escalated.values()].map((mutant) => relative(options.root, generated.mutants[mutant].file)).sort()
   }
