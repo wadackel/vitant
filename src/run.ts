@@ -2302,7 +2302,24 @@ function planPhase(
     const took = status.wholeTook.get(file)
     workByFile.get(file)!.wholeMs = Math.max(testMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
   }
-  if (workByFile.size === 0) {
+  // A mutant's runs of whole files wait only for what can still change them:
+  // a try of it, which may lead to a file, and a measure of a file that
+  // reaches it, which may change the files that do and how near they are.
+  // Planned once no try or measure was left anywhere, 91 in a hundred of the
+  // 14,631 survivors' first runs on 49 scopes came two rounds or more after
+  // their mutant's last try. Not while a file's tests are still to say what
+  // they reach at all, or to run again unmutated: they may reach anything.
+  const waiting = workByFile.size > 0
+  const partial = waiting && !settling && retrying.size === 0 && files.every((file) => status.completeFiles.has(file))
+  if (!waiting || partial) {
+    // Files whose tests try mutants or are measured this round get no such
+    // run beside them: a file whose tries have one process is what lets
+    // them count as made with the file to itself, and a pass that would
+    // stand beside such tries waits for them (see the main loop).
+    const busy = new Set(workByFile.keys())
+    const measuring = new Set(Object.keys(plan.probe))
+    const toTry = new Set<number>()
+    for (const list of remaining.values()) for (const mutant of list) toTry.add(mutant)
     const covering = new Map<number, Set<string>>()
     for (const test of status.tests.values()) {
       // What only the hooks after a test meet no test tried, and the file's run is all there is.
@@ -2374,7 +2391,8 @@ function planPhase(
       return [...taken]
     }
     unconfirmed.clear()
-    const { unsure } = status
+    // A file still to be measured is unsure only until it is: every mutant left would be run against it.
+    const unsure = partial ? new Set([...status.unsure].filter((file) => !measuring.has(file))) : status.unsure
     const failedLoading = new Map<number, Map<string, number>>()
     /** Per mutant that passed the files within the limit, the files beyond it. */
     const beyond = new Map<number, string[]>()
@@ -2401,6 +2419,7 @@ function planPhase(
         loaders.add(file)
         loading = true
       }
+      if (partial && (toTry.has(mutant) || [...loaders].some((file) => measuring.has(file)))) continue
       const reads = watchedReads[mutant]
       const readsIn = (file: string) =>
         reads!.some((site) => status.staticSites.get(file)?.has(site) || status.exercised.get(file)?.has(site) || status.hookSites.get(file)?.has(site))
@@ -2447,11 +2466,12 @@ function planPhase(
       const wave = cloning ? (done > 0 ? open.length : 4) : Math.max(1, done)
       const likely = done === 0 && open.length > 0 && familiarity(open[0], source) > 0
       const batch = suspect.length > 0 ? suspect : (rarelyFails && !likely) || confirmFiles !== Infinity ? open : open.slice(0, wave)
-      for (const file of batch) wholeJob(mutant, file, false)
+      for (const file of batch) if (!busy.has(file)) wholeJob(mutant, file, false)
     }
     // Drawn after the loop: how many of a source file's mutants passed is known once each has been seen.
+    // A sample a busy file keeps waiting is planned in a later round, as `beyondLimit` then runs it against every file.
     if (confirmFiles !== Infinity) {
-      for (const mutant of drawSamples(widening)) for (const file of beyond.get(mutant) ?? []) if (unjudged(mutant, file)) wholeJob(mutant, file, false)
+      for (const mutant of drawSamples(widening)) for (const file of beyond.get(mutant) ?? []) if (unjudged(mutant, file) && !busy.has(file)) wholeJob(mutant, file, false)
     }
   }
   // Confirming every file that gave a lead repeats a mutant's detection;

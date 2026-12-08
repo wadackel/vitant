@@ -575,3 +575,72 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     expect(status.awaiting.has(0)).toBe(false)
   })
 })
+
+describe('a mutant every test that reaches it has tried and passed with', () => {
+  // Its runs of whole files used to wait until no test had a try left and no
+  // file a measure, anywhere: 91 in a hundred of the survivors' first runs
+  // on 49 scopes came two rounds or more after their mutant's last try.
+  const [a, b, c, d] = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts']
+  const file = (name: string, tests: string[], complete = true) =>
+    ({ type: 'file', file: name, tests, staticSites: [], complete, at: 0 }) as SessionRecord
+  /** A test's unmutated run, reaching the sites of the mutants it covers. */
+  const reaches = (name: string, id: string, covered: number[], more: object = {}) =>
+    probe(name, id, { sites: covered, covered, ...more })
+  const tried = (name: string, id: string, survived: number[]) =>
+    probe(name, id, { mode: 'planned', sole: true, sites: [], covered: [], survived, attempts: survived.length, at: 2 })
+  const plan = (records: SessionRecord[], files: string[], mutants = 2) =>
+    planRound(inspect(records), new Uint8Array(mutants), files, new Map(), [...Array(mutants).keys()], new Array(mutants).fill(0)).plan
+  const runs = (planned: ReturnType<typeof plan>) =>
+    Object.entries(planned.whole).flatMap(([name, jobs]) => jobs.map((job) => [job.mutant, name]))
+
+  it('has them in the round in which another mutant is still tried, in another file', () => {
+    const planned = plan([file(a, ['a1']), file(b, ['b1']), reaches(a, 'a1', [0]), reaches(b, 'b1', [1]), tried(a, 'a1', [0])], [a, b])
+    expect(planned.tests.b1?.mutants).toEqual([1])
+    expect(runs(planned)).toEqual([[0, a]])
+  })
+
+  it('has none while another test that reaches it is still to try it', () => {
+    // Copies run a few files at once, so that the file whose test is done is among them.
+    planLeads({ led: false, fast: false, cloning: true })
+    try {
+      const planned = plan([file(a, ['a1']), file(b, ['b1']), reaches(a, 'a1', [0]), reaches(b, 'b1', [0, 1]), tried(a, 'a1', [0])], [a, b])
+      expect(planned.tests.b1?.mutants).toEqual(expect.arrayContaining([0, 1]))
+      expect(runs(planned)).toEqual([])
+    } finally {
+      planLeads({ led: false, fast: false, cloning: false })
+    }
+  })
+
+  it('has none in a file whose tests try mutants that round, which keeps their one process', () => {
+    const planned = plan([file(a, ['a1', 'a2']), reaches(a, 'a1', [0]), reaches(a, 'a2', [1]), tried(a, 'a1', [0])], [a])
+    expect(planned.tests.a2?.mutants).toEqual([1])
+    expect(runs(planned)).toEqual([])
+  })
+
+  it('has none while a file that reaches it is to be measured with no mutant tried', () => {
+    const records = [
+      file(a, ['a1']), file(b, ['b1']), file(c, ['c1']),
+      reaches(a, 'a1', [0]), reaches(b, 'b1', [1]), reaches(c, 'c1', [0], { pristine: false }),
+      tried(a, 'a1', [0]), tried(c, 'c1', [0]),
+    ]
+    const planned = plan(records, [a, b, c])
+    expect(planned.measure).toEqual([c])
+    expect(runs(planned)).toEqual([])
+    // A file measured that does not reach it holds nothing up, and is no file to run it against meanwhile.
+    const elsewhere = plan([...records.slice(0, 5), reaches(c, 'c1', [1], { pristine: false }), tried(a, 'a1', [0]), tried(c, 'c1', [1])], [a, b, c])
+    expect(elsewhere.measure).toEqual([c])
+    expect(runs(elsewhere)).toEqual([[0, a]])
+  })
+
+  it('has none while a file\'s tests are still to say what they reach', () => {
+    const planned = plan([file(a, ['a1']), file(b, ['b1']), file(d, ['d1', 'd2'], false), reaches(a, 'a1', [0]), reaches(b, 'b1', [1]), reaches(d, 'd1', []), tried(a, 'a1', [0])], [a, b, d])
+    expect(Object.keys(planned.probe)).toContain(d)
+    expect(runs(planned)).toEqual([])
+  })
+
+  it('has them as before once nothing else is left', () => {
+    const planned = plan([file(a, ['a1']), file(b, ['b1']), reaches(a, 'a1', [0]), reaches(b, 'b1', [1]), tried(a, 'a1', [0]), tried(b, 'b1', [1])], [a, b])
+    expect(planned.tests).toEqual({})
+    expect(runs(planned)).toEqual([[0, a], [1, b]])
+  })
+})
