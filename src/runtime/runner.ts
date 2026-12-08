@@ -33,6 +33,7 @@ import {
   type SessionConfig,
   sessionPaths,
 } from '../session.ts'
+import { spent as spentIn, untaken as untakenIn } from './claims.ts'
 import { countDraws, draws } from './draws.ts'
 import { giveUp, meet, take } from './turns.ts'
 
@@ -1537,14 +1538,9 @@ function claimChunk(testId: string, planned: PlannedTest, from: number): number 
   return -1
 }
 
-/** Whether a planned test still has work for a worker that reaches it. */
+/** Whether a planned test still has work for a worker that reaches it, see `untakenIn`. */
 function untaken(testId: string): boolean {
-  const planned = plan?.tests[testId]
-  if (!planned) return false
-  if (!planned.mutants) return !taken(testId)
-  const chunks = Math.ceil(planned.mutants.length / planned.chunk)
-  for (let index = 0; index < chunks; index++) if (!taken(`${testId}.${index}`)) return true
-  return false
+  return untakenIn(plan?.tests[testId], testId, taken)
 }
 
 function newRun(mode: TestRun['mode']): TestRun {
@@ -1935,19 +1931,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       return false
     }
 
-    /**
-     * Whether the file has nothing left for a process that takes it: every
-     * try of its tests is taken, it has no test to probe, and no run of it
-     * is open. The round gives a file as many processes as its tries would
-     * keep busy, but each process claims chunk after chunk while any is left:
-     * on headlamp 26 processes made every try of `storybook.test.tsx` in a
-     * round, and 238 more loaded it after them, 9 s each, to find none.
-     */
+    /** Whether the file has nothing left for a process that takes it, see `spentIn`. */
     private spent(file: string | undefined): boolean {
-      if (!plan || file === undefined || file in plan.probe) return false
-      const tests = plan.driven[file]
-      if (!tests || tests.some(untaken)) return false
-      return !(plan.whole[file] ?? []).some((job) => !claimed(`whole.${job.id}`) && this.open(job))
+      return plan !== undefined && file !== undefined && spentIn(plan, file, taken, (job) => this.open(job))
     }
 
     /** Whether this copy is to load the file once for its tries and copy itself for them, see `handTries`. */
