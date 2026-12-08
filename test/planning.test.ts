@@ -255,6 +255,27 @@ describe('runs of a file that failed in a different test each time', () => {
     expect(next.whole[file]?.filter((job) => job.mutant === 0).map((job) => job.quiet)).toEqual([true])
   })
 
+  const calm = (together: boolean, failed: string[] = []) =>
+    ({ type: 'calm', file, verdict: failed.length > 0 ? 'failed' : 'passed', tests: failed, together, at: 6 }) as SessionRecord
+  const kinds = (more: SessionRecord[] = []) => plan(more).whole[file]?.map((job) => (job.calm ? 'calm' : job.mutant))
+
+  it('have runs with no mutant on around the first such run', () => {
+    expect(planRound(inspect(records.slice(0, -1)), new Uint8Array([0]), [file], new Map(), [0], [0]).plan.whole[file]?.map((job) => (job.calm ? 'calm' : job.mutant)))
+      .toEqual(['calm', 'calm', 0, 'calm'])
+  })
+
+  it('make none before it where the first such round made them, and one after it', () => {
+    expect(kinds([calm(true), calm(true), calm(true)])).toEqual([0, 'calm'])
+    expect(kinds([calm(true), calm(true)])).toEqual([0, 'calm'])
+    expect(kinds([calm(true)])).toEqual(['calm', 0, 'calm'])
+  })
+
+  it('count none that failed, nor one made otherwise alone than the run to come', () => {
+    expect(kinds()).toEqual(['calm', 'calm', 0, 'calm'])
+    expect(kinds([calm(false), calm(false), calm(false)])).toEqual(['calm', 'calm', 0, 'calm'])
+    expect(kinds([calm(true), calm(true, [t3]), calm(true, [t3])])).toEqual(['calm', 0, 'calm'])
+  })
+
   it('are given no further run once that one failed in yet another test', () => {
     const third = { type: 'whole', file, mutant: 0, verdict: 'failed', test: t3, tests: [t3], alone: true, quiet: true, by: 'started', at: 7 } as SessionRecord
     expect(inspect([...records, third]).scattered.has(0)).toBe(true)
