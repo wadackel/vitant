@@ -1530,10 +1530,8 @@ export const newWidening = (): Widening => ({ why: new Map(), passed: new Map(),
 const widening = newWidening()
 /** A load-time mutant whose module this many test files or fewer load is run against all of them. */
 const FEW_LOADERS = 3
-/** One in this many of a source file's mutants that pass the files within the limit is sampled, ... */
-const SAMPLE_EVERY = 8
-/** ...and no more than this many of a source file. */
-const SAMPLE_MOST = 8
+/** One in this many of a source file's mutants that pass the files within the limit is sampled. */
+const SAMPLE_EVERY = 4
 
 /**
  * With a limit on the files a mutant is run against, the files beyond it the
@@ -1601,16 +1599,18 @@ export function beyondLimit(
 /**
  * The mutants newly sampled: of a source file's mutants that passed the
  * files within the limit, the first in the order they did, one for every
- * eight, up to eight. A sampled mutant is run against every file, and once
- * one fails a file beyond the limit every mutant of its source is (see
- * `escalate`). The first eight of every source file instead, replayed over
- * the 32 scopes of a `--fast` run, took over three times the time in runs
- * of whole files for one more mutant the suite detects.
+ * four. A sampled mutant is run against every file, and once one fails a
+ * file beyond the limit every mutant of its source is (see `escalate`).
+ * One in eight up to eight left solid's `signal.ts`, ten of whose 182
+ * mutants that pass the nearest fail a farther file, unescalated in 3 of 5
+ * runs. The first eight of every source file, replayed over the 32 scopes
+ * of a `--fast` run, took over three times the time in runs of whole files
+ * for one more mutant the suite detects.
  */
 export function drawSamples(state: Widening): number[] {
   const drawn: number[] = []
   for (const passed of state.passed.values()) {
-    for (const id of [...passed].slice(0, Math.min(SAMPLE_MOST, Math.floor(passed.size / SAMPLE_EVERY)))) {
+    for (const id of [...passed].slice(0, Math.floor(passed.size / SAMPLE_EVERY))) {
       if (state.why.has(id)) continue
       state.why.set(id, 'sampled')
       drawn.push(id)

@@ -422,7 +422,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(drawSamples(state)).toEqual([])
   })
 
-  it('are every file for the first of a source file\'s mutants that passed the nearest, one for every eight, up to eight', () => {
+  it('are every file for the first of a source file\'s mutants that passed the nearest, one for every four', () => {
     const state = newWidening()
     const seen = (ids: number[], source = 0) => {
       for (const id of ids) {
@@ -433,11 +433,12 @@ describe('with a limit on the files a mutant is run against, the files beyond it
       }
       return drawSamples(state)
     }
-    expect(seen([...Array(7).keys()])).toEqual([])
-    expect(seen([7, 8, 9])).toEqual([0])
-    expect(seen(Array.from({ length: 100 }, (_, i) => 10 + i))).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(seen([...Array(3).keys()])).toEqual([])
+    expect(seen([3, 4, 5])).toEqual([0])
+    // However many pass, one in four is drawn.
+    expect(seen(Array.from({ length: 100 }, (_, i) => 10 + i))).toEqual([1, 2, 3, 4, 5, ...Array.from({ length: 20 }, (_, i) => 10 + i)])
     // Another source file draws its own.
-    expect(seen(Array.from({ length: 8 }, (_, i) => 200 + i), 1)).toEqual([200])
+    expect(seen(Array.from({ length: 4 }, (_, i) => 200 + i), 1)).toEqual([200])
     // A sampled mutant stays so in the rounds after, before it has passed the nearest too.
     expect(beyondLimit(state, mutant(3, { passedWithin: false }))).toEqual(files.slice(1))
     expect(state.why.get(3)).toBe('sampled')
@@ -445,7 +446,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
 
   it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
     const state = newWidening()
-    for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
+    for (let id = 0; id < 4; id++) beyondLimit(state, mutant(id))
     expect(drawSamples(state)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
     // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
