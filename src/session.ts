@@ -517,7 +517,7 @@ if (send) {
 // Every timer and immediate of Node's from the start, those it makes for
 // itself included, and the handles there before the project's code runs.
 const hung = require('node:vm').runInThisContext('let ${HUNG_GLOBAL} = { on: false, base: 0, pending: new Set(), check: undefined }; ${HUNG_GLOBAL}')
-if (process.env.VITANT_FORK) {
+if (process.env.VITANT_FORK && require('node:worker_threads').isMainThread) {
   let promises = false
   let limit = 1024
   const hook = require('node:async_hooks').createHook({

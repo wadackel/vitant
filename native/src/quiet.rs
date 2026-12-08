@@ -79,6 +79,18 @@ pub fn quiet_start(env: Env, on_quiet: Unknown) -> bool {
     if unsafe { uv_handle_size(UV_ASYNC) } != ASYNC_PENDING + 8 {
         return false;
     }
+    // A worker thread's call would leave its env to be called from the main
+    // thread's loop, which V8 ends the process for: the preload runs in the
+    // runner's watchdog thread too, where it now and then caught a timer of
+    // the main loop due within the millisecond.
+    let mut env_loop = ptr::null_mut();
+    // SAFETY: the loop of the calling env, compared with the default loop by address.
+    if unsafe { sys::napi_get_uv_event_loop(env.raw(), &mut env_loop) } != sys::Status::napi_ok
+        || env_loop.cast::<c_void>() != unsafe { uv_default_loop() }
+        || !QUIET.load(Ordering::Acquire).is_null()
+    {
+        return false;
+    }
     // SAFETY: look-ups of symbols in the running process.
     let (current, background) = unsafe {
         (libc::dlsym(libc::RTLD_DEFAULT, GET_CURRENT.as_ptr()), libc::dlsym(libc::RTLD_DEFAULT, HAS_PENDING_BACKGROUND_TASKS.as_ptr()))
