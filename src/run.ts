@@ -2311,12 +2311,32 @@ function planPhase(
   // they reach at all, or to run again unmutated: they may reach anything.
   const waiting = workByFile.size > 0
   const partial = waiting && !settling && retrying.size === 0 && files.every((file) => status.completeFiles.has(file))
+  // With `--fast`, the tries a test is to make alone of mutants it failed or
+  // looped with next to other runs of its file, where the file has nothing
+  // else to do this round: they wait for no round that settles failures.
+  // Such a file gets them before its survivors' runs, which would take its
+  // one process: made in one process one after another, they were a round
+  // of 47 s of query `core`'s 136 s on an Apple M6, after the survivors'.
+  const retries = new Map<string, { mutant: number; test: string }[]>()
+  if (fastLeads && cloning && !settling) {
+    for (const mutant of retryAlone) {
+      const left = state[mutant] === MUTANT_PENDING ? besideLeft(status, mutant) : []
+      if (left.length === 0) continue
+      // The tests of the file of its first such test, as in the rounds that settle failures.
+      const file = status.tests.get(left[0])!.file
+      if (workByFile.has(file) || status.pairWanted.has(file) || status.sharing.has(file) || status.uncopied.has(file) || status.unwalked.has(file)) continue
+      for (const id of left) {
+        if (status.tests.get(id)!.file !== file || status.apart.get(id) === false || status.unwalked.has(wholeKey(mutant, file))) continue
+        ;(retries.get(file) ?? retries.set(file, []).get(file)!).push({ mutant, test: id })
+      }
+    }
+  }
   if (!waiting || partial) {
     // Files whose tests try mutants or are measured this round get no such
     // run beside them: a file whose tries have one process is what lets
     // them count as made with the file to itself, and a pass that would
     // stand beside such tries waits for them (see the main loop).
-    const busy = new Set(workByFile.keys())
+    const busy = new Set([...workByFile.keys(), ...retries.keys()])
     const measuring = new Set(Object.keys(plan.probe))
     const toTry = new Set<number>()
     for (const list of remaining.values()) for (const mutant of list) toTry.add(mutant)
@@ -2526,9 +2546,9 @@ function planPhase(
   // is the try with the file to itself and the trial at once. The file's
   // other tries wait for the next round: on immer one try of another mutant
   // sent 299 such tries of `base.js` to a round of their own.
+  // In a round that still tries mutants or runs survivors, those chosen above
+  // are made so where the file was not given other runs since.
   if (fastLeads && cloning) {
-    const retries = new Map<string, { mutant: number; test: string }[]>()
-    const retry = (file: string, mutant: number, test: string) => (retries.get(file) ?? retries.set(file, []).get(file)!).push({ mutant, test })
     const kept = new Set<string>()
     if (settling) {
       for (const [id, entry] of Object.entries(plan.tests)) {
@@ -2539,29 +2559,13 @@ function planPhase(
         if (entry.mutants === undefined || test.coverage === undefined || test.failed || status.apart.get(id) === false) continue
         for (const mutant of entry.mutants) {
           if (!retryAlone.has(mutant) || !besideLeft(status, mutant).includes(id) || status.unwalked.has(wholeKey(mutant, test.file))) continue
-          retry(test.file, mutant, id)
-        }
-      }
-    } else {
-      // Nor does such a try wait for the rounds that settle failures, which
-      // come once no other mutant has a try or a run left: in a run on CI
-      // immich `services` made 3,670 of them in a round of 82 s of its own,
-      // after the round of its survivors' runs. In a round that still tries
-      // mutants it is made only in a file with nothing else to do, the tests
-      // of the file of the mutant's first such test, as below.
-      for (const mutant of retryAlone) {
-        const left = state[mutant] === MUTANT_PENDING ? besideLeft(status, mutant) : []
-        if (left.length === 0) continue
-        const file = status.tests.get(left[0])!.file
-        for (const id of left) {
-          if (status.tests.get(id)!.file === file && status.apart.get(id) !== false && !status.unwalked.has(wholeKey(mutant, file))) retry(file, mutant, id)
+          ;(retries.get(test.file) ?? retries.set(test.file, []).get(test.file)!).push({ mutant, test: id })
         }
       }
     }
     for (const [file, pairs] of retries) {
       if (kept.has(file) || file in plan.probe || (plan.whole[file]?.length ?? 0) > 0) continue
-      // A pair would give the file two more processes.
-      if (!settling && (workByFile.has(file) || status.pairWanted.has(file))) continue
+      if (!settling && workByFile.has(file)) continue
       if (status.sharing.has(file) || status.uncopied.has(file) || status.unwalked.has(file)) continue
       for (const id of Object.keys(plan.tests)) if (status.tests.get(id)?.file === file) delete plan.tests[id]
       workByFile.delete(file)
