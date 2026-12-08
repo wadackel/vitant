@@ -448,11 +448,11 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
     expect(drawSamples(state)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
-    // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
-    escalate(state, new Map([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
+    // One failure of a mutant that was not sampled is not enough, and one that changed nothing says nothing of the nearest.
+    escalate(state, new Map([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), new Map(), sourceOf)
     expect(state.escalated.size).toBe(0)
     expect(beyondLimit(state, mutant(3))).toEqual([])
-    escalate(state, new Map([['0\n' + files[3], failure()]]), sourceOf)
+    escalate(state, new Map([['0\n' + files[3], failure()]]), new Map(), sourceOf)
     expect([...state.escalated]).toEqual([[0, 0]])
     expect(beyondLimit(state, mutant(3))).toEqual(files.slice(1))
     expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
@@ -491,19 +491,25 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(drawSamples(state)).toEqual([0])
   })
 
-  it('are every file for every mutant of a source once two of its mutants failed a file where state flows', () => {
+  it('are every file for every mutant of a source once two others that passed the nearest failed a farther file no try of theirs had', () => {
     const state = newWidening()
     const stateful = new Set([files[3]])
-    for (const id of [0, 1, 2]) beyondLimit(state, mutant(id, { stateful }))
-    const sourceOf = [0, 0, 0]
-    // The first failure, and a failure of a file the mutant was not run against for state, leave the source as it is.
-    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[4]}`, failure()], [`2\n${files[3]}`, pass]]), sourceOf)
+    for (const id of [0, 1, 2, 3]) beyondLimit(state, mutant(id, { stateful }))
+    const sourceOf = [0, 0, 0, 0, 0]
+    const evidence = new Map([[1, [{ kind: 'lead' as const, file: files[2] }]]])
+    // One such failure is not enough. Nor do a failure a try in the file foretold, one within
+    // the limit, one that changed nothing, and one of a mutant not seen to pass the nearest count.
+    escalate(state, new Map([
+      [`0\n${files[3]}`, failure()],
+      [`1\n${files[2]}`, failure()],
+      [`2\n${files[0]}`, failure()],
+      [`3\n${files[4]}`, failure(1)],
+      [`4\n${files[4]}`, failure()],
+    ]), evidence, sourceOf)
     expect(state.escalated.size).toBe(0)
     expect(beyondLimit(state, mutant(2, { stateful }))).toEqual([files[3]])
-    // Nor does a failure that changed nothing.
-    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[3]}`, failure(1)]]), sourceOf)
-    expect(state.escalated.size).toBe(0)
-    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[3]}`, failure()]]), sourceOf)
+    // Whatever the run was made for: here a file the mutant was not run against for state.
+    escalate(state, new Map([[`0\n${files[3]}`, failure()], [`1\n${files[4]}`, failure()]]), evidence, sourceOf)
     expect([...state.escalated]).toEqual([[0, 1]])
     expect(beyondLimit(state, mutant(2, { stateful }))).toEqual(files.slice(1))
     expect(state.why.get(2)).toBe('escalated')

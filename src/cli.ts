@@ -266,7 +266,7 @@ if (confirm !== Infinity) {
       `--confirm ${confirm}: run against files beyond the nearest all the same: ${few} load-time mutant(s) whose module few test files load, ` +
         `${affinity} load-time mutant(s) against the file the most others of their source file failed in, ` +
         `${stateful} mutant(s) that passed the nearest against files where state flows between tests, ${sampled} sampled mutant(s) that passed the nearest, ` +
-        `and ${escalated} in ${sources.length} source file(s) where a sampled one, or two run against those files, failed a farther file${sources.length > 0 ? ` (${some(sources)})` : ''}`,
+        `and ${escalated} in ${sources.length} source file(s) where a sampled one, or two others that had passed the nearest, failed a farther file${sources.length > 0 ? ` (${some(sources)})` : ''}`,
     )
   }
 }
