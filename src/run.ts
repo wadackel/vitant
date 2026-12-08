@@ -2526,22 +2526,42 @@ function planPhase(
   // is the try with the file to itself and the trial at once. The file's
   // other tries wait for the next round: on immer one try of another mutant
   // sent 299 such tries of `base.js` to a round of their own.
-  if (fastLeads && settling && cloning) {
+  if (fastLeads && cloning) {
     const retries = new Map<string, { mutant: number; test: string }[]>()
+    const retry = (file: string, mutant: number, test: string) => (retries.get(file) ?? retries.set(file, []).get(file)!).push({ mutant, test })
     const kept = new Set<string>()
-    for (const [id, entry] of Object.entries(plan.tests)) {
-      const test = status.tests.get(id)
-      if (!test) continue
-      // A test's run with no mutant on to see whether it fails again is the file's run to make.
-      if (entry.mutants === undefined) kept.add(test.file)
-      if (entry.mutants === undefined || test.coverage === undefined || test.failed || status.apart.get(id) === false) continue
-      for (const mutant of entry.mutants) {
-        if (!retryAlone.has(mutant) || !besideLeft(status, mutant).includes(id) || status.unwalked.has(wholeKey(mutant, test.file))) continue
-        ;(retries.get(test.file) ?? retries.set(test.file, []).get(test.file)!).push({ mutant, test: id })
+    if (settling) {
+      for (const [id, entry] of Object.entries(plan.tests)) {
+        const test = status.tests.get(id)
+        if (!test) continue
+        // A test's run with no mutant on to see whether it fails again is the file's run to make.
+        if (entry.mutants === undefined) kept.add(test.file)
+        if (entry.mutants === undefined || test.coverage === undefined || test.failed || status.apart.get(id) === false) continue
+        for (const mutant of entry.mutants) {
+          if (!retryAlone.has(mutant) || !besideLeft(status, mutant).includes(id) || status.unwalked.has(wholeKey(mutant, test.file))) continue
+          retry(test.file, mutant, id)
+        }
+      }
+    } else {
+      // Nor does such a try wait for the rounds that settle failures, which
+      // come once no other mutant has a try or a run left: in a run on CI
+      // immich `services` made 3,670 of them in a round of 82 s of its own,
+      // after the round of its survivors' runs. In a round that still tries
+      // mutants it is made only in a file with nothing else to do, the tests
+      // of the file of the mutant's first such test, as below.
+      for (const mutant of retryAlone) {
+        const left = state[mutant] === MUTANT_PENDING ? besideLeft(status, mutant) : []
+        if (left.length === 0) continue
+        const file = status.tests.get(left[0])!.file
+        for (const id of left) {
+          if (status.tests.get(id)!.file === file && status.apart.get(id) !== false && !status.unwalked.has(wholeKey(mutant, file))) retry(file, mutant, id)
+        }
       }
     }
     for (const [file, pairs] of retries) {
       if (kept.has(file) || file in plan.probe || (plan.whole[file]?.length ?? 0) > 0) continue
+      // A pair would give the file two more processes.
+      if (!settling && (workByFile.has(file) || status.pairWanted.has(file))) continue
       if (status.sharing.has(file) || status.uncopied.has(file) || status.unwalked.has(file)) continue
       for (const id of Object.keys(plan.tests)) if (status.tests.get(id)?.file === file) delete plan.tests[id]
       workByFile.delete(file)
