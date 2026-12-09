@@ -220,6 +220,31 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
+// As tailwindcss's `canonicalize-candidates.test.ts`, with every process over
+// the memory it may hold: the first round's worker stops while its first test
+// tries mutants, and the tests after it are left without their unmutated run.
+it('gives the tests a worker of the first round left out their run in a pass that tries nothing, which gets to the end', () => {
+  const project = fixture('reprobe')
+  const report = reportPath('reprobe')
+  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '16', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  expect(result.counts).toMatchObject({ Killed: 13, Survived: 3, Pending: 0 })
+  const records = path.join(project, 'node_modules/.vitant/session/results')
+  const said = fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
+    .map((line) => JSON.parse(line) as { type: string; round?: number; at: number; mode?: string; name?: string; stop?: string; attempts?: number })
+    .sort((a, b) => a.at - b.at)
+  const first = said.find((record) => record.type === 'round' && record.round === 1)!
+  const probes = said.filter((record) => record.type === 'test' && record.mode === 'probe')
+  expect(probes.filter((record) => record.at <= first.at).map((record) => [record.name, record.stop])).toEqual([['runs', 'memory']])
+  // Trying there, the pass stopped for its memory at the next test as the first round had.
+  expect(probes.filter((record) => record.at > first.at).map((record) => [record.name, record.stop, record.attempts])).toEqual([
+    ['runs again', 'done', 1],
+    ['small', 'done', 1],
+    ['large', 'done', 1],
+  ])
+}, 120_000)
+
 describe('a test file that fails outside its tests with no mutant on', () => {
   const givenUp = (name: string, options: string[]) => {
     const report = reportPath(name)

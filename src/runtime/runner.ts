@@ -4010,7 +4010,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // In the first round heavy tests only report what they reach; the
           // main process then decides which test tries each mutant first.
           run.pristine = !this.attempted && !this.upset
-          const measuring = plan?.pristine.includes(test.file.filepath) && (this.measuring || !plan.measure.includes(test.file.filepath))
+          // The process that makes a file's pass tries nothing, a file the first round left part-way included:
+          // trying there, the pass stopped where that round had, for its memory in tailwindcss and for a test a
+          // mutant left broken in vue, every other round, 171 rounds of tailwindcss where 12 had done.
+          const measuring = this.measuring || (plan?.pristine.includes(test.file.filepath) === true && !plan.measure.includes(test.file.filepath))
           // A file that is measured has one worker, so what its tests try
           // there runs one after another while other workers may be idle;
           // past a point the rest is better left to the rounds that share it
