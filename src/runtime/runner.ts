@@ -3724,7 +3724,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return cloner!.exit(0)
       }
       if (this.whole!.calm) {
-        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
+        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(this.wholeFile!) === true })
         cloner!.done()
         return cloner!.exit(0)
       }
@@ -3842,7 +3842,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         })
         if (cloned) return this.leave()
         for (const file of this.whole.calm ? files : []) {
-          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
+          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(file.file.filepath) === true })
         }
         for (const file of this.whole.pair && !this.whole.calm ? files : []) {
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })
