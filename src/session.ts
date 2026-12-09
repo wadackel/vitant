@@ -209,7 +209,10 @@ export interface WholeJob {
    * failure the test had with the mutant while trying it in a worker, with
    * its file to itself, was not what earlier tries there left behind. That
    * try had the file to itself, so this run need not: it goes beside the
-   * file's other runs and tries.
+   * file's other runs and tries. So no mutant may ever have been on in the
+   * copy's line of processes: it is made before the file loads, or before the
+   * test (`before`) by a process that loaded the file and ran the tests before
+   * it with no mutant on, never by a process that tried mutants.
    */
   checksLead?: boolean
   /** With `checksLead`, what the test took with no mutant on, from which the limits of its try are reckoned. */
