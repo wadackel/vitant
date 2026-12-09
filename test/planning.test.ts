@@ -656,6 +656,13 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
     expect(plan.whole[once]).toBeUndefined()
   })
 
+  it('is not asked of a test whose probes saw no value change, its run having drawn from Math.random', () => {
+    const drawn = records.map((record) => (record.type === 'test' && record.id === 'once' ? { ...record, drew: true } : record))
+    const status = inspect(drawn)
+    const plan = planRound(status, new Uint8Array([0, 1, 1]), [wide, once], new Map(), [0, 1, 2], [0, 0, 0]).plan
+    expect(plan.whole[once]).toBeUndefined()
+  })
+
   it('is not asked of a test that tried the mutant before it was found unable to run twice', () => {
     const { plan } = next([probe(once, 'once', { mode: 'planned', sole: false, survived: [0], attempts: 1, at: 4 })])
     expect(plan.whole[once]).toBeUndefined()

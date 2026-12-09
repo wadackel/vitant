@@ -788,6 +788,8 @@ interface TestState {
     cleanup: number[]
     /** The sites the test's runs reached, whether or not the value there would have differed under a mutant. */
     reached: number[]
+    /** A run drew from `Math.random`, so `covered` is every mutant at the sites it reached, not those that change a value there. */
+    drew: boolean
     baselineMs: number
     baselineLoops: number
     rss: number
@@ -1150,6 +1152,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
           covered: [...covered],
           cleanup,
           reached: reachedSites,
+          drew: test.coverage?.drew === true || record.drew === true,
           baselineMs: record.baselineMs,
           baselineLoops: record.baselineLoops,
           rss: record.rss ?? 0,
@@ -1158,6 +1161,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         test.coverage.covered = [...covered]
         test.coverage.cleanup = cleanup
         test.coverage.reached = reachedSites
+        test.coverage.drew ||= record.drew === true
       }
     } else if (record.baseline === 'fail') {
       test.retry = record.baselineRetry
@@ -1822,13 +1826,15 @@ function planPhase(
     }
   }
   // A limit on the files a mutant is run against may leave such a test's file
-  // never run with a mutant it reaches, and the test, done since it was found
-  // unable to run twice, never tries it: `--fast` so left open 8 mutants that
-  // mikro-orm `core`'s suite detects. Such a test has this one run with each
-  // mutant still open that it reaches, has not tried, and its file was not run with.
+  // never run with a mutant it reaches, and the test, done once found unable to
+  // run twice, never tries it: so `--fast` left open 8 mutants mikro-orm's suite
+  // detects. Such a test runs once with each open mutant it has not tried and
+  // its probes saw change a value. Not with every mutant it reaches: freelens's
+  // 241 such tests drew from `Math.random`, and 4,207 such runs led 1 mutant.
   if (settling && cloning && confirmFiles !== Infinity) {
     for (const [id, test] of status.tests) {
       if (!test.done || test.failed || !test.coverage || !test.pristine || status.apart.get(id) === false || status.flaky.has(id)) continue
+      if (test.coverage.drew || status.unprobed.has(id)) continue
       if (status.sharing.has(test.file) || status.uncopied.has(test.file)) continue
       for (const mutant of test.coverage.covered) {
         if (state[mutant] !== MUTANT_PENDING || settledIn.has(mutant) || status.whole.has(wholeKey(mutant, test.file))) continue
