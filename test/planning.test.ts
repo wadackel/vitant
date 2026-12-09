@@ -654,6 +654,33 @@ describe('a mutant held as detected while files a test led to are still to be ru
   })
 })
 
+describe('a file whose first pass stopped part-way', () => {
+  // As tailwindcss's `canonicalize-candidates.test.ts`: the worker of the
+  // first round stopped for its memory at a test late in the file, and the
+  // tests after it had no unmutated run. Every process of the next round that
+  // went through the tests before its own reached that memory at that test.
+  const file = '/project/heavy.test.ts'
+  const records: SessionRecord[] = [probe(file, 'early'), probe(file, 'late', { stop: 'memory' })]
+  const planned = (fast: boolean) => {
+    planLeads({ led: false, fast, cloning: true })
+    try {
+      return planRound(inspect(records), new Uint8Array([0]), [file], new Map(), [0], [0]).plan
+    } finally {
+      planLeads({ led: false, fast: false, cloning: false })
+    }
+  }
+
+  it('has the tests left without that run probed, in order, by one process of the file, and its tries made by others that go through no test they do not drive', () => {
+    for (const fast of [false, true]) {
+      const plan = planned(fast)
+      expect(plan.probe[file]).toEqual(['early', 'late'])
+      expect(plan.measure).toEqual([file])
+      expect(Object.keys(plan.tests)).toContain('early')
+      expect(plan.replay).not.toContain(file)
+    }
+  })
+})
+
 describe('with a limit on the files a mutant is run against, a mutant that passed its nearest file, where a test of a farther file cannot run twice', () => {
   // As mikro-orm's `batch-update-relation-only-pk.sqlite.test.ts`: the test
   // was found unable to run twice in its first try, of another mutant, and

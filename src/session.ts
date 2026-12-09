@@ -66,7 +66,7 @@ export interface RoundPlan {
   probe: Record<string, string[]>
   /** Test files to go through once more without trying any mutant, so that no mutant has touched what the tests see. */
   pristine: string[]
-  /** Of `probe`, the files whose pass is one worker's: the worker that claims it probes every test and tries nothing, the others try and probe nothing. */
+  /** Of `probe`, the files whose pass is one worker's: the worker that claims it goes through every test, probing those not listed, and tries nothing; the others try and probe nothing. */
   measure: string[]
   /**
    * Tests that fail with no mutant on. A pass that measures their file

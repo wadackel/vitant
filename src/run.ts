@@ -2013,10 +2013,15 @@ function planPhase(
   }
   plan.pristine.push(...retrying)
   // A worker that died during the first round left the rest of its file
-  // without coverage; those tests are probed again, in order.
+  // without coverage; those tests are probed again, in order, by one worker
+  // of the file, as a pass is made. Made by every worker that came to the
+  // file, each ran every test before its own: tailwindcss's first worker had
+  // stopped for its memory, and 151 processes of its tries went through 48 s
+  // of tests each to stop for theirs at the same test, 8 tries apiece.
   for (const file of files) {
     if (status.completeFiles.has(file)) continue
     plan.probe[file] = [...status.tests].filter(([, test]) => test.file === file && test.coverage).map(([id]) => id)
+    plan.measure.push(file)
     addWork(file, PASS_MS, 1)
   }
   // What is still pending once nothing else is left to try has survived
