@@ -22,7 +22,10 @@ it('waits a while', async () => {
 // Cannot run twice in one process: each process has one try of it that
 // counts, and once one has found that, the processes after it copy
 // themselves before it for each of its tries rather than each running the
-// tests before it again.
+// tests before it again. It needs the labels prepared, so a process that
+// skips the first test fails it and the file's processes replay from the
+// start; and it passes with some mutants, after which a process's next try
+// of it fails whatever is on.
 it('prints the banner once', async () => {
   await sleep(130)
   expect(banner(3, 'x')).toBe('x:6:odd')
