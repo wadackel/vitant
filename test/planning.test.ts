@@ -616,6 +616,17 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
     expect(tried(next([failed(2), failed(3, true)]))).toEqual([near])
   })
 
+  it('is not tried by them once the file has loaded, before the record that names what ran then', () => {
+    const status = inspect([
+      ...[near, far].map((name) => ({ type: 'file', file: name, tests: [name], complete: false, at: 0 }) as SessionRecord),
+      { type: 'statics', file: near, sites: [0], at: 0 } as SessionRecord,
+      probe(near, near, { sites: [0, 1] }),
+      probe(far, far, { sites: [0], baselineMs: 20 }),
+    ])
+    const plan = planRound(status, new Uint8Array([0, 0]), [near, far], new Map(), [0, 1], [0, 0]).plan
+    expect(tried(plan)).toEqual([far])
+  })
+
   it('is tried by a file that reaches it only in its tests', () => {
     const plan = next([file(wide, false), probe(wide, wide, { sites: [0] })], [near, far, wide])
     expect(tried(plan)).toEqual([wide])

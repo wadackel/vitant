@@ -1931,6 +1931,10 @@ function planPhase(
   // not show, and that run is made first. On element-plus `table` such tries
   // took 1,299 s of 4,493 s with `--fast`. With `--led` alone a failed try
   // ends the search, and they are made.
+  // Its sites are known from the file's first load, before the record that
+  // names its mutants: on element-plus `table` that record came a round
+  // later, after 70,555 tries.
+  const runsAsLoads = (file: string, mutant: number) => status.staticMutants.get(file)?.has(mutant) === true || status.staticSites.get(file)?.has(siteOf[mutant]) === true
   const wholeFirst = new Map<number, Set<string>>()
   const runsWhole = (mutant: number): Set<string> => {
     let files = wholeFirst.get(mutant)
@@ -1938,7 +1942,7 @@ function planPhase(
     files = new Set()
     wholeFirst.set(mutant, files)
     if (takeLeads && !fastLeads) return files
-    const loads = (file: string) => status.staticMutants.get(file)?.has(mutant) === true && covering.get(mutant)?.has(file) === true
+    const loads = (file: string) => runsAsLoads(file, mutant) && covering.get(mutant)?.has(file) === true
     if (confirmFiles === Infinity) {
       for (const file of covering.get(mutant) ?? []) if (loads(file)) files.add(file)
       return files
@@ -1951,7 +1955,7 @@ function planPhase(
   // Once the file has failed with the mutant without settling it, its tests
   // try it as they would any other: what they find is what could settle it.
   const loadedBy = (file: string, mutant: number) => {
-    if (status.staticMutants.get(file)?.has(mutant) !== true || !runsWhole(mutant).has(file)) return false
+    if (!runsAsLoads(file, mutant) || !runsWhole(mutant).has(file)) return false
     const entry = status.whole.get(wholeKey(mutant, file))
     return entry === undefined || entry.failed + entry.timedOut + entry.died === 0
   }
