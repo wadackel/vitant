@@ -1948,8 +1948,17 @@ function planPhase(
       return files
     }
     const { targets, loading } = targetsOf(mutant)
+    // A file whose record has not yet named what ran as it loaded counts among
+    // the loaders by its sites, or the files three or fewer load would be
+    // tried in for a round before they were known to be run whole.
+    let early = false
+    for (const [file, sites] of status.staticSites) {
+      if (watchedReads[mutant] || status.staticMutants.get(file)?.size || !sites.has(siteOf[mutant])) continue
+      targets.add(file)
+      early = true
+    }
     const ranked = nearest([...targets], sourceOf[mutant])
-    for (const file of fewLoaders(loading, ranked) ? ranked : ranked.slice(0, confirmFiles)) if (loads(file)) files.add(file)
+    for (const file of fewLoaders(loading || early, ranked) ? ranked : ranked.slice(0, confirmFiles)) if (loads(file)) files.add(file)
     return files
   }
   // Once the file has failed with the mutant without settling it, its tests

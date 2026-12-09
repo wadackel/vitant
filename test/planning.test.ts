@@ -638,6 +638,18 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
     expect(tried(next()).sort()).toEqual([far, near])
   })
 
+  it('is not tried, with a limit, in any of three files known only by their sites to load it', () => {
+    planLeads({ led: false, fast: true, cloning: true, confirm: 1 })
+    const loaders = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts']
+    const status = inspect([
+      ...loaders.map((name) => ({ type: 'file', file: name, tests: [name], complete: false, at: 0 }) as SessionRecord),
+      ...loaders.map((name) => ({ type: 'statics', file: name, sites: [0], at: 0 }) as SessionRecord),
+      ...loaders.map((name, index) => probe(name, name, { sites: index === 0 ? [0, 1] : [0] })),
+    ])
+    const plan = planRound(status, new Uint8Array([0, 0]), loaders, new Map(), [0, 1], [0, 0]).plan
+    expect(tried(plan)).toEqual([])
+  })
+
   it('is tried, with a limit, in a file beyond it, and not in the one within it', () => {
     planLeads({ led: false, fast: true, cloning: true, confirm: 1 })
     const loaders = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts']
