@@ -21,6 +21,7 @@ import {
   globalBinding,
   readGlobalBinding,
   HOOK_GLOBAL,
+  HUNG_GLOBAL,
   type HookObserver,
   MUTANT_KILLED,
   MUTANT_PENDING,
@@ -558,6 +559,7 @@ function watch(): void {
   if (watching) return
   watching = true
   const before = addon ? threadIds() : undefined
+  if (hungWatch?.on) addon!.quietMark()
   const { port1: asked, port2: port } = new MessageChannel()
   asked.on('message', heartbeat)
   asked.unref()
@@ -578,6 +580,7 @@ function watch(): void {
     },
     transferList: [port],
   }).unref()
+  if (hungWatch?.on) addon!.quietOwn()
   ownStart = false
   for (const id of before ? threadIds() : []) if (!before!.has(id)) ownThreads.add(id)
 }
@@ -621,6 +624,12 @@ interface Cloner {
   poolThreads(): string[]
   /** The requests the event loop has under way, work handed to libuv's pool included. */
   requests(): number
+  /** Whether to ask, each time the event loop is about to wait, if only timers can wake it, see `endHung`. */
+  quietArm(on: boolean): void
+  /** Notes the handles the event loop holds now, for `quietOwn`. */
+  quietMark(): void
+  /** Counts the handles made since `quietMark` as this tool's own, which cannot wake a test. */
+  quietOwn(): void
   /** This process's time on a processor and ready for one, in milliseconds; null where the system does not say. */
   spent(): [number, number] | null
   Ended: { Done: number; Blocked: number; Memory: number; Lost: number }
@@ -1162,6 +1171,98 @@ function inTime(waited: Promise<unknown>): Promise<boolean> {
 // Read, not declared: a worker the channel watch is not loaded in has no such name, as in the suite.
 const watched = readGlobalBinding<Set<string>>('__vitant_unanswered')
 const unanswered = watched ?? new Set<string>()
+
+/** A timer or an immediate of Node's, by the fields its own code keeps. */
+interface Pending {
+  _destroyed?: boolean
+  /** The loop's time, less `HungWatch.base`, when a timer was set. */
+  _idleStart?: number
+  /** A timer's delay; an immediate has none. */
+  _idleTimeout?: number
+  refresh?(): unknown
+}
+
+/** What `channelWatch` keeps for telling that nothing can wake a test before its limit. */
+interface HungWatch {
+  /** Whether the addon watches the event loop and every timer is in `pending`. */
+  on: boolean
+  /** What to add to a timer's `_idleStart` for the loop's time. */
+  base: number
+  /** Every timer and immediate made, those since run or cleared among them until let go. */
+  pending: Set<Pending>
+  check?: (now: number, otherDueIn: number) => void
+}
+const hungWatch = readGlobalBinding<HungWatch>(HUNG_GLOBAL)
+/** The timers Vitest set for the limits of tests that `endHung` may end. */
+const hungLimits = new Set<Pending>()
+/**
+ * Worker threads the project started, until Node lets go of their handle as
+ * they end: one that is ending tells this thread through a handle of Node's
+ * own, with none of its own left open, and a test awaiting its end goes on.
+ */
+const projectWorkers = new Set<object>()
+if (hungWatch?.on) {
+  diagnostics.subscribe('worker_threads', (message) => {
+    if (ownStart) return
+    for (const worker of projectWorkers) if (ended(worker)) projectWorkers.delete(worker)
+    projectWorkers.add((message as { worker: object }).worker)
+  })
+}
+
+/** Whether Node has let go of a worker thread's handle, which it does as the thread's end reaches this one. */
+function ended(worker: object): boolean {
+  const handle = Object.getOwnPropertySymbols(worker).find((key) => key.description === 'kHandle')
+  return handle !== undefined && (worker as Record<symbol, unknown>)[handle] === null
+}
+
+/**
+ * Ends a test at once through the timer Vitest set for its limit, where
+ * nothing could wake the event loop before that timer fires: no handle the
+ * project opened, no request, nothing sent to the loop and no work of V8's
+ * under way (see `native/src/quiet.rs`), no call to the main process out,
+ * and no other timer due before the limit or with it, nor an immediate.
+ * The plain suite would sleep until the limit and fail the test there.
+ */
+function endHung(now: number, otherDueIn: number): void {
+  if (!hungWatch || calls > 0 || unanswered.size > 0) return
+  const { base, pending } = hungWatch
+  let limit: Pending | undefined
+  let due = Infinity
+  for (const timer of hungLimits) {
+    if (timer._destroyed) hungLimits.delete(timer)
+    else if (base + timer._idleStart! + timer._idleTimeout! < due) {
+      due = base + timer._idleStart! + timer._idleTimeout!
+      limit = timer
+    }
+  }
+  if (!limit) {
+    addon!.quietArm(false)
+    return
+  }
+  if (due <= now + 1 || (otherDueIn >= 0 && now + otherDueIn <= due)) return
+  for (const worker of projectWorkers) {
+    if (!ended(worker)) return
+    projectWorkers.delete(worker)
+  }
+  for (const held of pending) {
+    if (held._destroyed) pending.delete(held)
+    // A timer due with the limit can come first, and an immediate runs right after the wait the limit ends.
+    else if (!hungLimits.has(held) && (held._idleTimeout === undefined || base + held._idleStart! + held._idleTimeout <= due)) return
+  }
+  hungLimits.delete(limit)
+  if (hungLimits.size === 0) addon!.quietArm(false)
+  // Due on the next turn rather than called here, so that Node runs Vitest's handler as it would at the limit.
+  limit._idleTimeout = 1
+  limit.refresh!()
+}
+if (hungWatch?.on) hungWatch.check = endHung
+
+/** Whether a test may be ended by `endHung`: a failure from its limit is its end in the plain suite, with no later attempt. */
+function endsHung(test: TaskLike): boolean {
+  const task = test as { fails?: boolean; retry?: unknown; repeats?: number; concurrent?: boolean }
+  return !task.fails && (task.retry === undefined || task.retry === 0) && !(task.repeats! > 0) && !task.concurrent
+}
+
 let listening = false
 
 /** The call or the answer inside a message of the channel, however Vitest wraps it. */
@@ -1702,6 +1803,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           end: () => { scope.active = false },
         }
       }
+      hook.test = (timer: unknown) => {
+        const test = this.hungTest
+        this.hungTest = undefined
+        if (!test || !timer || typeof timer !== 'object') return
+        hungLimits.add(timer as Pending)
+        addon!.quietArm(true)
+      }
       // Replacing process listeners changes handlers owned by the project
       // and can invoke its patched listener-management methods.
       const unhandled = () => {
@@ -1716,6 +1824,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       trackCalls((globalThis as { __vitest_worker__?: { rpc?: object } }).__vitest_worker__, unhandled)
       if (cloner) trackChannel()
     }
+
+    /** The test of a run of a whole file whose limit `endHung` may end, until Vitest hands over its timer. */
+    private hungTest: TaskLike | undefined
 
     /** Tests admitted in `onBeforeRunTask`, waiting for their first attempt. */
     private admitted = new Map<string, TestRun>()
@@ -2408,6 +2519,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         await fn()
       } finally {
         if (limited && --this.wholeBodies === 0) wallDeadline[1] = 0
+        if (hungWatch?.on) {
+          this.hungTest = undefined
+          hungLimits.clear()
+          addon!.quietArm(false)
+        }
         this.clockOn()
       }
     }
@@ -3327,6 +3443,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const fn = vitest.getFn(test)
       if (!fn) throw new Error('Test function is not found')
       if (this.whole) {
+        // The walk's runs are the tests as they are, and only copied from.
+        this.hungTest = hungWatch?.on && !this.walking && endsHung(test) ? test : undefined
         // A lead's test is held to the limits its try had, as its loops are:
         // of 137 trials on CI that waited out Vitest's limit, five seconds or
         // more, 118 checked a try that this runner had ended in half a second
@@ -3608,7 +3726,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return cloner!.exit(0)
       }
       if (this.whole!.calm) {
-        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
+        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(this.wholeFile!) === true })
         cloner!.done()
         return cloner!.exit(0)
       }
@@ -3726,7 +3844,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         })
         if (cloned) return this.leave()
         for (const file of this.whole.calm ? files : []) {
-          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt })
+          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(file.file.filepath) === true })
         }
         for (const file of this.whole.pair && !this.whole.calm ? files : []) {
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })
