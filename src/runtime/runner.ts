@@ -2801,9 +2801,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // Nor can they be made from here then, and their next round makes them before the file loads.
         if (shares && unbegun.length > 0 && !this.unpaused) emit({ type: 'loading', file: this.wholeFile, why: 'unbegun' })
         // No copy is made of a process that holds something open: a test that was to have its one run in one has had its turn.
-        // Not one to be copied before the file loads, which another worker of the file may still make.
+        // Not one to be copied before the file loads, which another worker of the file may still make,
+        // nor a lead's to be copied before a later test where what is held settles, as a run of the file is below:
+        // told so, the lead of each test of `warmup.test.ts` in the basic fixture went to runs of the file.
         for (const job of shares ? (plan?.whole[this.wholeFile!] ?? []) : []) {
-          if (job.trial !== undefined && !job.early && claim(`whole.${job.id}`)) untold(job, this.wholeFile!)
+          if (job.trial !== undefined && !job.early && !(settles && job.before !== undefined) && claim(`whole.${job.id}`)) untold(job, this.wholeFile!)
         }
         let copied = false
         // Tests that run at once leave no point between two of them where

@@ -521,6 +521,33 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.early])).toEqual([[-1, 'edge', true], [0, 'edge', true]])
   })
 
+  // As lobehub's PGlite files, which end loading in the middle of a read: a
+  // later test finds it over, and a whole run of the file is copied there.
+  const settling = { type: 'early', file, site: -1, settles: true, at: 1 } as SessionRecord
+
+  it('has its trial in a copy made before the test where what loading left open is over by a later test', () => {
+    const { status, plan } = next([settling])
+    expect(status.sharing.has(file)).toBe(true)
+    expect(status.sharingForGood.has(file)).toBe(false)
+    expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.before, job.early])).toEqual([[0, 'edge', 'edge', false]])
+  })
+
+  it('has its trial in a copy made before the file loads where the test is the first, which has no such point', () => {
+    const { plan } = next([settling, probe(file, 'before', { mode: 'planned', sole: true, killed: [0], attempts: 1, at: 2 })])
+    expect(plan.whole[file].filter((job) => job.trial === 'before').map((job) => [job.mutant, job.before, job.early])).toEqual([[-1, undefined, true], [0, undefined, true]])
+  })
+
+  it('has its trial in a copy made before the file loads where a copy before the test was refused or what loading left lasts', () => {
+    for (const more of [
+      [settling, { type: 'walk', file, mutant: 0, why: 'held', at: 3 }],
+      [settling, { type: 'walk', file, why: 'wrote', at: 3 }],
+      [settling, { type: 'early', file, site: -1, threads: true, at: 2 }],
+    ] as SessionRecord[][]) {
+      const { plan } = next(more)
+      expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.before, job.early])).toEqual([[-1, 'edge', undefined, true], [0, 'edge', undefined, true]])
+    }
+  })
+
   it('counts once the test fails with the mutant in that copy and passes without it in another', () => {
     const { status, plan } = next(trial('failed'))
     expect(status.led.get(0)).toEqual({ tests: new Set(['edge']), sole: true })
