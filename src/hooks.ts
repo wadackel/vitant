@@ -92,7 +92,7 @@ function thenableCheck(program: Node, wrapper: Node, statements: Node[], declara
  * and the `reject_` in `resolve` that settles it as late where Vitest
  * before 3.0.9 calls one there.
  */
-function deadlineCheck(program: Node, wrapper: Node, executor: Node, invocation: Node, source: string): { check: string; early?: Node } | undefined {
+function deadlineCheck(program: Node, wrapper: Node, executor: Node, invocation: Node, source: string): { check: string; early?: Node; timer: string } | undefined {
   const statements: Node[] = executor.body.body
   const resolve = statements.filter((node) => node.type === 'FunctionDeclaration' && named(node.id, 'resolve'))
   if (resolve.length !== 1) return undefined
@@ -106,11 +106,11 @@ function deadlineCheck(program: Node, wrapper: Node, executor: Node, invocation:
     node.consequent.body[1].type === 'ReturnStatement' && !node.consequent.body[1].argument)
   const settling = body.findIndex((node) => node.type === 'ExpressionStatement' && call(node.expression, 'resolve_'))
   if (checks.length === 0 && body.length === 2 && statementCall(body[0], 'clearTimeout') && settling === 1 &&
-      thenableCheck(program, wrapper, statements, declarations, invocation, source)) return { check: 'false' }
+      thenableCheck(program, wrapper, statements, declarations, invocation, source)) return { check: 'false', timer: 'timer' }
   if (checks.length !== 1 || settling <= body.indexOf(checks[0])) return undefined
   const check = checks[0].test
   const early = call(checks[0].consequent.body[0].expression, 'reject_') ? checks[0].consequent.body[0].expression : undefined
-  if (elapsedCheck(check, program, wrapper, declarations, before, source)) return { check: source.slice(check.start, check.end), early }
+  if (elapsedCheck(check, program, wrapper, declarations, before, source)) return { check: source.slice(check.start, check.end), early, timer: 'timer' }
   if (early || check.type !== 'CallExpression' || !member(check.callee, 'deadline', 'exceeded') || check.arguments.length !== 0) return undefined
   const deadlines = declarations.filter((node) => named(node.id, 'deadline') && node.init?.type === 'NewExpression' &&
     named(node.init.callee, 'TaskDeadline') && named(node.init.arguments[0], 'timeout') && before(node))
@@ -138,7 +138,7 @@ function deadlineCheck(program: Node, wrapper: Node, executor: Node, invocation:
   const timers = constructor.body.body.filter((node: Node) => node.type === 'ExpressionStatement' && node.expression.type === 'AssignmentExpression')
     .map((node: Node) => node.expression).filter((node: Node) => node.operator === '=' && member(node.left, 'this', 'timer') && call(node.right, 'setTimeout') &&
       named(node.right.arguments[0], 'onTimeout') && named(node.right.arguments[1], 'timeout'))
-  return timers.length === 1 ? { check: source.slice(check.start, check.end) } : undefined
+  return timers.length === 1 ? { check: source.slice(check.start, check.end), timer: 'deadline.timer' } : undefined
 }
 
 /**
@@ -263,12 +263,17 @@ export function observeTimeouts(source: string): string | undefined {
       calls[0].arguments[0].argument.name !== 'args') return undefined
   if (race ? settlements.length > 0 || calls[0] !== race.invocation
     : settlements.filter((node) => node.callee.name === 'resolve_').length !== 1 || !settlements.some((node) => node.callee.name === 'reject_')) return undefined
-  const deadline = race ? { check: 'false', early: undefined } : deadlineCheck(parsed.program, wrappers[0], executor, calls[0], source)
+  // The race's timer is out of reach of the call, and a test there keeps its whole limit.
+  const deadline = race ? { check: 'false', early: undefined, timer: undefined } : deadlineCheck(parsed.program, wrappers[0], executor, calls[0], source)
   if (!deadline || early.length !== (deadline.early ? 1 : 0) || (deadline.early && early[0] !== deadline.early)) return undefined
   const edits: { start: number; end: number; text: string }[] = [
     { start: body.start + 1, end: body.start + 1, text: `\nconst __vitantHook = isHook && typeof ${HOOK_GLOBAL} !== 'undefined' ? ${HOOK_GLOBAL}.start?.(timeout) : undefined;\nconst __vitantInvoke = () => {\n` },
     { start: body.end - 1, end: body.end - 1, text: '\n};\nreturn __vitantHook ? __vitantHook.run(__vitantInvoke) : __vitantInvoke();\n' },
-    { start: calls[0].start, end: calls[0].end, text: `(__vitantHook?.start(() => ${deadline.check}), ${source.slice(calls[0].start, calls[0].end)})` },
+    {
+      start: calls[0].start,
+      end: calls[0].end,
+      text: `(__vitantHook?.start(() => ${deadline.check}), ${deadline.timer ? `isHook || typeof ${HOOK_GLOBAL} === 'undefined' || ${HOOK_GLOBAL}.test?.(${deadline.timer}), ` : ''}${source.slice(calls[0].start, calls[0].end)})`,
+    },
     // A handler that rethrows takes the one job the default handler would take.
     ...(race ? [{ start: race.rejected, end: race.rejected, text: ', (error) => { __vitantHook?.end(); throw error; }' }] : []),
     ...(race?.settlements ?? settlements).map((node) => ({ start: node.start, end: node.end, text: `(__vitantHook?.end(), ${source.slice(node.start, node.end)})` })),
