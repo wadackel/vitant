@@ -32,6 +32,11 @@ describe.runIf(addon && fs.existsSync(addon))('watching a copy of a process', ()
   const waits = (mode: string): string =>
     spawnSync(process.execPath, ['--single-threaded', path.join(import.meta.dirname, 'waits.mjs'), addon!, mode], { encoding: 'utf8' }).stdout.trim()
 
+  it('refuses to watch for a quiet loop from a worker thread, whose env the main loop cannot call', () => {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'quiet-thread.mjs'), addon!], { encoding: 'utf8' })
+    expect(result.stdout.trim(), result.stderr).toBe('refused lived')
+  }, 30_000)
+
   it('leaves a copy alone while its event loop waits for a timer, however long', () => {
     expect(waits('timer')).toBe('Done')
   }, 30_000)

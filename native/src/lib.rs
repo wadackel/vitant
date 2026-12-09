@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
+mod quiet;
+
 // libuv, as the node binary that loads this library exports it. The event
 // loop holds kernel objects a copy does not get.
 unsafe extern "C" {
@@ -764,6 +766,7 @@ extern "C" fn before_wait(_: *mut c_void) {
     // up, however long the wait then is. A loop that truly does not wait has
     // `after_wait` take this back at once.
     publish_wait(if timeout <= 0 { -now } else { now + f64::from(timeout) });
+    quiet::before();
 }
 
 extern "C" fn after_wait(_: *mut c_void) {

@@ -118,8 +118,8 @@ it('requires deadline installation and a matching elapsed check before resolutio
   expect(observeTimeouts(source.replace('result.then(resolve, reject)', 'result.then(resolve_, reject_)'))).toBeUndefined()
 })
 
-it('verifies the deadline-object form and refuses altered deadline arithmetic', () => {
-  const modern = source.replace('function withTimeout', `class TaskDeadline {
+// Vitest 5 keeps the deadline in an object.
+const modern = source.replace('function withTimeout', `class TaskDeadline {
     startTime = now()
     endTime
     timer
@@ -131,6 +131,8 @@ it('verifies the deadline-object form and refuses altered deadline arithmetic', 
     .replace('const timer = setTimeout(() => rejectTimeoutError(), timeout)', 'const deadline = new TaskDeadline(timeout, () => rejectTimeoutError())')
     .replaceAll('clearTimeout(timer)', 'deadline.clear()')
     .replace('now() - startTime >= timeout', 'deadline.exceeded()')
+
+it('verifies the deadline-object form and refuses altered deadline arithmetic', () => {
   expect(observeTimeouts(modern)).toBeDefined()
   expect(observeTimeouts(modern.replace('this.startTime + timeout', 'this.startTime - timeout'))).toBeUndefined()
   expect(observeTimeouts(modern.replace('now() >= this.endTime', 'false'))).toBeUndefined()
@@ -230,4 +232,27 @@ it('refuses a timer race with another timer, call or settlement', () => {
   expect(observeTimeouts(race.replace('reject(new Error(makeTimeoutMsg(isHook, timeout)))', 'reject(new Error())'))).toBeUndefined()
   expect(observeTimeouts(race.replace('return Promise.race', 'timeout = 1; return Promise.race'))).toBeUndefined()
   expect(observeTimeouts(race.replace('(_a = timer.unref)', 'throw new Error(); (_a = timer.unref)'))).toBeUndefined()
+})
+
+/** The timers the rewritten wrapper hands to the observer's `test` as it calls `fn`. */
+function handed(text: string, isHook: boolean): unknown[] {
+  const timers: unknown[] = []
+  let made = 0
+  const wrap = vm.runInNewContext(observeTimeouts(text)!, {
+    Date: { now: () => 0 },
+    setTimeout: () => ({ made: ++made }),
+    clearTimeout() {},
+    makeTimeoutMsg: () => 'deadline',
+    __vitant_hook: { patched: false, test(timer: unknown) { timers.push(timer) } },
+  }) as (fn: () => unknown, timeout: number, hook?: boolean) => () => Promise<unknown>
+  void wrap(() => 1, 100, isHook)()
+  return timers
+}
+
+it("hands over the timer of a test's deadline, and none of a hook's or of the timer race", () => {
+  for (const text of [source, early, thenable, modern]) {
+    expect(handed(text, false)).toEqual([{ made: 1 }])
+    expect(handed(text, true)).toEqual([])
+  }
+  expect(handed(race, false)).toEqual([])
 })
