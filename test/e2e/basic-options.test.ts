@@ -71,6 +71,11 @@ describe('with --fast', () => {
     // The delayed test leads to nothing, so its failure is made again alone as without the option.
     const delayed = fast.mutants.find((m) => m.file === 'src/delay.ts' && m.location.start.line === 2 && m.replacement === 'false')!
     expect(kind(delayed.status)).toBe(kind(result.mutants[delayed.id].status))
+    // The test that cannot run twice is in the farther file, which is not run with the mutant: its one run in a copy leads.
+    const stamped = fast.mutants.find((m) => m.file === 'src/stamp.ts' && m.replacement === 'count >= 1')!
+    expect(result.mutants[stamped.id].status).toBe('Killed')
+    expect(stamped.status).toBe('Led')
+    expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'], sole: true })
     const { Killed, Timeout, Led, Survived, Unconfirmed, NoCoverage } = fast.counts
     const score = ((Killed + Timeout + Led) / (Killed + Timeout + Led + Survived + Unconfirmed + NoCoverage)) * 100
     expect(cli.stdout).toContain(`score ${score.toFixed(2)}%`)

@@ -653,3 +653,80 @@ describe('a mutant held as detected while files a test led to are still to be ru
     expect(planned([run(files[0], 'passed', 3), run(files[1], 'passed', 4), run(files[2], 'failed', 5)])).toHaveLength(1)
   })
 })
+
+describe('with a limit on the files a mutant is run against, a mutant that passed its nearest file, where a test of a farther file cannot run twice', () => {
+  // As mikro-orm's `batch-update-relation-only-pk.sqlite.test.ts`: the test
+  // was found unable to run twice in its first try, of another mutant, and
+  // tried nothing more; its file was beyond the limit, and the suite fails
+  // in it with the mutant. `fixtures/basic/test/stamp.once.test.ts` keeps it.
+  const wide = '/project/stamp.wide.test.ts'
+  const once = '/project/stamp.once.test.ts'
+  const records: SessionRecord[] = [
+    { type: 'file', file: wide, tests: ['wide'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'file', file: once, tests: ['once'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(wide, 'wide', { sites: [0, 1, 2], covered: [0] }),
+    probe(once, 'once', { sites: [0], covered: [0], nonRepeatable: true }),
+    probe(wide, 'wide', { mode: 'planned', sole: true, survived: [0], attempts: 1, at: 2 }),
+    { type: 'whole', file: wide, mutant: 0, verdict: 'passed', by: 'copied after load', at: 3 } as SessionRecord,
+  ]
+  const trial = (verdict: 'failed' | 'passed'): SessionRecord[] => [
+    { type: 'apart', file: once, test: 'once', verdict: 'passed', at: 4 } as SessionRecord,
+    probe(once, 'once', {
+      mode: 'planned', baseline: 'skip', copied: true, sole: true, attempts: 1, at: 5,
+      killed: verdict === 'failed' ? [0] : [], survived: verdict === 'passed' ? [0] : [],
+    }),
+  ]
+  // Mutants 1 and 2, at the other sites the nearest file reaches, are settled.
+  const next = (more: SessionRecord[], taken = true) => {
+    const status = inspect([...records, ...more])
+    const state = new Uint8Array([taken && status.led.has(0) ? 1 : 0, 1, 1])
+    return { status, plan: planRound(status, state, [wide, once], new Map(), [0, 1, 2], [0, 0, 0]).plan }
+  }
+  beforeEach(() => planLeads({ led: false, fast: true, cloning: true, confirm: 1 }))
+  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+
+  it('gives that test its one run with the mutant in a copy, with the file to itself, after a copy with no mutant', () => {
+    const { plan } = next([])
+    expect(plan.settling).toBe(true)
+    expect(plan.whole[wide]).toBeUndefined()
+    expect(plan.whole[once].map((job) => [job.mutant, job.trial, job.checksLead])).toEqual([[-1, 'once', undefined], [0, 'once', undefined]])
+  })
+
+  it('counts a failure there as a lead the test gave with its file to itself', () => {
+    const { status, plan } = next(trial('failed'))
+    expect(status.led.get(0)).toEqual({ tests: new Set(['once']), sole: true })
+    expect(plan.whole[once]).toBeUndefined()
+  })
+
+  it('asks no more of the test once it passed there', () => {
+    const { status, plan } = next(trial('passed'))
+    expect(status.led.has(0)).toBe(false)
+    expect(plan.whole[once]).toBeUndefined()
+  })
+
+  it('is not asked of a test whose probes saw no value change, its run having drawn from Math.random', () => {
+    const drawn = records.map((record) => (record.type === 'test' && record.id === 'once' ? { ...record, drew: true } : record))
+    const status = inspect(drawn)
+    const plan = planRound(status, new Uint8Array([0, 1, 1]), [wide, once], new Map(), [0, 1, 2], [0, 0, 0]).plan
+    expect(plan.whole[once]).toBeUndefined()
+  })
+
+  it('is not asked of a test that tried the mutant before it was found unable to run twice', () => {
+    const { plan } = next([probe(once, 'once', { mode: 'planned', sole: false, survived: [0], attempts: 1, at: 4 })])
+    expect(plan.whole[once]).toBeUndefined()
+  })
+
+  it('sends the file to a run with the mutant once the test fails there, without --fast', () => {
+    planLeads({ led: false, fast: false, cloning: true, confirm: 1 })
+    expect(next([]).plan.whole[once].map((job) => [job.mutant, job.trial])).toEqual([[-1, 'once'], [0, 'once']])
+    const { status, plan } = next(trial('failed'), false)
+    expect([...status.suspects.get(0)!]).toEqual([once])
+    expect(plan.whole[once].map((job) => [job.mutant, job.trial])).toEqual([[0, undefined]])
+  })
+
+  it('is not asked of the test without a limit, where the file is run whole', () => {
+    planLeads({ led: false, fast: false, cloning: true })
+    const { plan } = next([])
+    expect(plan.whole[once].map((job) => [job.mutant, job.trial])).toEqual([[0, undefined]])
+  })
+})
