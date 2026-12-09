@@ -575,3 +575,66 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     expect(status.awaiting.has(0)).toBe(false)
   })
 })
+
+describe('a mutant whose code a test file runs as it loads, and its tests reach', () => {
+  // As element-plus mounts a table in a describe body: every test of the
+  // file runs with what the mutant did there, which a test trying it once
+  // the file has loaded without it does not show.
+  const near = '/p/near.test.ts'
+  const far = '/p/far.test.ts'
+  const wide = '/p/wide.test.ts'
+  const file = (name: string, loads: boolean): SessionRecord =>
+    ({ type: 'file', file: name, tests: [name], staticSites: loads ? [0] : [], staticMutants: loads ? [0] : [], complete: true, at: 0 }) as SessionRecord
+  const records = (more: SessionRecord[] = []): SessionRecord[] => [
+    file(near, true),
+    file(far, true),
+    probe(near, near, { sites: [0, 1], baselineMs: 10 }),
+    probe(far, far, { sites: [0], baselineMs: 20 }),
+    ...more,
+  ]
+  const next = (more: SessionRecord[] = [], files = [near, far]) => {
+    const status = inspect(records(more))
+    return planRound(status, new Uint8Array([0, 0]), files, new Map(), [0, 1], [0, 0]).plan
+  }
+  const tried = (plan: ReturnType<typeof next>) => Object.entries(plan.tests).filter(([, entry]) => entry.mutants?.includes(0)).map(([id]) => id)
+  const runs = (plan: ReturnType<typeof next>) => Object.entries(plan.whole).flatMap(([name, jobs]) => jobs.filter((job) => job.mutant === 0).map(() => name))
+  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+
+  it('is not tried by those tests, and is run against the nearest such file alone first', () => {
+    const plan = next()
+    expect(tried(plan)).toEqual([])
+    expect(runs(plan)).toEqual([near])
+  })
+
+  it('is run against the other files once that file has passed with it', () => {
+    const plan = next([{ type: 'whole', file: near, mutant: 0, verdict: 'passed', by: 'copied after load', at: 2 } as SessionRecord])
+    expect(runs(plan)).toEqual([far])
+  })
+
+  it('is tried by those tests once a run of the file failed with it, settling nothing, and one with nothing else running did too', () => {
+    const failed = (at: number, quiet = false) => ({ type: 'whole', file: near, mutant: 0, verdict: 'failed', by: 'copied after load', quiet, at }) as SessionRecord
+    expect(tried(next([failed(2), failed(3, true)]))).toEqual([near])
+  })
+
+  it('is tried by a file that reaches it only in its tests', () => {
+    const plan = next([file(wide, false), probe(wide, wide, { sites: [0] })], [near, far, wide])
+    expect(tried(plan)).toEqual([wide])
+    expect(runs(plan)).toEqual([])
+  })
+
+  it('is tried as before with --led alone, where a failed try ends the search', () => {
+    planLeads({ led: true, fast: false, cloning: true })
+    expect(tried(next()).sort()).toEqual([far, near])
+  })
+
+  it('is tried, with a limit, in a file beyond it, and not in the one within it', () => {
+    planLeads({ led: false, fast: true, cloning: true, confirm: 1 })
+    const loaders = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts']
+    const status = inspect([
+      ...loaders.map((name) => file(name, true)),
+      ...loaders.map((name, index) => probe(name, name, { sites: index === 0 ? [0, 1] : [0] })),
+    ])
+    const plan = planRound(status, new Uint8Array([0, 0]), loaders, new Map(), [0, 1], [0, 0]).plan
+    expect(tried(plan).sort()).toEqual(loaders.slice(1))
+  })
+})

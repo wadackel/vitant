@@ -57,6 +57,10 @@ describe('with --fast', () => {
     // The delayed test leads to nothing, so its failure is made again alone as without the option.
     const delayed = fast.mutants.find((m) => m.file === 'src/delay.ts' && m.location.start.line === 2 && m.replacement === 'false')!
     expect(kind(delayed.status)).toBe(kind(result.mutants[delayed.id].status))
+    // What the grid's file runs as it loads its test does not try: a run of the file says, with no lead.
+    const laidOut = fast.mutants.filter((m) => m.file === 'src/grid.ts')
+    expect(laidOut.length).toBeGreaterThan(0)
+    for (const mutant of laidOut) expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} Killed`)
     const { Killed, Timeout, Led, Survived, Unconfirmed, NoCoverage } = fast.counts
     const score = ((Killed + Timeout + Led) / (Killed + Timeout + Led + Survived + Unconfirmed + NoCoverage)) * 100
     expect(cli.stdout).toContain(`score ${score.toFixed(2)}%`)
