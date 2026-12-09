@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { basicRunMs, runBasic } from '../helpers/basic.ts'
 import { createE2E } from '../helpers/e2e.ts'
+import { addonTarget } from '../../src/platform.ts'
 import type { RunResult } from '../../src/run.ts'
 
 const owner = createE2E('basic-options')
@@ -38,11 +39,24 @@ describe('with a limit on the test files a mutant is run against', () => {
 })
 
 describe('with --fast', () => {
-  it('leads only by tests that failed with their file to themselves, and settles failures next to other runs', () => {
+  let cli: ReturnType<typeof tool>
+  let fast: RunResult
+  /** What that run's workers wrote of `warmup.test.ts`. */
+  let warmup: { type: string; pid: number; id?: string; test?: string; verdict?: string; copied?: boolean; killed?: number[] }[] = []
+  beforeAll(() => {
     const report = reportPath('fast')
-    const cli = tool(['--root', fixture('basic'), '--fast', '--report', report])
+    cli = tool(['--root', fixture('basic'), '--fast', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
-    const fast: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    fast = JSON.parse(fs.readFileSync(report, 'utf8'))
+    // Read now: the other runs of the fixture below replace them.
+    const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
+    warmup = fs.readdirSync(records)
+      .flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
+      .filter((line) => line.includes('test/warmup.test.ts'))
+      .map((line) => JSON.parse(line))
+  }, basicRunMs)
+
+  it('leads only by tests that failed with their file to themselves, and settles failures next to other runs', () => {
     expect(fast.counts.Led).toBeGreaterThan(0)
     const kind = (status: string) => (status === 'Timeout' ? 'Killed' : status)
     for (const mutant of fast.mutants) {
@@ -66,7 +80,21 @@ describe('with --fast', () => {
     const score = ((Killed + Timeout + Led) / (Killed + Timeout + Led + Survived + Unconfirmed + NoCoverage)) * 100
     expect(cli.stdout).toContain(`score ${score.toFixed(2)}%`)
     expect(cli.stdout).toMatch(/--fast: \d+ mutant\(s\) failed a test with its file to itself/)
-  }, basicRunMs)
+  })
+
+  it.skipIf(!addonTarget())('makes the trial of a lead in a copy before its test where what the file held as it loaded is over by then', () => {
+    // `warmup.test.ts` ends loading with work under way, which the first test's hook waits out.
+    for (const line of [10, 14]) {
+      const lead = fast.mutants.find((m) => m.file === 'src/warmup.ts' && m.location.start.line === line && m.replacement === '{}')!
+      expect(lead.status).toBe('Led')
+      const trials = warmup.filter((record) => record.type === 'test' && record.copied && record.killed?.includes(lead.id))
+      expect(trials).toHaveLength(1)
+      // A copy made before the test loads nothing itself, and the process it
+      // was copied from, which ran the tests before with no mutant on, passes the test.
+      expect(warmup.some((record) => record.type === 'loaded' && record.pid === trials[0].pid)).toBe(false)
+      expect(warmup.some((record) => record.type === 'apart' && record.test === trials[0].id && record.verdict === 'passed')).toBe(true)
+    }
+  })
 })
 
 describe('in shares', () => {

@@ -2096,6 +2096,17 @@ function planPhase(
   plan.ignore = [...failing.values()].flat()
   const controlled = new Set<string>()
   const shown = new Set<string>()
+  /**
+   * Whether a file that leaves something open as it loads may have a run
+   * copied before `test` by a process that ran the tests before it with no
+   * mutant on: only where what it held was a request under way, as lobehub's
+   * files were in the middle of reading PGlite's data, which a later test
+   * finds over; `copyBefore` refuses the copy where it is not. The first test
+   * has no such point. Made before loading, each of 1,809 runs of lobehub's
+   * files loaded the file again, and so did each of 1,202 trials of leads.
+   */
+  const settledBy = (file: string, test: string | undefined): boolean =>
+    test !== undefined && status.sharing.has(file) && !status.sharingForGood.has(file) && (status.order.get(file)?.indexOf(test) ?? -1) > 0
   const trialJob = (of: number, file: string, test: string, checksLead: boolean, walked = false): WholeJob => ({
     id: jobs++,
     mutant: of,
@@ -2109,10 +2120,11 @@ function planPhase(
     ...(checksLead ? { checksLead, trialMs: status.tests.get(test)?.coverage?.baselineMs ?? 0, trialLoops: status.tests.get(test)?.coverage?.baselineLoops ?? 0 } : {}),
     site: of < 0 ? -1 : siteOf[of],
     // The mutant comes on at the test: the file loads without it either way.
-    // Where loading leaves something open a lead's trial is made in a copy
-    // from before it loads; those of tests that cannot be run twice are not,
-    // as nothing has checked them made that way against the suite.
-    early: checksLead && status.sharing.has(file),
+    // Where loading leaves something open and no copy before the test may be
+    // made, a lead's trial is made in a copy from before it loads; those of
+    // tests that cannot be run twice are not, as nothing has checked them
+    // made that way against the suite.
+    early: checksLead && !walked && status.sharing.has(file),
     ...(walked ? { before: test } : {}),
     plain: false,
   })
@@ -2239,21 +2251,15 @@ function planPhase(
       !status.sharing.has(file) &&
       !again.some((site) => loadedReads.has(site)) &&
       again.some((site) => status.exercised.get(file)?.has(site) || status.hookSites.get(file)?.has(site))
-    // A file that held only what a later test finds let go of, as lobehub's
-    // were in the middle of reading PGlite's data as they ended loading, has
-    // the runs a later test first reaches copied before that test, once
-    // nothing is under way there; those the first test reaches have no such
-    // point. Made before loading, each of 1,809 runs loaded its file again.
+    // A file that held only what a later test finds over has the runs a later test first reaches copied before that test.
     const later =
-      status.sharing.has(file) &&
-      !status.sharingForGood.has(file) &&
       cloning &&
       status.staticSites.has(file) &&
       !status.staticSites.get(file)!.has(siteOf[mutant]) &&
       !status.unwalked.has(file) &&
       !status.unwalked.has(wholeKey(mutant, file)) &&
       !status.staticMutants.get(file)?.has(mutant) &&
-      firstReaching(file, mutant) !== undefined
+      settledBy(file, firstReaching(file, mutant))
     const early =
       !remade &&
       ((status.sharing.has(file) && !later) ||
@@ -2521,14 +2527,20 @@ function planPhase(
   // own run of the test is the one with no mutant on. Each copy running those
   // tests itself was two thirds of what the trials cost: 1,150 s of 1,896 s
   // over 14 scopes, and 335 s on immer's `base.js` alone. Where the file
-  // leaves something open as it loads, or such a copy was refused for it or
-  // the mutant, the copy goes through them itself, with a copy of its own
-  // with no mutant on.
+  // leaves something open as it loads that the test does not find over
+  // (`settledBy`), or such a copy was refused for it or the mutant, the copy
+  // goes through them itself, with a copy of its own with no mutant on.
+  // Either way no mutant was ever on in the copy's line of processes, see
+  // `WholeJob.checksLead`.
   for (const [mutant, ids] of status.awaiting) {
     if (status.detected.has(mutant)) continue
     for (const test of ids) {
       const file = status.tests.get(test)!.file
-      const walked = cloning && !status.sharing.has(file) && !status.unwalked.has(file) && !status.unwalked.has(wholeKey(mutant, file))
+      const walked =
+        cloning &&
+        !status.unwalked.has(file) &&
+        !status.unwalked.has(wholeKey(mutant, file)) &&
+        (!status.sharing.has(file) || settledBy(file, test))
       if (!walked) showApart(file, test, true)
       ;(plan.whole[file] ??= []).push(trialJob(mutant, file, test, true, walked))
       addWork(file, 0, 0, 1)
