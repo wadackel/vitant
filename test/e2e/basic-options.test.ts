@@ -76,6 +76,10 @@ describe('with --fast', () => {
     expect(result.mutants[stamped.id].status).toBe('Killed')
     expect(stamped.status).toBe('Led')
     expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'], sole: true })
+    // What the grid's file runs as it loads its test does not try: a run of the file says, with no lead.
+    const laidOut = fast.mutants.filter((m) => m.file === 'src/grid.ts')
+    expect(laidOut.length).toBeGreaterThan(0)
+    for (const mutant of laidOut) expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} Killed`)
     const { Killed, Timeout, Led, Survived, Unconfirmed, NoCoverage } = fast.counts
     const score = ((Killed + Timeout + Led) / (Killed + Timeout + Led + Survived + Unconfirmed + NoCoverage)) * 100
     expect(cli.stdout).toContain(`score ${score.toFixed(2)}%`)
