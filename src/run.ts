@@ -1755,6 +1755,15 @@ function planPhase(
   for (const test of status.tests.values()) {
     testsMs.set(test.file, (testsMs.get(test.file) ?? 0) + (test.coverage?.baselineMs ?? 0))
   }
+  // What a run of a file may take is gone by its tests alone only where
+  // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
+  // test of a millisecond, every run of a mutant the suite passes ran into
+  // the limit and was reported as a timeout. What a run costs is not: most
+  // are copies that load nothing, and planned by the loading es-toolkit's
+  // `pr` got 28 workers that each loaded the file to be copied, not 4,
+  // and took 18.7 s for 8.5 s.
+  const fileMs = new Map(testsMs)
+  for (const [file, wallMs] of status.fileWall) fileMs.set(file, Math.max(fileMs.get(file) ?? 0, wallMs))
   const unsettled = [...status.whole]
     .filter(([, entry]) => entry.passed === 0 && entry.repeated === 0 && entry.quiet === 0 && entry.quietDoubted === 0 && entry.failed + entry.timedOut + entry.died > 0)
     .map(([key]) => ({ mutant: Number(key.split('\n')[0]), file: key.split('\n')[1] }))
@@ -1885,7 +1894,7 @@ function planPhase(
   }
   const nearest = (files: string[], source: number, byPath = confirmFiles !== Infinity): string[] => {
     const tie = (a: string, b: string) =>
-      byPath ? (a < b ? -1 : a > b ? 1 : 0) : (testsMs.get(a) ?? 0) - (testsMs.get(b) ?? 0)
+      byPath ? (a < b ? -1 : a > b ? 1 : 0) : (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0)
     const broad = [...files].sort((a, b) => familiarity(b, source) - familiarity(a, source) || tie(a, b))
     const narrow = [...files].sort((a, b) => share(b, source) - share(a, source) || tie(a, b))
     const taken = new Set<string>()
@@ -1920,21 +1929,21 @@ function planPhase(
     // can neither throw nor do anything else is the instrumenter's reading
     // of it, and a run that loads it is what shows a reading that is wrong.
     if (reads && targets.size === 0 && loaders.size > 0) {
-      const cheapest = [...loaders].sort((a, b) => (testsMs.get(a) ?? 0) - (testsMs.get(b) ?? 0) || (a < b ? -1 : 1))
+      const cheapest = [...loaders].sort((a, b) => (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0) || (a < b ? -1 : 1))
       targets.add(cheapest.find((file) => status.whole.has(wholeKey(mutant, file))) ?? cheapest[0])
     }
     return { targets, loading }
   }
+  // Whether the mutant's code runs as the file loads. Its sites are known
+  // from the file's first load, before the record that names its mutants:
+  // on element-plus `table` that record came a round later, after 70,555 tries.
+  const runsAsLoads = (file: string, mutant: number) => status.staticMutants.get(file)?.has(mutant) === true || status.staticSites.get(file)?.has(siteOf[mutant]) === true
   // A test does not try a mutant its file runs as it loads, where the mutant
   // is to be run against that file whole all the same: every test there runs
   // with what the mutant did, which a try made once the file has loaded does
   // not show, and that run is made first. On element-plus `table` such tries
   // took 1,299 s of 4,493 s with `--fast`. With `--led` alone a failed try
   // ends the search, and they are made.
-  // Its sites are known from the file's first load, before the record that
-  // names its mutants: on element-plus `table` that record came a round
-  // later, after 70,555 tries.
-  const runsAsLoads = (file: string, mutant: number) => status.staticMutants.get(file)?.has(mutant) === true || status.staticSites.get(file)?.has(siteOf[mutant]) === true
   const wholeFirst = new Map<number, Set<string>>()
   const runsWhole = (mutant: number): Set<string> => {
     let files = wholeFirst.get(mutant)
@@ -2148,11 +2157,9 @@ function planPhase(
     }
   }
   const failing = new Map<string, string[]>()
-  const fileMs = new Map<string, number>()
   const fileLoops = new Map<string, number>()
   const fileRss = new Map<string, number>()
   for (const [id, test] of status.tests) {
-    fileMs.set(test.file, (fileMs.get(test.file) ?? 0) + (test.coverage?.baselineMs ?? 0))
     fileLoops.set(test.file, (fileLoops.get(test.file) ?? 0) + (test.coverage?.baselineLoops ?? 0))
     fileRss.set(test.file, Math.max(fileRss.get(test.file) ?? 0, test.coverage?.rss ?? 0))
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
@@ -2177,15 +2184,6 @@ function planPhase(
       })
       .map(([file]) => file),
   )
-  // What a run of a file may take is gone by its tests alone only where
-  // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
-  // test of a millisecond, every run of a mutant the suite passes ran into
-  // the limit and was reported as a timeout. What a run costs is not: most
-  // are copies that load nothing, and planned by the loading es-toolkit's
-  // `pr` got 28 workers that each loaded the file to be copied, not 4,
-  // and took 18.7 s for 8.5 s.
-  const testMs = new Map(fileMs)
-  for (const [file, wallMs] of status.fileWall) fileMs.set(file, Math.max(fileMs.get(file) ?? 0, wallMs))
   plan.ignore = [...failing.values()].flat()
   const controlled = new Set<string>()
   const shown = new Set<string>()
@@ -2237,7 +2235,7 @@ function planPhase(
     }
     list.push(job(mutant))
     addWork(file, 0, 0, 1)
-    workByFile.get(file)!.wholeMs = testMs.get(file) ?? 0
+    workByFile.get(file)!.wholeMs = testsMs.get(file) ?? 0
   }
   /** Runs that are to be made with nothing else running, which is a round of their own. */
   const quietJobs: [number, string][] = []
@@ -2428,7 +2426,7 @@ function planPhase(
     // file planned by the latter gets one worker to make such runs one
     // after another. Where runs have been made, what they took counts.
     const took = status.wholeTook.get(file)
-    workByFile.get(file)!.wholeMs = Math.max(testMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
+    workByFile.get(file)!.wholeMs = Math.max(testsMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
   }
   if (workByFile.size === 0) {
     let wholeRuns = 0
@@ -2548,7 +2546,7 @@ function planPhase(
       // A copy made before the test runs that test alone: as many processes
       // for the file as for runs of the whole file would each go through
       // the tests before it to find the copies taken.
-      work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testMs.get(file) ?? 0))
+      work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testsMs.get(file) ?? 0))
     }
   }
   // With `--fast` a test that failed or looped with a mutant next to other
@@ -2659,7 +2657,7 @@ function planPhase(
       })
     }
     addWork(file, 0, 0, 2)
-    workByFile.get(file)!.wholeMs ||= testMs.get(file) ?? 0
+    workByFile.get(file)!.wholeMs ||= testsMs.get(file) ?? 0
   }
   return { plan, workByFile, alternatives }
 }
