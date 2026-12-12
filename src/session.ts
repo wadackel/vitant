@@ -11,6 +11,22 @@ export const MUTANT_TIMEOUT = 2
 /** A worker was killed for blocking its event loop under the mutant; a fresh run decides. */
 export const MUTANT_STALLED = 3
 
+/**
+ * How many copies of one kind, made for runs of one test file, may end by a
+ * signal without a verdict before no more such copies are made for the file
+ * and its runs go to workers started for them. One such end may be the
+ * mutant's own doing, a process it has kill itself, which a started worker
+ * meets as well and which is a detection there. A library that cannot run
+ * in a copy of a process ends every copy that reaches it: on macOS the
+ * system's certificates are read from the keychain through libdispatch,
+ * which does not work in a copy, and a round of freelens lost all 41 of
+ * one file's copies that way, a few seconds each and every run made twice.
+ * Three leaves room for a mutant or two of a file that end their process.
+ * Copies other workers have under way as the third ends are lost as well:
+ * up to one more for each worker the file has.
+ */
+export const COPIES_LOST_FOR_GOOD = 3
+
 export interface SessionConfig {
   runtimeGlobal: string
   siteCount: number
@@ -571,6 +587,8 @@ export function sessionPaths(dir: string) {
     locks: path.join(dir, 'locks'),
     /** One file per test file: the most a whole-file run of it in a copy was seen to hold that no other process shares, in bytes. */
     held: path.join(dir, 'held'),
+    /** One file per kind of copy and test file: a byte for each copy for a run of the file that ended by a signal without a verdict, see `COPIES_LOST_FOR_GOOD`. */
+    lost: path.join(dir, 'lost'),
     /** The copies made for whole-file runs that are under way, with what each is expected to hold, and the processes waiting for room to make one. */
     room: path.join(dir, 'room'),
     runner: path.join(dir, 'runner.mjs'),

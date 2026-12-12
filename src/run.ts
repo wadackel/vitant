@@ -31,6 +31,7 @@ import { addonTarget } from './platform.ts'
 import { mendPool } from './pool.ts'
 import { writeHookObserver } from './hooks.ts'
 import {
+  COPIES_LOST_FOR_GOOD,
   createRuntime,
   MUTANT_KILLED,
   MUTANT_PENDING,
@@ -494,6 +495,12 @@ interface WholeState {
 
 const wholeKey = (mutant: number, file: string) => `${mutant}\n${file}`
 
+/** The kind of copy a planned run of a whole file is made in, unless it is plain or what the worker meets moves it to another. */
+function copiedAs(job: WholeJob): Exclude<keyof WholeRuns, 'started' | 'lost'> {
+  if (job.early) return job.loading ? 'copied while loading' : 'copied before load'
+  return job.before !== undefined ? 'copied before a test' : 'copied after load'
+}
+
 /**
  * What a failure of a run of a whole file was in: the tests that failed that
  * `counts` lets count, a timeout under the test under way. A hook that failed
@@ -618,9 +625,13 @@ function awaitsRun(state: WholeState | undefined): boolean {
  * system, hundreds of times over in a project that bundles as its tests
  * run, each ended copy a run to make again in a started worker. Where a
  * copy of a file was lost, one more is made with no mutant, and a file such
- * copies fail twice or do not get through is run in started workers. This
- * saves runs; it does not show that a copy that passes is what a started
- * worker would be with a mutant on.
+ * copies fail twice or do not get through is run in started workers. That
+ * one more is made a round later, and a round that makes all of a file's
+ * runs in copies loses every one of them first: where copies of one kind
+ * end by a signal, no more of that kind are made once as many have as
+ * `COPIES_LOST_FOR_GOOD`, and the runs go to started workers.
+ * This saves runs; it does not show that a copy that passes is what a
+ * started worker would be with a mutant on.
  */
 /**
  * What a test did in a copy of a worker made to give it its one run, with
@@ -947,6 +958,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
    */
   const controls = new Map<string, ControlRecord['verdict']>()
   const controlFailures = new Map<string, number>()
+  /** Per kind of copy and file, the copies for runs of it that ended by a signal without a verdict, see `COPIES_LOST_FOR_GOOD`. */
+  const signalled = new Map<string, number>()
   /** The tests of each file in the order of its last complete run. */
   const order = new Map<string, string[]>()
   /** Files whose runs are not made before a test, and runs of mutants whose code ran before the test: see `WholeJob.before`. */
@@ -992,6 +1005,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
       else lost.add(record.file)
+      if (record.by && record.lost?.startsWith('signal ')) {
+        const key = `${record.by}\n${record.file}`
+        signalled.set(key, (signalled.get(key) ?? 0) + 1)
+      }
     }
     if (record.type === 'polling') {
       pollingCopies.set(record.file, (pollingCopies.get(record.file) ?? 0) + 1)
@@ -1198,7 +1215,12 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   const uncopied = new Set<string>()
   for (const [key, verdict] of controls) if (verdict === 'failed') uncopied.add(key.split('\n')[1])
-  const counted = wholeRecords.filter((record) => !record.by || record.by === 'started' || !uncopied.has(record.file))
+  /** Per kind of copy and file, those no more copies are made for, see `COPIES_LOST_FOR_GOOD`. */
+  const lostForGood = new Set([...signalled].filter(([, count]) => count >= COPIES_LOST_FOR_GOOD).map(([key]) => key))
+  // A copy of such a kind that gave a verdict is no more to be taken at its word than one of a file whose control failed.
+  const distrusted = (record: WholeRecord) =>
+    record.by !== undefined && record.by !== 'started' && (uncopied.has(record.file) || lostForGood.has(`${record.by}\n${record.file}`))
+  const counted = wholeRecords.filter((record) => !distrusted(record))
   // A test that failed a file's run with a mutant and did not fail another
   // run of the same file with the same mutant fails for reasons of its own.
   // The first suspect is the tool: it runs one test file in many processes
@@ -1403,7 +1425,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const entry = whole.get(key) ?? { runs: 0, repeated: 0, beside: 0, quiet: 0, knowing: 0, died: 0, failed: 0, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, inert: 0, failures: [] }
     whole.set(key, entry)
     entry.runs++
-    if (uncopied.has(record.file) && record.by && record.by !== 'started') plain.add(key)
+    if (distrusted(record)) plain.add(key)
     if (!settled.has(record)) continue
     // Failed as the run without the mutant, see `shaky`: a failure that says nothing of it, which no later such run would either.
     if (record.inert && record.verdict !== 'passed') {
@@ -1501,7 +1523,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2323,6 +2345,7 @@ function planPhase(
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
     })
     const job = plan.whole[file].at(-1)!
+    job.plain ||= cloning && status.lostForGood.has(`${copiedAs(job)}\n${file}`)
     if (job.loading && status.unpaused.has(file)) {
       job.from = status.fitBegins.get(file)
       job.module = moduleSites.get(sourceOf[mutant])
@@ -2882,6 +2905,7 @@ function writeSession(
   fs.mkdirSync(paths.trying)
   fs.mkdirSync(paths.locks)
   fs.mkdirSync(paths.held)
+  fs.mkdirSync(paths.lost)
   const config: SessionConfig = {
     runtimeGlobal: RUNTIME_GLOBAL,
     siteCount: 0,
@@ -4406,8 +4430,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
       work.wholeMs[record.verdict === 'passed' ? 'passed' : 'detected'] += record.ms ?? 0
-    } else if (record.type === 'plain' && !record.memory) wholeRuns.lost++
-    else if (record.type === 'test') {
+    } else if (record.type === 'plain' && record.lost !== undefined) {
+      // Not a run no copy was made for, where none could be or none was to be.
+      wholeRuns.lost++
+    } else if (record.type === 'test') {
       work.trials += record.attempts
       work.trialCpuMs += record.cpuMs
     } else if (record.type === 'worker') work.workers++

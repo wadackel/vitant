@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { COPIES_LOST_FOR_GOOD } from '../src/session.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -159,6 +160,37 @@ describe('files whose tests read a clock other than the process\'s', () => {
     expect(job([])).toMatchObject({ early: true, loading: true })
     const clock = { type: 'early', file: loading, site: -1, clock: true, at: 4 } as SessionRecord
     expect(job([clock])).toMatchObject({ early: true, loading: false })
+  })
+})
+
+describe('a file whose copies of one kind end by a signal', () => {
+  // As freelens's, whose copies made before they load read the keychain on
+  // macOS through libdispatch, which a copy cannot use. The lost runs are of
+  // other mutants: a lost run of the mutant itself makes its next run plain.
+  const lead = probe(loading, loading, { mode: 'planned', killed: [0], attempts: 1, at: 3 })
+  const records = [...history().filter((record) => record.type !== 'whole' && record.type !== 'pair'), lead]
+  const lostCopies = (count: number, lost = 'signal 11 after 120 beats', by = 'copied before load') =>
+    Array.from({ length: count }, (_, i) => ({ type: 'plain', file: loading, mutant: i + 1, by, lost, at: 4 }) as SessionRecord)
+  const job = (more: SessionRecord[]) => next([...records, ...more], 1).plan.whole[loading]?.find((planned) => planned.mutant === 0)
+  beforeEach(() => planLeads({ led: false, fast: false, cloning: true }))
+  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+
+  it('has its runs made in started workers where that kind would make them, once as many as the limit have', () => {
+    expect(job(lostCopies(COPIES_LOST_FOR_GOOD - 1))).toMatchObject({ early: true, loading: false, plain: false })
+    expect(job(lostCopies(COPIES_LOST_FOR_GOOD))).toMatchObject({ early: true, loading: false, plain: true })
+    expect([...inspect([...records, ...lostCopies(COPIES_LOST_FOR_GOOD)]).lostForGood]).toEqual([`copied before load\n${loading}`])
+  })
+
+  it('counts no copy of another kind, nor one that ended otherwise', () => {
+    expect(job(lostCopies(COPIES_LOST_FOR_GOOD, 'signal 11 after 120 beats', 'copied after load'))?.plain).toBe(false)
+    for (const lost of ['still', 'late', 'exited 1 after 4 beats']) expect(job(lostCopies(COPIES_LOST_FOR_GOOD, lost))?.plain, lost).toBe(false)
+  })
+
+  it('takes no verdict from a copy of that kind, and takes one from another kind', () => {
+    const passed = (mutant: number, by: string) => ({ type: 'whole', file: loading, mutant, verdict: 'passed', by, at: 5 }) as SessionRecord
+    const status = inspect([...records, ...lostCopies(COPIES_LOST_FOR_GOOD), passed(7, 'copied before load'), passed(8, 'copied after load')])
+    expect(status.plain.has(`7\n${loading}`)).toBe(true)
+    expect(status.plain.has(`8\n${loading}`)).toBe(false)
   })
 })
 
