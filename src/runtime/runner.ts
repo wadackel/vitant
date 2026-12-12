@@ -17,6 +17,7 @@ import { constants, PerformanceObserver } from 'node:perf_hooks'
 import vm from 'node:vm'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import {
+  COPIES_LOST_FOR_GOOD,
   createRuntime,
   globalBinding,
   readGlobalBinding,
@@ -1564,6 +1565,14 @@ function noteHeld(file: string, bytes: number): void {
   fs.renameSync(`${named}.${process.pid}`, named)
 }
 
+/** A byte for each copy of the kind for a run of the file that ended by a signal without a verdict, appended by whichever process waited for it. */
+const lostPath = (by: CopiedBy, file: string): string => path.join(paths.lost, createHash('sha1').update(`${by}\n${file}`).digest('hex').slice(0, 16))
+
+/** Whether copies of the kind are no longer made for runs of the file, see `COPIES_LOST_FOR_GOOD`. */
+function lostForGood(by: CopiedBy, file: string): boolean {
+  return (fs.statSync(lostPath(by, file), { throwIfNoEntry: false })?.size ?? 0) >= COPIES_LOST_FOR_GOOD
+}
+
 /**
  * The room a process that is to run a test file, a copy made for a run of
  * it included, is to find in the machine's memory before it starts. As many
@@ -2436,9 +2445,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       noteRanOut(false)
       let pid: number
       try {
-        pid = cloner!.fork(forkLock, room)
+        pid = lostForGood(by, this.wholeFile!) ? -1 : cloner!.fork(forkLock, room)
       } catch {
-        // No copy could be made; a worker started for the job makes the run.
+        pid = -1
+      }
+      if (pid === -1) {
+        // No copy could be made, or none of this kind is to be; a worker started for the job makes the run.
         emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant })
         return false
       }
@@ -2506,7 +2518,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       } else if (ended === cloner!.Ended.Lost) {
         // The copy ended without a verdict, by this process's hand or its
         // own. Whatever it was, a worker started for the job alone decides.
-        emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant, by, lost: cloner!.lostHow(), ms: preciseNow() - copiedAt })
+        const lost = cloner!.lostHow()
+        // Counted where the main process counts it too, from this record: what one counted and the other did not would
+        // have this process refuse copies the main process goes on planning, each run put off a round.
+        if (lost.startsWith('signal ')) fs.appendFileSync(lostPath(by, this.wholeFile!), '\0')
+        emit({ type: 'plain', file: this.wholeFile, mutant: job.mutant, by, lost, ms: preciseNow() - copiedAt })
       }
       return false
     }

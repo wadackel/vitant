@@ -31,6 +31,7 @@ import { addonTarget } from './platform.ts'
 import { mendPool } from './pool.ts'
 import { writeHookObserver } from './hooks.ts'
 import {
+  COPIES_LOST_FOR_GOOD,
   createRuntime,
   MUTANT_KILLED,
   MUTANT_PENDING,
@@ -494,6 +495,12 @@ interface WholeState {
 
 const wholeKey = (mutant: number, file: string) => `${mutant}\n${file}`
 
+/** The kind of copy a planned run of a whole file is made in, unless it is plain or what the worker meets moves it to another. */
+function copiedAs(job: WholeJob): Exclude<keyof WholeRuns, 'started' | 'lost'> {
+  if (job.early) return job.loading ? 'copied while loading' : 'copied before load'
+  return job.before !== undefined ? 'copied before a test' : 'copied after load'
+}
+
 /**
  * What a failure of a run of a whole file was in: the tests that failed that
  * `counts` lets count, a timeout under the test under way. A hook that failed
@@ -618,9 +625,13 @@ function awaitsRun(state: WholeState | undefined): boolean {
  * system, hundreds of times over in a project that bundles as its tests
  * run, each ended copy a run to make again in a started worker. Where a
  * copy of a file was lost, one more is made with no mutant, and a file such
- * copies fail twice or do not get through is run in started workers. This
- * saves runs; it does not show that a copy that passes is what a started
- * worker would be with a mutant on.
+ * copies fail twice or do not get through is run in started workers. That
+ * one more is made a round later, and a round that makes all of a file's
+ * runs in copies loses every one of them first: where copies of one kind
+ * end by a signal, no more of that kind are made once as many have as
+ * `COPIES_LOST_FOR_GOOD`, and the runs go to started workers.
+ * This saves runs; it does not show that a copy that passes is what a
+ * started worker would be with a mutant on.
  */
 /**
  * What a test did in a copy of a worker made to give it its one run, with
@@ -947,6 +958,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
    */
   const controls = new Map<string, ControlRecord['verdict']>()
   const controlFailures = new Map<string, number>()
+  /** Per kind of copy and file, the copies for runs of it that ended by a signal without a verdict, see `COPIES_LOST_FOR_GOOD`. */
+  const signalled = new Map<string, number>()
   /** The tests of each file in the order of its last complete run. */
   const order = new Map<string, string[]>()
   /** Files whose runs are not made before a test, and runs of mutants whose code ran before the test: see `WholeJob.before`. */
@@ -992,6 +1005,10 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       plain.add(wholeKey(record.mutant, record.file))
       if (record.memory) roomy.add(wholeKey(record.mutant, record.file))
       else lost.add(record.file)
+      if (record.by && record.lost?.startsWith('signal ')) {
+        const key = `${record.by}\n${record.file}`
+        signalled.set(key, (signalled.get(key) ?? 0) + 1)
+      }
     }
     if (record.type === 'polling') {
       pollingCopies.set(record.file, (pollingCopies.get(record.file) ?? 0) + 1)
@@ -1198,7 +1215,12 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   }
   const uncopied = new Set<string>()
   for (const [key, verdict] of controls) if (verdict === 'failed') uncopied.add(key.split('\n')[1])
-  const counted = wholeRecords.filter((record) => !record.by || record.by === 'started' || !uncopied.has(record.file))
+  /** Per kind of copy and file, those no more copies are made for, see `COPIES_LOST_FOR_GOOD`. */
+  const lostForGood = new Set([...signalled].filter(([, count]) => count >= COPIES_LOST_FOR_GOOD).map(([key]) => key))
+  // A copy of such a kind that gave a verdict is no more to be taken at its word than one of a file whose control failed.
+  const distrusted = (record: WholeRecord) =>
+    record.by !== undefined && record.by !== 'started' && (uncopied.has(record.file) || lostForGood.has(`${record.by}\n${record.file}`))
+  const counted = wholeRecords.filter((record) => !distrusted(record))
   // A test that failed a file's run with a mutant and did not fail another
   // run of the same file with the same mutant fails for reasons of its own.
   // The first suspect is the tool: it runs one test file in many processes
@@ -1402,7 +1424,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const entry = whole.get(key) ?? { runs: 0, repeated: 0, beside: 0, quiet: 0, knowing: 0, died: 0, failed: 0, timedOut: 0, passed: 0, doubted: 0, quietDoubted: 0, inert: 0, failures: [] }
     whole.set(key, entry)
     entry.runs++
-    if (uncopied.has(record.file) && record.by && record.by !== 'started') plain.add(key)
+    if (distrusted(record)) plain.add(key)
     if (!settled.has(record)) continue
     // Failed as the run without the mutant, see `shaky`: a failure that says nothing of it, which no later such run would either.
     if (record.inert && record.verdict !== 'passed') {
@@ -1500,7 +1522,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1566,6 +1588,7 @@ let fastLeads = false
 /** What the planning of a run's rounds takes from its options and from whether its workers can be copied. */
 export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean; confirm?: number }): void {
   takeLeads = mode.led || mode.fast
+  confirmFiles = mode.confirm ?? Infinity
   fastLeads = mode.fast
   cloning = mode.cloning
   confirmFiles = mode.confirm ?? Infinity
@@ -1590,6 +1613,7 @@ export const newWidening = (): Widening => ({ why: new Map(), passed: new Map(),
 const widening = newWidening()
 /** A load-time mutant whose module this many test files or fewer load is run against all of them. */
 const FEW_LOADERS = 3
+const fewLoaders = (loading: boolean, ranked: readonly string[]) => loading && ranked.length <= FEW_LOADERS
 /** One in this many of a source file's mutants that pass the files within the limit is sampled, ... */
 const SAMPLE_EVERY = 8
 /** ...and no more than this many of a source file. */
@@ -1635,7 +1659,7 @@ export function beyondLimit(
     state.why.set(id, 'escalated')
     return rest
   }
-  if (mutant.loading && ranked.length <= FEW_LOADERS) {
+  if (fewLoaders(mutant.loading, ranked)) {
     state.why.set(id, 'few')
     return rest
   }
@@ -1769,6 +1793,15 @@ function planPhase(
   for (const test of status.tests.values()) {
     testsMs.set(test.file, (testsMs.get(test.file) ?? 0) + (test.coverage?.baselineMs ?? 0))
   }
+  // What a run of a file may take is gone by its tests alone only where
+  // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
+  // test of a millisecond, every run of a mutant the suite passes ran into
+  // the limit and was reported as a timeout. What a run costs is not: most
+  // are copies that load nothing, and planned by the loading es-toolkit's
+  // `pr` got 28 workers that each loaded the file to be copied, not 4,
+  // and took 18.7 s for 8.5 s.
+  const fileMs = new Map(testsMs)
+  for (const [file, wallMs] of status.fileWall) fileMs.set(file, Math.max(fileMs.get(file) ?? 0, wallMs))
   const unsettled = [...status.whole]
     .filter(([, entry]) => entry.passed === 0 && entry.repeated === 0 && entry.quiet === 0 && entry.quietDoubted === 0 && entry.failed + entry.timedOut + entry.died > 0)
     .map(([key]) => ({ mutant: Number(key.split('\n')[0]), file: key.split('\n')[1] }))
@@ -1874,11 +1907,137 @@ function planPhase(
   for (const [mutant, entries] of status.evidence) {
     if (entries.some((entry) => entry.kind === 'lead' && wholeVerdict(status.whole.get(wholeKey(mutant, entry.file))) === 'passed')) spent.add(mutant)
   }
+  const covering = new Map<number, Set<string>>()
+  for (const test of status.tests.values()) {
+    // What only the hooks after a test meet no test tried, and the file's run is all there is.
+    for (const mutant of [...(test.coverage?.covered ?? []), ...(test.coverage?.cleanup ?? [])]) {
+      if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) continue
+      const set = covering.get(mutant) ?? new Set()
+      set.add(test.file)
+      covering.set(mutant, set)
+    }
+  }
+  // How much of a source file the tests of a test file go through: the
+  // sites of it they reach while they run. Code that runs as a module
+  // loads runs in every file that loads it and says nothing of the kind.
+  const sourceOfSite = new Map<number, number>()
+  for (let mutant = 0; mutant < state.length; mutant++) sourceOfSite.set(siteOf[mutant], sourceOf[mutant])
+  const familiar = new Map<string, Map<number, number>>()
+  const familiarity = (file: string, source: number): number => {
+    let counts = familiar.get(file)
+    if (!counts) {
+      counts = new Map()
+      for (const site of status.exercised.get(file) ?? []) {
+        const of = sourceOfSite.get(site)!
+        counts.set(of, (counts.get(of) ?? 0) + 1)
+      }
+      familiar.set(file, counts)
+    }
+    return counts.get(source) ?? 0
+  }
+  // A file written for one module reaches less of it than a wide file
+  // does in passing, and goes through little else: h3's unit tests of its
+  // proxy reach 14 sites, every one in the proxy's source, where four
+  // other files reach 20 to 98 of them among hundreds, and they are what
+  // fails for the mutants there. So two files by how much of the source
+  // they go through, then two by how much of what they go through is the
+  // source, then the rest. Under a limit the cost of a file does not break
+  // a tie: which files a mutant is run against is not to change with the
+  // machine's load.
+  const share = (file: string, source: number): number => {
+    const all = status.exercised.get(file)?.size ?? 0
+    return all === 0 ? 0 : familiarity(file, source) / all
+  }
+  const nearest = (files: string[], source: number, byPath = confirmFiles !== Infinity): string[] => {
+    const tie = (a: string, b: string) =>
+      byPath ? (a < b ? -1 : a > b ? 1 : 0) : (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0)
+    const broad = [...files].sort((a, b) => familiarity(b, source) - familiarity(a, source) || tie(a, b))
+    const narrow = [...files].sort((a, b) => share(b, source) - share(a, source) || tie(a, b))
+    const taken = new Set<string>()
+    const take = (list: string[], count: number) => {
+      for (const file of list) {
+        if (count === 0) break
+        if (taken.has(file)) continue
+        taken.add(file)
+        count--
+      }
+    }
+    take(broad, 2)
+    take(narrow, 2)
+    take(broad, Infinity)
+    return [...taken]
+  }
+  const { unsure } = status
+  /** The test files whose runs can show what the mutant does, and whether one of them runs its code as it loads. */
+  const targetsOf = (mutant: number): { targets: Set<string>; loading: boolean } => {
+    const loaders = new Set(covering.get(mutant))
+    let loading = false
+    for (const [file, mutants] of status.staticMutants) {
+      if (!mutants.has(mutant)) continue
+      loaders.add(file)
+      loading = true
+    }
+    const reads = watchedReads[mutant]
+    const readsIn = (file: string) =>
+      reads!.some((site) => status.staticSites.get(file)?.has(site) || status.exercised.get(file)?.has(site) || status.hookSites.get(file)?.has(site))
+    const targets = new Set([...(reads ? [...loaders].filter(readsIn) : loaders), ...unsure])
+    // One file that loads the module all the same: that the initializer
+    // can neither throw nor do anything else is the instrumenter's reading
+    // of it, and a run that loads it is what shows a reading that is wrong.
+    if (reads && targets.size === 0 && loaders.size > 0) {
+      const cheapest = [...loaders].sort((a, b) => (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0) || (a < b ? -1 : 1))
+      targets.add(cheapest.find((file) => status.whole.has(wholeKey(mutant, file))) ?? cheapest[0])
+    }
+    return { targets, loading }
+  }
+  // Whether the mutant's code runs as the file loads. Its sites are known
+  // from the file's first load, before the record that names its mutants:
+  // on element-plus `table` that record came a round later, after 70,555 tries.
+  const runsAsLoads = (file: string, mutant: number) => status.staticMutants.get(file)?.has(mutant) === true || status.staticSites.get(file)?.has(siteOf[mutant]) === true
+  // A test does not try a mutant its file runs as it loads, where the mutant
+  // is to be run against that file whole all the same: every test there runs
+  // with what the mutant did, which a try made once the file has loaded does
+  // not show, and that run is made first. On element-plus `table` such tries
+  // took 1,299 s of 4,493 s with `--fast`. With `--led` alone a failed try
+  // ends the search, and they are made.
+  const wholeFirst = new Map<number, Set<string>>()
+  const runsWhole = (mutant: number): Set<string> => {
+    let files = wholeFirst.get(mutant)
+    if (files) return files
+    files = new Set()
+    wholeFirst.set(mutant, files)
+    if (takeLeads && !fastLeads) return files
+    const loads = (file: string) => runsAsLoads(file, mutant) && covering.get(mutant)?.has(file) === true
+    if (confirmFiles === Infinity) {
+      for (const file of covering.get(mutant) ?? []) if (loads(file)) files.add(file)
+      return files
+    }
+    const { targets, loading } = targetsOf(mutant)
+    // A file whose record has not yet named what ran as it loaded counts among
+    // the loaders by its sites, or the files three or fewer load would be
+    // tried in for a round before they were known to be run whole.
+    let early = false
+    for (const [file, sites] of status.staticSites) {
+      if (watchedReads[mutant] || status.staticMutants.get(file)?.size || !sites.has(siteOf[mutant])) continue
+      targets.add(file)
+      early = true
+    }
+    const ranked = nearest([...targets], sourceOf[mutant])
+    for (const file of fewLoaders(loading || early, ranked) ? ranked : ranked.slice(0, confirmFiles)) if (loads(file)) files.add(file)
+    return files
+  }
+  // Once the file has failed with the mutant without settling it, its tests
+  // try it as they would any other: what they find is what could settle it.
+  const loadedBy = (file: string, mutant: number) => {
+    if (!runsAsLoads(file, mutant) || !runsWhole(mutant).has(file)) return false
+    const entry = status.whole.get(wholeKey(mutant, file))
+    return entry === undefined || entry.failed + entry.timedOut + entry.died === 0
+  }
   // Once, with the file to itself: a test that has done that has said what it can.
   const tries = (id: string, mutant: number) =>
     only.has(mutant)
       ? settling && ((only.get(mutant)!.has(id) && !status.triedSole.get(mutant)?.has(id)) || again(id, mutant))
-      : !settling && !spent.has(mutant) && !(fastLeads && retryAlone.has(mutant))
+      : !settling && !spent.has(mutant) && !(fastLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
   // In a file that runs one process at a time tests do not try mutants
   // one by one: one worker would go through a file that takes seconds once
   // a round for as many rounds as it takes, where a run of the whole file
@@ -2054,11 +2213,9 @@ function planPhase(
     }
   }
   const failing = new Map<string, string[]>()
-  const fileMs = new Map<string, number>()
   const fileLoops = new Map<string, number>()
   const fileRss = new Map<string, number>()
   for (const [id, test] of status.tests) {
-    fileMs.set(test.file, (fileMs.get(test.file) ?? 0) + (test.coverage?.baselineMs ?? 0))
     fileLoops.set(test.file, (fileLoops.get(test.file) ?? 0) + (test.coverage?.baselineLoops ?? 0))
     fileRss.set(test.file, Math.max(fileRss.get(test.file) ?? 0, test.coverage?.rss ?? 0))
     if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
@@ -2083,15 +2240,6 @@ function planPhase(
       })
       .map(([file]) => file),
   )
-  // What a run of a file may take is gone by its tests alone only where
-  // loading it and its hooks take no time: with a `beforeAll` of 16 s and a
-  // test of a millisecond, every run of a mutant the suite passes ran into
-  // the limit and was reported as a timeout. What a run costs is not: most
-  // are copies that load nothing, and planned by the loading es-toolkit's
-  // `pr` got 28 workers that each loaded the file to be copied, not 4,
-  // and took 18.7 s for 8.5 s.
-  const testMs = new Map(fileMs)
-  for (const [file, wallMs] of status.fileWall) fileMs.set(file, Math.max(fileMs.get(file) ?? 0, wallMs))
   plan.ignore = [...failing.values()].flat()
   const controlled = new Set<string>()
   const shown = new Set<string>()
@@ -2155,7 +2303,7 @@ function planPhase(
     }
     list.push(job(mutant))
     addWork(file, 0, 0, 1)
-    workByFile.get(file)!.wholeMs = testMs.get(file) ?? 0
+    workByFile.get(file)!.wholeMs = testsMs.get(file) ?? 0
   }
   /** Runs that are to be made with nothing else running, which is a round of their own. */
   const quietJobs: [number, string][] = []
@@ -2322,6 +2470,7 @@ function planPhase(
         (!handing && (state[mutant] === MUTANT_STALLED || state[mutant] === MUTANT_TIMEOUT)),
     })
     const job = plan.whole[file].at(-1)!
+    job.plain ||= cloning && status.lostForGood.has(`${copiedAs(job)}\n${file}`)
     if (job.loading && status.unpaused.has(file)) {
       job.from = status.fitBegins.get(file)
       job.module = moduleSites.get(sourceOf[mutant])
@@ -2340,19 +2489,9 @@ function planPhase(
     // file planned by the latter gets one worker to make such runs one
     // after another. Where runs have been made, what they took counts.
     const took = status.wholeTook.get(file)
-    workByFile.get(file)!.wholeMs = Math.max(testMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
+    workByFile.get(file)!.wholeMs = Math.max(testsMs.get(file) ?? 0, took ? took.ms / took.runs : 0)
   }
   if (workByFile.size === 0) {
-    const covering = new Map<number, Set<string>>()
-    for (const test of status.tests.values()) {
-      // What only the hooks after a test meet no test tried, and the file's run is all there is.
-      for (const mutant of [...(test.coverage?.covered ?? []), ...(test.coverage?.cleanup ?? [])]) {
-        if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) continue
-        const set = covering.get(mutant) ?? new Set()
-        set.add(test.file)
-        covering.set(mutant, set)
-      }
-    }
     let wholeRuns = 0
     let wholeFailures = 0
     for (const [key, entry] of status.whole) {
@@ -2363,58 +2502,7 @@ function planPhase(
       wholeFailures += entry.died + entry.failed + entry.timedOut
     }
     const rarelyFails = wholeRuns >= 50 && wholeFailures < wholeRuns / 20
-    // How much of a source file the tests of a test file go through: the
-    // sites of it they reach while they run. Code that runs as a module
-    // loads runs in every file that loads it and says nothing of the kind.
-    const sourceOfSite = new Map<number, number>()
-    for (let mutant = 0; mutant < state.length; mutant++) sourceOfSite.set(siteOf[mutant], sourceOf[mutant])
-    const familiar = new Map<string, Map<number, number>>()
-    const familiarity = (file: string, source: number): number => {
-      let counts = familiar.get(file)
-      if (!counts) {
-        counts = new Map()
-        for (const site of status.exercised.get(file) ?? []) {
-          const of = sourceOfSite.get(site)!
-          counts.set(of, (counts.get(of) ?? 0) + 1)
-        }
-        familiar.set(file, counts)
-      }
-      return counts.get(source) ?? 0
-    }
-    // A file written for one module reaches less of it than a wide file
-    // does in passing, and goes through little else: h3's unit tests of its
-    // proxy reach 14 sites, every one in the proxy's source, where four
-    // other files reach 20 to 98 of them among hundreds, and they are what
-    // fails for the mutants there. So two files by how much of the source
-    // they go through, then two by how much of what they go through is the
-    // source, then the rest. Under a limit the cost of a file does not break
-    // a tie: which files a mutant is run against is not to change with the
-    // machine's load.
-    const share = (file: string, source: number): number => {
-      const all = status.exercised.get(file)?.size ?? 0
-      return all === 0 ? 0 : familiarity(file, source) / all
-    }
-    const nearest = (files: string[], source: number, byPath = confirmFiles !== Infinity): string[] => {
-      const tie = (a: string, b: string) =>
-        byPath ? (a < b ? -1 : a > b ? 1 : 0) : (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0)
-      const broad = [...files].sort((a, b) => familiarity(b, source) - familiarity(a, source) || tie(a, b))
-      const narrow = [...files].sort((a, b) => share(b, source) - share(a, source) || tie(a, b))
-      const taken = new Set<string>()
-      const take = (list: string[], count: number) => {
-        for (const file of list) {
-          if (count === 0) break
-          if (taken.has(file)) continue
-          taken.add(file)
-          count--
-        }
-      }
-      take(broad, 2)
-      take(narrow, 2)
-      take(broad, Infinity)
-      return [...taken]
-    }
     unconfirmed.clear()
-    const { unsure } = status
     const failedLoading = new Map<number, Map<string, number>>()
     /** Per mutant that passed the files within the limit, the files beyond it. */
     const beyond = new Map<number, string[]>()
@@ -2434,24 +2522,7 @@ function planPhase(
       // Code no test reaches is reported as such and not run.
       if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) continue
       if (!status.reached.has(siteOf[mutant]) && !judgeStatic && unsure.size === 0) continue
-      const loaders = new Set(covering.get(mutant))
-      let loading = false
-      for (const [file, mutants] of status.staticMutants) {
-        if (!mutants.has(mutant)) continue
-        loaders.add(file)
-        loading = true
-      }
-      const reads = watchedReads[mutant]
-      const readsIn = (file: string) =>
-        reads!.some((site) => status.staticSites.get(file)?.has(site) || status.exercised.get(file)?.has(site) || status.hookSites.get(file)?.has(site))
-      const targets = new Set([...(reads ? [...loaders].filter(readsIn) : loaders), ...unsure])
-      // One file that loads the module all the same: that the initializer
-      // can neither throw nor do anything else is the instrumenter's reading
-      // of it, and a run that loads it is what shows a reading that is wrong.
-      if (reads && targets.size === 0 && loaders.size > 0) {
-        const cheapest = [...loaders].sort((a, b) => (fileMs.get(a) ?? 0) - (fileMs.get(b) ?? 0) || (a < b ? -1 : 1))
-        targets.add(cheapest.find((file) => status.whole.has(wholeKey(mutant, file))) ?? cheapest[0])
-      }
+      const { targets, loading } = targetsOf(mutant)
       const source = sourceOf[mutant]
       const ranked = nearest([...targets], source)
       if (confirmFiles === Infinity) nearestFiles.set(mutant, nearest([...targets], source, true))
@@ -2486,7 +2557,12 @@ function planPhase(
       const done = targets.size - open.length
       const wave = cloning ? (done > 0 ? open.length : 4) : Math.max(1, done)
       const likely = done === 0 && open.length > 0 && familiarity(open[0], source) > 0
-      const batch = suspect.length > 0 ? suspect : (rarelyFails && !likely) || confirmFiles !== Infinity ? open : open.slice(0, wave)
+      // The nearest file whose tests did not try the mutant, as it runs while
+      // the file loads, goes alone and before the others: most such mutants
+      // it detects, and each would cost a run of every file that goes with it.
+      const first = ranked.find((file) => runsWhole(mutant).has(file))
+      const alone = first !== undefined && open.includes(first) && !status.whole.has(wholeKey(mutant, first))
+      const batch = suspect.length > 0 ? suspect : alone ? [first] : (rarelyFails && !likely) || confirmFiles !== Infinity ? open : open.slice(0, wave)
       for (const file of batch) wholeJob(mutant, file, false)
     }
     // Drawn after the loop: how many of a source file's mutants passed is known once each has been seen.
@@ -2547,7 +2623,7 @@ function planPhase(
       // A copy made before the test runs that test alone: as many processes
       // for the file as for runs of the whole file would each go through
       // the tests before it to find the copies taken.
-      work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testMs.get(file) ?? 0))
+      work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testsMs.get(file) ?? 0))
     }
   }
   // With `--fast` a test that failed or looped with a mutant next to other
@@ -2667,7 +2743,7 @@ function planPhase(
       })
     }
     addWork(file, 0, 0, 2)
-    workByFile.get(file)!.wholeMs ||= testMs.get(file) ?? 0
+    workByFile.get(file)!.wholeMs ||= testsMs.get(file) ?? 0
   }
   return { plan, workByFile, alternatives }
 }
@@ -2881,6 +2957,7 @@ function writeSession(
   fs.mkdirSync(paths.trying)
   fs.mkdirSync(paths.locks)
   fs.mkdirSync(paths.held)
+  fs.mkdirSync(paths.lost)
   const config: SessionConfig = {
     runtimeGlobal: RUNTIME_GLOBAL,
     siteCount: 0,
@@ -4407,8 +4484,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
       work.wholeMs[record.verdict === 'passed' ? 'passed' : 'detected'] += record.ms ?? 0
-    } else if (record.type === 'plain' && !record.memory) wholeRuns.lost++
-    else if (record.type === 'test') {
+    } else if (record.type === 'plain' && record.lost !== undefined) {
+      // Not a run no copy was made for, where none could be or none was to be.
+      wholeRuns.lost++
+    } else if (record.type === 'test') {
       work.trials += record.attempts
       work.trialCpuMs += record.cpuMs
     } else if (record.type === 'worker') work.workers++
