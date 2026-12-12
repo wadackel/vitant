@@ -1455,13 +1455,20 @@ new PerformanceObserver((list) => {
   }
 }).observe({ entryTypes: ['gc'] })
 
+/** What this process held as it made its first try, see `memoryExceeded`. A copy has its own. */
+let heldAtFirstTry: { pid: number; heap: number; rss: number } | undefined
+
 /**
  * Whether the worker should hand over to a fresh one. The live heap catches
  * leaks; the resident size also catches a heap that grows without a major GC
  * and memory held outside it, such as jsdom's native allocations.
  */
 function memoryExceeded(): boolean {
-  return liveHeap > config.recycleHeapBytes || process.memoryUsage.rss() > config.recycleHeapBytes * 1.5
+  // Past the limit before its first try, from what the file's own tests hold, a process is let go once it holds a
+  // quarter more: one in its place runs the same tests to the same point. tailwindcss's `canonicalize-candidates.test.ts`
+  // held 2.6 to 3.8 GB there, and 331 processes went through 90 s of its tests each to make 8 tries.
+  const held = heldAtFirstTry?.pid === process.pid ? heldAtFirstTry : { heap: 0, rss: 0 }
+  return liveHeap > Math.max(config.recycleHeapBytes, held.heap * 1.25) || process.memoryUsage.rss() > Math.max(config.recycleHeapBytes * 1.5, held.rss * 1.25)
 }
 
 function forEachTask(tasks: TaskLike[], fn: (task: TaskLike) => void): void {
@@ -3366,6 +3373,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const next = this.nextMutant(run)
         run.mutant = next
         const exhausted = next === -1
+        if (!exhausted && heldAtFirstTry?.pid !== process.pid) heldAtFirstTry = { pid: process.pid, heap: liveHeap, rss: process.memoryUsage.rss() }
         const recycle =
           this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
         if (exhausted || recycle) {
