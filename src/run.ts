@@ -1286,10 +1286,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const shaky = new Set(restive)
   const shakyFiles = new Set(restless)
   // A run whose mutant changed nothing failed as the suite does by itself:
-  // with the runner's own timers waking the event loop, hono's "Time in
-  // seconds" wrote `999ms` for one in ten runs of its file on a Linux runner,
-  // twice for one mutant, once with nothing else running, and two mutants
-  // the suite passes with were reported killed.
+  // hono's "Time in seconds" writes `999ms` in about one run of plain Vitest
+  // in fifteen on a busy Linux runner, and two mutants the suite passes with
+  // were reported killed for it.
   for (const record of counted) {
     if (!record.inert || record.verdict === 'passed') continue
     for (const test of record.tests ?? (record.test === undefined ? [] : [record.test])) shaky.add(test)

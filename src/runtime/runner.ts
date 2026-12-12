@@ -1703,8 +1703,6 @@ const UNASSERTED = {
 }
 /** How far back a timed-out attempt is checked for CPU use before it counts as hung. */
 const WINDOW_MS = 1000
-const IDLE_POLL_MS = 100
-const IDLE_MS = 500
 
 /**
  * What keeps the event loop alive, counted by kind, with the worker's
@@ -3464,8 +3462,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.hungTest = hungWatch?.on && !this.walking && endsHung(test) ? test : undefined
         // A lead's test is held to the limits its try had, as its loops are:
         // of 137 trials on CI that waited out Vitest's limit, five seconds or
-        // more, 118 checked a try that this runner had ended in half a second
-        // for waiting on nothing that could settle it.
+        // more, 118 checked a try that this runner had ended for waiting on
+        // nothing that could settle it.
         const whole = this.whole
         if (whole.checksLead && whole.trial === test.id && whole.mutant >= 0) {
           return this.runWholeBody(test, () => this.limitedTry(fn, { baselineMs: whole.trialMs ?? 0 }))
@@ -3525,8 +3523,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // woke the loop, and each wake had Node fire the test's own timers up
       // to 1 ms early: hono's logger test, timing a sleep of a second, read
       // `999ms`, which the suite's runs seldom do.
-      // Without the addon's watch, as on Windows, a try waits for its limit:
-      // a verdict the suite agrees with comes before speed, which is judged on Linux.
+      // Without the addon's watch, on Windows or with `--no-clone`, a try waits
+      // for its limit: a verdict the suite agrees with comes before speed,
+      // which is judged on Linux.
       let watched: typeof hungTry
       const idle = new Promise<never>((_, reject) => {
         if (!hungWatch?.on || hungTry) return
