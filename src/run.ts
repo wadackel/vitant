@@ -3797,13 +3797,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
           const hands = part.every((spec) => handed.has(spec.moduleId))
           // Only workers that are to be copied need V8 to keep to one thread,
           // which slows down the tests they run themselves: those of the
-          // first round, a worker to every file, are not. Before Vitest 4 the
-          // pool takes its arguments once, for all rounds.
+          // first round, a worker to every file, are not. They keep the
+          // channel watch, whose watch of the event loop ends their tries
+          // that nothing can settle (`endHung`). Before Vitest 4 the pool
+          // takes its arguments once, for all rounds.
           if (cloning && major >= 4) {
             for (const project of new Set(part.map((spec) => spec.project))) {
               const config = project.config as { execArgv?: string[]; isolate?: boolean }
               const own = (config.execArgv ?? []).filter((argument) => !workerArgv.includes(argument))
-              config.execArgv = copying ? [...own, ...workerArgv] : own
+              config.execArgv = copying ? [...own, ...workerArgv] : [...own, ...workerArgv.filter((argument) => argument !== '--single-threaded')]
               // A worker that hands each file to a copy stays as it started;
               // any other has to be started for its file.
               config.isolate = !hands || reusesEnded
