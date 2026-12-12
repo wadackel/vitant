@@ -56,14 +56,14 @@ describe('CI profiles', () => {
     expect(checks.filter((c) => targets.find((t) => t.target === c.target)!.runner.startsWith('macos') && c.suite !== 'smoke')).toHaveLength(5)
     expect(checks.filter((c) => c.suite.startsWith('truth-')).map((c) => [c.target, c.suite])).toEqual([
       ...[1, 2, 3, 4, 5, 6, 7, 8].map((shard) => ['linux-x64-gnu', `truth-basic-${shard}`]),
-      ...['stuck', 'clash', 'walk', 'nest'].map((name) => ['linux-x64-gnu', `truth-${name}-1`]),
+      ...['stuck', 'clash', 'walk', 'unforkable', 'nest'].map((name) => ['linux-x64-gnu', `truth-${name}-1`]),
     ])
     const full = expectedChecks('full')
     expect(full.filter((c) => c.suite === 'regression').map((c) => c.target)).toEqual(targets.map((t) => t.target))
     expect(full.filter((c) => c.suite === 'truth').map((c) => c.target)).toEqual(targets.map((t) => t.target).filter((t) => t !== 'win32-x64'))
     expect(full.filter((c) => c.suite.startsWith('truth-')).map((c) => [c.target, c.suite])).toEqual([
       ...[1, 2, 3, 4, 5, 6, 7, 8].map((shard) => ['win32-x64', `truth-basic-${shard}`]),
-      ...['stuck', 'clash', 'walk', 'nest'].map((name) => ['win32-x64', `truth-${name}-1`]),
+      ...['stuck', 'clash', 'walk', 'unforkable', 'nest'].map((name) => ['win32-x64', `truth-${name}-1`]),
     ])
     expect(expectedChecks('docs')).toEqual([])
   })

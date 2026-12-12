@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { createE2E, root } from '../helpers/e2e.ts'
 import { addonTarget } from '../../src/platform.ts'
 import type { RunResult } from '../../src/run.ts'
-import { relative } from '../../src/session.ts'
+import { COPIES_LOST_FOR_GOOD, relative } from '../../src/session.ts'
 
 const owner = createE2E('boundaries')
 afterAll(() => owner.cleanup())
@@ -182,6 +182,45 @@ describe('test files whose runs do not stand each other, or that fail now and th
     expect(others(run)).toEqual(others(plain))
   }, 120_000)
 })
+
+// The fixture's `bundle.test.ts` ends any copy of a worker it runs in with
+// SIGSEGV, as a library that cannot run in a copy does; `fingerprint.test.ts`
+// runs in copies as any file does.
+it.skipIf(!addonTarget())('stops copying a worker for a test file once a few copies of one kind have ended by a signal, and gives the verdicts the suite does', () => {
+  const project = fixture('unforkable')
+  const report = reportPath('unforkable')
+  const cli = tool(['--root', project, '--max-workers', '2', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  const results = path.join(project, 'node_modules/.vitant/session/results')
+  const records = fs.readdirSync(results)
+    .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { type: string; file: string; by?: string; lost?: string })
+  const lost = new Map<string, number>()
+  for (const record of records) {
+    if (record.type !== 'plain' || !record.lost?.startsWith('signal ')) continue
+    expect(relative(project, record.file)).toBe('test/bundle.test.ts')
+    lost.set(record.by!, (lost.get(record.by!) ?? 0) + 1)
+  }
+  // Each of the file's 38 runs would otherwise lose a copy first. The other
+  // worker may have one under way as the last that may be lost is.
+  expect(lost.size).toBeGreaterThan(0)
+  for (const [by, count] of lost) expect(count, by).toBeLessThanOrEqual(COPIES_LOST_FOR_GOOD + 1)
+  expect(result.wholeRuns.lost).toBe([...lost.values()].reduce((sum, count) => sum + count, 0))
+  const copied = records.filter((record) => record.type === 'whole' && record.by !== 'started')
+  expect(copied.length).toBeGreaterThan(0)
+  expect(copied.filter((record) => relative(project, record.file) !== 'test/fingerprint.test.ts')).toEqual([])
+  // What `pnpm test:truth` finds the suite does with each mutant written into the source.
+  expect(result.mutants.filter((mutant) => mutant.status !== 'Killed').map((mutant) => `${mutant.status} ${mutant.file}:${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement}`)).toEqual([
+    'Survived src/bundle.ts:15:9 notAfter <= now',
+    "Survived src/bundle.ts:19:9 names.every((name) => name === wanted || (name.startsWith('*.') && wanted.endsWith(name.slice(1))))",
+    'Survived src/bundle.ts:19:66 ""',
+    'Survived src/fingerprint.ts:2:43 hash * 31 - char.charCodeAt(0)',
+    'Survived src/fingerprint.ts:2:43 hash / 31',
+  ])
+  expect(result.mutants.length).toBe(47)
+}, 120_000)
 
 // Where whole-file runs start a worker each, as on a platform without the
 // addon, the runs of a file with no mutant on and nothing else running are
