@@ -259,7 +259,7 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
-type Said = { type: string; round?: number; at: number; mode?: string; name?: string; stop?: string; attempts?: number }
+type Said = { type: string; round?: number; at: number; mode?: string; name?: string; stop?: string; attempts?: number; rss?: number; pid?: number }
 const said = (project: string): Said[] => {
   const records = path.join(project, 'node_modules/.vitant/session/results')
   return fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
@@ -300,12 +300,13 @@ it('lets a process its own file took past its memory limit go only once its trie
   expect(result.counts).toMatchObject({ Killed: 13, Survived: 5, Pending: 0 })
   // Let go at its limit, the processes after the one that kept 64 MB had made eight tries each.
   const tries = () => said(project).filter((record) => record.type === 'test' && record.name === 'loads' && (record.attempts ?? 0) > 1)
-  expect(tries().map((record) => record.stop)).toEqual(['memory', 'done'])
+  const shown = () => JSON.stringify(tries().map(({ stop, attempts, rss, pid }) => ({ stop, attempts, rss, pid })))
+  expect(tries().map((record) => record.stop), shown()).toEqual(['memory', 'done'])
   // With a ceiling on what the run's processes hold together, no room is known
   // to be left for what tries add, and each process goes once it holds more.
   const ceiled = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
   expect(ceiled.status, ceiled.stdout.slice(-2000)).toBe(0)
-  expect(tries().filter((record) => record.stop === 'memory').length).toBeGreaterThan(1)
+  expect(tries().filter((record) => record.stop === 'memory').length, shown()).toBeGreaterThan(1)
 }, 120_000)
 
 describe('a test file that fails outside its tests with no mutant on', () => {
