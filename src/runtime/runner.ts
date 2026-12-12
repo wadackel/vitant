@@ -1691,6 +1691,7 @@ const UNASSERTED = {
 /** How far back a timed-out attempt is checked for CPU use before it counts as hung. */
 const WINDOW_MS = 1000
 const IDLE_POLL_MS = 100
+let expToggle = false
 const IDLE_MS = 500
 
 /**
@@ -3444,6 +3445,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     async runTask(test: TaskLike): Promise<void> {
       const fn = vitest.getFn(test)
       if (!fn) throw new Error('Test function is not found')
+      ;(globalThis as any).__wl_poll = false
       if (this.whole) {
         // The walk's runs are the tests as they are, and only copied from.
         this.hungTest = hungWatch?.on && !this.walking && endsHung(test) ? test : undefined
@@ -3526,7 +3528,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       let idleFor = 0
       let idleCpu = cpuMs()
       const idle = new Promise<never>((_, reject) => {
-        if (!process.env.VITANT_EXP_NO_POLL) poll = realSetInterval(() => {
+        const expPoll = process.env.VITANT_EXP_POLL_ALTERNATE ? (expToggle = !expToggle) : !process.env.VITANT_EXP_NO_POLL
+        ;(globalThis as any).__wl_poll = expPoll
+        if (expPoll) poll = realSetInterval(() => {
           const cpu = cpuMs()
           const quiet = cpu - idleCpu < 0.05 * IDLE_POLL_MS && !exceeds(activeResources(), before)
           idleCpu = cpu

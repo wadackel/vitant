@@ -68,13 +68,15 @@ if (name === 'element-plus') {
 
 if (name === 'hono') {
   if (scope !== 'utils') process.exit(0)
+  fs.mkdirSync(path.join(repo, 'bench', 'results', 'hono-utils'), { recursive: true })
   const dir = path.join(repo, 'bench', 'exp-timing')
   const log = (tag: string) => path.join(os.tmpdir(), `exp-${tag}.jsonl`)
   const tallyOf = (tag: string) => {
     const rows = fs.existsSync(log(tag)) ? fs.readFileSync(log(tag), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
-    const g: Record<string, { n: number; under1000: number; deltas: Record<number, number> }> = {}
+    const g: Record<string, { n: number; under1000: number; hrUnder1000: number; deltas: Record<number, number> }> = {}
     for (const r of rows) {
-      const k = (g[r.cond] ??= { n: 0, under1000: 0, deltas: {} })
+      const k = (g[r.cond] ??= { n: 0, under1000: 0, hrUnder1000: 0, deltas: {} })
+      if (r.hr < 1000) k.hrUnder1000++
       k.n++
       if (r.delta < 1000) k.under1000++
       k.deltas[r.delta] = (k.deltas[r.delta] ?? 0) + 1
@@ -90,23 +92,18 @@ if (name === 'hono') {
     console.log(`RESULT node poll=${poll} n=${deltas.length} under1000=${deltas.filter((d) => d < 1000).length} ${JSON.stringify(c)}`)
   }
   const vitest = path.join(path.dirname(createRequire(path.join(repo, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs')
-  for (let i = 0; i < 20; i++) await exec(process.execPath, [vitest, 'run'], { cwd: dir, env: { ...process.env, WL_LOG: log('plain') } })
-  console.log(`RESULT plain-vitest ${JSON.stringify(tallyOf('plain'))}`)
-  const conditions: Record<string, NodeJS.ProcessEnv> = {
-    poll: { VITANT_EXP_WHOLE_POLL: '1' },
-    'no-poll': { VITANT_EXP_WHOLE_POLL: '1', VITANT_EXP_NO_POLL: '1' },
-    'node-clocks': { VITANT_EXP_WHOLE_POLL: '1', VITANT_EXP_NO_CLOCKS: '1' },
-    default: {},
+  // Plain Vitest and this tool take turns, so that both meet the same offset between the clock
+  // Date.now() reads and the one libuv times with; the poll alternates from one limited run to the next.
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 5; j++) await exec(process.execPath, [vitest, 'run'], { cwd: dir, env: { ...process.env, WL_LOG: log('mixed') } })
+    const started = Date.now()
+    const r = await exec(process.execPath, [path.join(repo, 'src', 'cli.ts'), '--root', dir, '--mutate', 'src/**/*.ts', '--report', path.join(os.tmpdir(), 'exp-alt.json')], {
+      cwd: dir,
+      env: { ...process.env, VITANT_EXP_WHOLE_POLL: '1', VITANT_EXP_POLL_ALTERNATE: '1', WL_LOG: log('mixed') },
+    })
+    console.log(`vitant alternating exit ${r.code} in ${Math.round((Date.now() - started) / 1000)} s`)
+    console.log(`after ${i + 1}: ${JSON.stringify(tallyOf('mixed'))}`)
   }
-  for (let i = 0; i < 2; i++) {
-    for (const [tag, extra] of Object.entries(conditions)) {
-      const started = Date.now()
-      const r = await exec(process.execPath, [path.join(repo, 'src', 'cli.ts'), '--root', dir, '--mutate', 'src/**/*.ts', '--report', path.join(os.tmpdir(), `exp-${tag}.json`)], {
-        cwd: dir,
-        env: { ...process.env, ...extra, WL_LOG: log(tag) },
-      })
-      console.log(`vitant ${tag} exit ${r.code} in ${Math.round((Date.now() - started) / 1000)} s: ${r.out.split('\n').filter((l) => /^(Killed|time|whole-file)/.test(l)).join(' | ')}`)
-    }
-  }
-  for (const tag of Object.keys(conditions)) console.log(`RESULT vitant ${tag} ${JSON.stringify(tallyOf(tag))}`)
+  console.log(`RESULT mixed ${JSON.stringify(tallyOf('mixed'))}`)
+  fs.copyFileSync(log('mixed'), path.join(repo, 'bench', 'results', 'hono-utils', 'exp-mixed.jsonl'))
 }
