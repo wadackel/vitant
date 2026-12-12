@@ -1308,10 +1308,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const shaky = new Set(restive)
   const shakyFiles = new Set(restless)
   // A run whose mutant changed nothing failed as the suite does by itself:
-  // with the runner's own timers waking the event loop, hono's "Time in
-  // seconds" wrote `999ms` for one in ten runs of its file on a Linux runner,
-  // twice for one mutant, once with nothing else running, and two mutants
-  // the suite passes with were reported killed.
+  // hono's "Time in seconds" writes `999ms` in about one run of plain Vitest
+  // in fifteen on a busy Linux runner, and two mutants the suite passes with
+  // were reported killed for it.
   for (const record of counted) {
     if (!record.inert || record.verdict === 'passed') continue
     for (const test of record.tests ?? (record.test === undefined ? [] : [record.test])) shaky.add(test)
@@ -3874,13 +3873,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
           const hands = part.every((spec) => handed.has(spec.moduleId))
           // Only workers that are to be copied need V8 to keep to one thread,
           // which slows down the tests they run themselves: those of the
-          // first round, a worker to every file, are not. Before Vitest 4 the
-          // pool takes its arguments once, for all rounds.
+          // first round, a worker to every file, are not. They keep the
+          // channel watch, whose watch of the event loop ends their tries
+          // that nothing can settle (`endHung`). Before Vitest 4 the pool
+          // takes its arguments once, for all rounds.
           if (cloning && major >= 4) {
             for (const project of new Set(part.map((spec) => spec.project))) {
               const config = project.config as { execArgv?: string[]; isolate?: boolean }
               const own = (config.execArgv ?? []).filter((argument) => !workerArgv.includes(argument))
-              config.execArgv = copying ? [...own, ...workerArgv] : own
+              config.execArgv = copying ? [...own, ...workerArgv] : [...own, ...workerArgv.filter((argument) => argument !== '--single-threaded')]
               // A worker that hands each file to a copy stays as it started;
               // any other has to be started for its file.
               config.isolate = !hands || reusesEnded

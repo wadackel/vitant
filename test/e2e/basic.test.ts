@@ -39,6 +39,8 @@ let echo: Said[] = []
 let warmup: { type: string; site?: number; settles?: boolean; mutant?: number; by?: string; at: number }[] = []
 /** What that run's workers wrote of `inert.test.ts`. */
 let inert: { type: string; mutant?: number; verdict?: string; inert?: boolean }[] = []
+/** What that run's workers wrote of `wake.test.ts`. */
+let wake: Said[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -67,6 +69,7 @@ beforeAll(() => {
   echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
   warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
   inert = lines.filter((line) => line.includes('test/inert.test.ts')).map((line) => JSON.parse(line))
+  wake = lines.filter((line) => line.includes('test/wake.test.ts')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -114,6 +117,16 @@ describe('running the fixture project', () => {
     expect(echo.filter((record) => record.type === 'early' && record.clock && record.pid === withdrawn[0].pid)).toHaveLength(1)
     expect(statusOf('src/echo.ts', 4, 'true')).toBe('Survived')
     expect(statusOf('src/echo.ts', 3, '{}')).toBe('Killed')
+  })
+
+  // `wake.test.ts` fails wherever a repeating timer fires while it sleeps,
+  // as one that ended idle tries every 100 ms did: the run with no mutant
+  // that follows a try's failure failed too, and left its worker tainted.
+  it('fires no repeating timer of its own while a test runs', () => {
+    expect(wake.filter((record) => record.type === 'test').length).toBeGreaterThan(0)
+    expect(wake.filter((record) => record.type === 'test' && record.stop === 'tainted')).toEqual([])
+    expect(statusOf('src/wake.ts', 2, '{}')).toBe('Killed')
+    expect(statusOf('src/wake.ts', 3, 'false')).toBe('Survived')
   })
 
   // A copy made for a file's tries saves a load only where a test is left

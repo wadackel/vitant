@@ -243,8 +243,6 @@ type RunnerClass = new (...args: any[]) => any
 const realNow = Date.now.bind(Date)
 const realSetTimeout = setTimeout
 const realClearTimeout = clearTimeout
-const realSetInterval = setInterval
-const realClearInterval = clearInterval
 const realSetImmediate = setImmediate
 const preciseNow = performance.now.bind(performance)
 const resourceCpuUsage = process.cpuUsage.bind(process)
@@ -1197,6 +1195,12 @@ const hungWatch = readGlobalBinding<HungWatch>(HUNG_GLOBAL)
 /** The timers Vitest set for the limits of tests that `endHung` may end. */
 const hungLimits = new Set<Pending>()
 /**
+ * The try under way that `endHung` may end, with the timers of its limits:
+ * its own, and the one Vitest sets for the test while `taking`, unless a
+ * run of a whole file takes that one into `hungLimits`.
+ */
+let hungTry: { limits: Set<Pending>; taking: boolean; end: () => void } | undefined
+/**
  * Worker threads the project started, until Node lets go of their handle as
  * they end: one that is ending tells this thread through a handle of Node's
  * own, with none of its own left open, and a test awaiting its end goes on.
@@ -1222,18 +1226,21 @@ function ended(worker: object): boolean {
  * project opened, no request, nothing sent to the loop and no work of V8's
  * under way (see `native/src/quiet.rs`), no call to the main process out,
  * and no other timer due before the limit or with it, nor an immediate.
- * The plain suite would sleep until the limit and fail the test there.
+ * The plain suite would sleep until the limit and fail the test there. A
+ * try whose limit comes first is ended as that limit would end it.
  */
 function endHung(now: number, otherDueIn: number): void {
   if (!hungWatch || calls > 0 || unanswered.size > 0) return
   const { base, pending } = hungWatch
   let limit: Pending | undefined
   let due = Infinity
-  for (const timer of hungLimits) {
-    if (timer._destroyed) hungLimits.delete(timer)
-    else if (base + timer._idleStart! + timer._idleTimeout! < due) {
-      due = base + timer._idleStart! + timer._idleTimeout!
-      limit = timer
+  for (const limits of [hungLimits, hungTry?.limits ?? new Set<Pending>()]) {
+    for (const timer of limits) {
+      if (timer._destroyed) limits.delete(timer)
+      else if (base + timer._idleStart! + timer._idleTimeout! < due) {
+        due = base + timer._idleStart! + timer._idleTimeout!
+        limit = timer
+      }
     }
   }
   if (!limit) {
@@ -1248,7 +1255,15 @@ function endHung(now: number, otherDueIn: number): void {
   for (const held of pending) {
     if (held._destroyed) pending.delete(held)
     // A timer due with the limit can come first, and an immediate runs right after the wait the limit ends.
-    else if (!hungLimits.has(held) && (held._idleTimeout === undefined || base + held._idleStart! + held._idleTimeout <= due)) return
+    else if (!hungLimits.has(held) && !hungTry?.limits.has(held) && (held._idleTimeout === undefined || base + held._idleStart! + held._idleTimeout <= due)) return
+  }
+  if (hungTry?.limits.has(limit)) {
+    const { end } = hungTry
+    hungTry = undefined
+    if (hungLimits.size === 0) addon!.quietArm(false)
+    // On the next turn, as below: what a promise settled from here sets off waits for the next thing to wake the loop.
+    realSetTimeout(end, 0)
+    return
   }
   hungLimits.delete(limit)
   if (hungLimits.size === 0) addon!.quietArm(false)
@@ -1697,8 +1712,6 @@ const UNASSERTED = {
 }
 /** How far back a timed-out attempt is checked for CPU use before it counts as hung. */
 const WINDOW_MS = 1000
-const IDLE_POLL_MS = 100
-const IDLE_MS = 500
 
 /**
  * What keeps the event loop alive, counted by kind, with the worker's
@@ -1815,9 +1828,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       hook.test = (timer: unknown) => {
         const test = this.hungTest
         this.hungTest = undefined
-        if (!test || !timer || typeof timer !== 'object') return
-        hungLimits.add(timer as Pending)
-        addon!.quietArm(true)
+        if (!timer || typeof timer !== 'object') return
+        if (test) {
+          hungLimits.add(timer as Pending)
+          addon!.quietArm(true)
+        } else if (hungTry?.taking) hungTry.limits.add(timer as Pending)
       }
       // Replacing process listeners changes handlers owned by the project
       // and can invoke its patched listener-management methods.
@@ -3463,8 +3478,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         this.hungTest = hungWatch?.on && !this.walking && endsHung(test) ? test : undefined
         // A lead's test is held to the limits its try had, as its loops are:
         // of 137 trials on CI that waited out Vitest's limit, five seconds or
-        // more, 118 checked a try that this runner had ended in half a second
-        // for waiting on nothing that could settle it.
+        // more, 118 checked a try that this runner had ended for waiting on
+        // nothing that could settle it.
         const whole = this.whole
         if (whole.checksLead && whole.trial === test.id && whole.mutant >= 0) {
           return this.runWholeBody(test, () => this.limitedTry(fn, { baselineMs: whole.trialMs ?? 0 }))
@@ -3497,7 +3512,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // the time is up is only slow, typically because the machine is busy,
       // so it gets more time, up to a hard limit.
       let timer: ReturnType<typeof setTimeout> | undefined
-      let poll: ReturnType<typeof setInterval> | undefined
       const softMs = limitMs(run)
       const deadline = preciseNow() + hardLimitMs(run)
       const limit = new Promise<never>((_, reject) => {
@@ -3519,40 +3533,40 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           timer = realSetTimeout(check, WINDOW_MS)
         }, Math.max(0, softMs - WINDOW_MS))
       })
-      // A test waiting on a promise while nothing is left that could settle
-      // it, no timer, no I/O, no CPU in use, is not going to finish: with
-      // fake timers on, a mutant easily leaves one waiting for a tick nobody
-      // gives. That is seen in half a second rather than at the limit. It
-      // only holds while nothing is open beyond what the worker itself
-      // keeps: a child process or a socket from an earlier test can answer
-      // without anything new appearing.
-      // The timer of the limit above is this runner's own. Any other one
-      // may be what the test waits for: a route that sleeps for a second
-      // looks just like this otherwise.
-      const before = new Map(workerResources)
-      before.set('Timeout', (before.get('Timeout') ?? 0) + 1)
-      let idleFor = 0
-      let idleCpu = cpuMs()
+      // A test waiting on what nothing is left to settle, with fake timers on
+      // a tick nobody gives, is ended at once by `endHung`, which looks as
+      // the event loop is about to wait. A timer that looked every 100 ms
+      // woke the loop, and each wake had Node fire the test's own timers up
+      // to 1 ms early: hono's logger test, timing a sleep of a second, read
+      // `999ms`, which the suite's runs seldom do.
+      // Without the addon's watch, on Windows or with `--no-clone`, a try waits
+      // for its limit: a verdict the suite agrees with comes before speed,
+      // which is judged on Linux.
+      let watched: typeof hungTry
       const idle = new Promise<never>((_, reject) => {
-        poll = realSetInterval(() => {
-          const cpu = cpuMs()
-          const quiet = cpu - idleCpu < 0.05 * IDLE_POLL_MS && !exceeds(activeResources(), before)
-          idleCpu = cpu
-          idleFor = quiet ? idleFor + IDLE_POLL_MS : 0
-          if (idleFor < IDLE_MS) return
+        if (!hungWatch?.on || hungTry) return
+        const end = () => {
           runtime.t = true
           run.timeoutCause = 'idle'
           reject(new Error('[vitant] mutant run timed out'))
-        }, IDLE_POLL_MS)
-        poll.unref()
+        }
+        watched = hungTry = { limits: new Set([timer as unknown as Pending]), taking: true, end }
+        addon!.quietArm(true)
       })
       try {
-        await Promise.race([fn(), limit, idle])
+        // Vitest sets the timer of the test's own limit within the call.
+        const body = fn()
+        if (watched) watched.taking = false
+        await Promise.race([body, limit, idle])
       } catch (error) {
         throw plainError(error)
       } finally {
         realClearTimeout(timer)
-        realClearInterval(poll)
+        if (watched) {
+          watched.taking = false
+          if (hungTry === watched) hungTry = undefined
+          if (!hungTry && hungLimits.size === 0) addon!.quietArm(false)
+        }
       }
     }
 
