@@ -755,7 +755,9 @@ if (addon && (typeof addon.threads !== 'function' || typeof addon.poolThreads !=
 }
 if (addon) addon.watchLoop(beat, stretch, wallDeadline)
 else heartbeat()
-if (cloner) standClocks()
+if (cloner && !process.env.VITANT_EXP_NO_CLOCKS) standClocks()
+;(globalThis as any).__wl_stood = () => stood
+;(globalThis as any).__wl_real = realNow
 // Before the project's code takes `Math.random`, so that what it keeps, and what `vi.spyOn` restores, counts.
 countDraws()
 
@@ -3450,12 +3452,18 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // more, 118 checked a try that this runner had ended in half a second
         // for waiting on nothing that could settle it.
         const whole = this.whole
+        ;(globalThis as any).__wl_cond = whole.checksLead && whole.trial === test.id && whole.mutant >= 0 ? 'trial' : whole.trial !== undefined ? 'trial-other' : 'whole'
+        if (process.env.VITANT_EXP_WHOLE_POLL && !(whole.trial !== undefined)) {
+          ;(globalThis as any).__wl_cond = 'whole-limited'
+          return this.runWholeBody(test, () => this.limitedTry(fn, { baselineMs: 1000 }))
+        }
         if (whole.checksLead && whole.trial === test.id && whole.mutant >= 0) {
           return this.runWholeBody(test, () => this.limitedTry(fn, { baselineMs: whole.trialMs ?? 0 }))
         }
         return this.runWholeBody(test, fn)
       }
       const run = this.active?.test === test ? this.active.run : undefined
+      ;(globalThis as any).__wl_cond = !run || run.attempt === 'baseline' ? 'baseline' : 'try'
       if (!run || run.attempt === 'baseline') {
         await fn()
         return
@@ -3518,7 +3526,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       let idleFor = 0
       let idleCpu = cpuMs()
       const idle = new Promise<never>((_, reject) => {
-        poll = realSetInterval(() => {
+        if (!process.env.VITANT_EXP_NO_POLL) poll = realSetInterval(() => {
           const cpu = cpuMs()
           const quiet = cpu - idleCpu < 0.05 * IDLE_POLL_MS && !exceeds(activeResources(), before)
           idleCpu = cpu
@@ -3528,7 +3536,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.timeoutCause = 'idle'
           reject(new Error('[vitant] mutant run timed out'))
         }, IDLE_POLL_MS)
-        poll.unref()
+        poll?.unref()
       })
       try {
         await Promise.race([fn(), limit, idle])

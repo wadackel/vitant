@@ -1,108 +1,112 @@
-// How often test files of a benchmark target fail with no mutant, in the
-// plain suite: each file is run `runs` times on its own, then as many times
-// beside one busy loop per processor, as a run of this tool keeps every
-// processor busy. A test that fails here fails by itself; one that fails only
-// under this tool fails for something the tool does.
+// Experiment, not for main: how often tests fail with no mutant under the
+// conditions this tool runs them in, against the plain suite.
 //
-//   node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] <file>...
+//   node bench/flaky.ts <target> <scope> <rounds> <anything>
 //
-// `--only` runs only the tests whose names match, as Vitest's `-t` does: the
-// others are skipped, so the tests run do first what those had done.
-//
-// Results land in bench/results/<target>-<scope>/flaky.jsonl, one line a run,
-// and the rates per test go to the standard output.
+// element-plus: the popconfirm file, four runs at once, with and without
+// `--single-threaded` for the workers, the two alternating round by round.
+// hono: a test that reads Date.now() around setTimeout(1000), in plain Node
+// with and without a 100 ms interval, in plain Vitest, and under this tool
+// with its idle poll, without it, and with Node's own clocks.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { projectDir, targetEnv, targets, vitestArgs } from './targets.ts'
 
-const [name, scope, runsArg, ...rest] = process.argv.slice(2)
-const only = rest[0] === '--only' ? rest[1] : undefined
-const files = only === undefined ? rest : rest.slice(2)
-const target = targets[name!]
-const runs = Number(runsArg)
-if (!target || !scope || !Number.isInteger(runs) || runs < 1 || files.length === 0) {
-  console.error('usage: node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] <file>...')
-  process.exit(1)
-}
+const [name, scope, roundsArg] = process.argv.slice(2)
+const rounds = Number(roundsArg)
+const target = targets[name!]!
+const repo = path.dirname(import.meta.dirname)
+console.log(`cpus ${os.cpus().length} ${os.cpus()[0]?.model}`)
 
-const root = projectDir(name!)
-const outDir = path.join(import.meta.dirname, 'results', `${name}-${scope}`)
-fs.mkdirSync(outDir, { recursive: true })
-const out = path.join(outDir, 'flaky.jsonl')
-const bin = path.join(path.dirname(createRequire(path.join(root, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs')
-// As bench/truth.ts runs the suite: `CI` set, the target's variables after it, its arguments for ground truth.
-const env = targetEnv(target, { dir: root, base: { ...process.env, CI: 'true' } })
-
-interface Run {
-  file: string
-  busy: number
-  run: number
-  code: number | null
-  ms: number
-  load: number
-  failed: { test: string; message: string; ms: number }[]
-}
-
-function runFile(file: string, busy: number, run: number): Promise<Run> {
+function exec(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const results = path.join(root, 'node_modules', `.flaky-${process.pid}.json`)
-    fs.rmSync(results, { force: true })
-    const startedAt = performance.now()
-    const child = spawn(process.execPath, [bin, 'run', file, ...vitestArgs(target!), ...(target!.truthArgs ?? []), ...(only === undefined ? [] : ['-t', only]), '--reporter=json', `--outputFile=${results}`], {
-      cwd: root,
-      env,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    })
-    let stderr = ''
-    child.stderr!.on('data', (data) => (stderr = (stderr + data).slice(-2000)))
-    const timer = setTimeout(() => child.kill('SIGKILL'), 10 * 60_000)
-    child.on('exit', (code) => {
-      clearTimeout(timer)
-      const failed: Run['failed'] = []
-      try {
-        const report = JSON.parse(fs.readFileSync(results, 'utf8'))
-        for (const result of report.testResults) {
-          if (result.status === 'failed' && result.assertionResults.every((test: { status: string }) => test.status !== 'failed'))
-            failed.push({ test: '(outside the tests)', message: String(result.message).split('\n')[0]!, ms: 0 })
-          for (const test of result.assertionResults)
-            if (test.status === 'failed')
-              failed.push({ test: test.fullName, message: String(test.failureMessages?.[0] ?? '').split('\n').slice(0, 3).join(' | ').slice(0, 300), ms: Math.round(test.duration ?? 0) })
-        }
-      } catch {
-        failed.push({ test: '(no report)', message: stderr.trim().split('\n').slice(-3).join(' | '), ms: 0 })
-      }
-      // An error no test handled fails the run and is in no test's results.
-      if (code !== 0 && failed.length === 0) failed.push({ test: `(exit code ${code})`, message: stderr.trim().split('\n').slice(-3).join(' | '), ms: 0 })
-      resolve({ file, busy, run, code, ms: Math.round(performance.now() - startedAt), load: os.loadavg()[0]!, failed })
-    })
+    const child = spawn(cmd, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (out += d))
+    child.on('exit', (code) => resolve({ code, out }))
   })
 }
 
-const loops: ChildProcess[] = []
-const stopLoops = () => loops.splice(0).forEach((loop) => loop.kill('SIGKILL'))
-process.on('exit', stopLoops)
-// An exit by a signal does not emit `exit`, and the loops would go on taking the processors.
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => process.exit(1))
+if (name === 'element-plus') {
+  if (scope !== 'hooks') process.exit(0)
+  const root = projectDir(name)
+  const env = targetEnv(target, { dir: root, base: { ...process.env, CI: 'true' } })
+  const bin = path.join(path.dirname(createRequire(path.join(root, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs')
+  const file = 'packages/components/popconfirm/__tests__/popconfirm.test.tsx'
+  const modes: Record<string, string[]> = { plain: [], single: ['--execArgv=--single-threaded'] }
+  const tally: Record<string, { runs: number; failedRuns: number; tests: Record<string, number> }> = {}
+  const one = async (mode: string, tag: string) => {
+    const out = path.join(root, 'node_modules', `.exp-${tag}.json`)
+    fs.rmSync(out, { force: true })
+    await exec(process.execPath, [bin, 'run', file, ...vitestArgs(target), ...(target.truthArgs ?? []), ...modes[mode]!, '--reporter=json', `--outputFile=${out}`], { cwd: root, env })
+    const t = (tally[mode] ??= { runs: 0, failedRuns: 0, tests: {} })
+    t.runs++
+    const failed: string[] = []
+    try {
+      const report = JSON.parse(fs.readFileSync(out, 'utf8'))
+      for (const f of report.testResults) for (const a of f.assertionResults) if (a.status === 'failed') failed.push(a.fullName)
+      if (report.numFailedTestSuites > 0) failed.push('(file failed)')
+    } catch {
+      failed.push('(no report)')
+    }
+    if (failed.length) t.failedRuns++
+    for (const f of failed) t.tests[f] = (t.tests[f] ?? 0) + 1
+  }
+  for (let r = 0; r < rounds; r++) {
+    for (const mode of r % 2 ? ['single', 'plain'] : ['plain', 'single']) {
+      await Promise.all([0, 1, 2, 3].map((i) => one(mode, `${r}-${mode}-${i}`)))
+    }
+    if ((r + 1) % 10 === 0) console.log(`after ${r + 1} rounds ${JSON.stringify(tally)}`)
+  }
+  console.log(`RESULT element-plus ${JSON.stringify(tally, null, 1)}`)
+}
 
-/** Runs that failed, by load, file and test, '(any)' for a failure of any test. */
-const tally = new Map<string, number>()
-for (const busy of [0, os.availableParallelism()]) {
-  for (let i = 0; i < busy; i++) loops.push(spawn(process.execPath, ['-e', 'for (;;) {}'], { stdio: 'ignore' }))
-  for (const file of files) {
-    for (let run = 0; run < runs; run++) {
-      const result = await runFile(file, busy, run)
-      fs.appendFileSync(out, `${JSON.stringify(result)}\n`)
-      const key = (test: string) => `${busy ? `beside ${busy} busy loops` : 'alone'}\t${file}\t${test}`
-      const failing = new Set(result.failed.map((failure) => failure.test))
-      for (const test of ['(any)', ...failing]) tally.set(key(test), (tally.get(key(test)) ?? 0) + (test === '(any)' && failing.size === 0 ? 0 : 1))
-      console.log(`${key(result.failed.length ? result.failed.map((failure) => `${failure.test}: ${failure.message}`).join('; ') : 'passed')}\t${result.ms} ms`)
+if (name === 'hono') {
+  if (scope !== 'utils') process.exit(0)
+  const dir = path.join(repo, 'bench', 'exp-timing')
+  const log = (tag: string) => path.join(os.tmpdir(), `exp-${tag}.jsonl`)
+  const tallyOf = (tag: string) => {
+    const rows = fs.existsSync(log(tag)) ? fs.readFileSync(log(tag), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+    const g: Record<string, { n: number; under1000: number; deltas: Record<number, number> }> = {}
+    for (const r of rows) {
+      const k = (g[r.cond] ??= { n: 0, under1000: 0, deltas: {} })
+      k.n++
+      if (r.delta < 1000) k.under1000++
+      k.deltas[r.delta] = (k.deltas[r.delta] ?? 0) + 1
+    }
+    return g
+  }
+  // Plain Node: four processes at once, 50 samples each.
+  for (const poll of [0, 100]) {
+    const results = await Promise.all([0, 1, 2, 3].map(() => exec(process.execPath, [path.join(dir, 'sleep.mjs'), '50', String(poll)], { cwd: dir, env: process.env })))
+    const deltas: number[] = results.flatMap((r) => JSON.parse(r.out.trim()))
+    const c: Record<number, number> = {}
+    for (const d of deltas) c[d] = (c[d] ?? 0) + 1
+    console.log(`RESULT node poll=${poll} n=${deltas.length} under1000=${deltas.filter((d) => d < 1000).length} ${JSON.stringify(c)}`)
+  }
+  const vitest = path.join(path.dirname(createRequire(path.join(repo, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs')
+  for (let i = 0; i < 20; i++) await exec(process.execPath, [vitest, 'run'], { cwd: dir, env: { ...process.env, WL_LOG: log('plain') } })
+  console.log(`RESULT plain-vitest ${JSON.stringify(tallyOf('plain'))}`)
+  const conditions: Record<string, NodeJS.ProcessEnv> = {
+    poll: { VITANT_EXP_WHOLE_POLL: '1' },
+    'no-poll': { VITANT_EXP_WHOLE_POLL: '1', VITANT_EXP_NO_POLL: '1' },
+    'node-clocks': { VITANT_EXP_WHOLE_POLL: '1', VITANT_EXP_NO_CLOCKS: '1' },
+    default: {},
+  }
+  for (let i = 0; i < 2; i++) {
+    for (const [tag, extra] of Object.entries(conditions)) {
+      const started = Date.now()
+      const r = await exec(process.execPath, [path.join(repo, 'src', 'cli.ts'), '--root', dir, '--mutate', 'src/**/*.ts', '--report', path.join(os.tmpdir(), `exp-${tag}.json`)], {
+        cwd: dir,
+        env: { ...process.env, ...extra, WL_LOG: log(tag) },
+      })
+      console.log(`vitant ${tag} exit ${r.code} in ${Math.round((Date.now() - started) / 1000)} s: ${r.out.split('\n').filter((l) => /^(Killed|time|whole-file)/.test(l)).join(' | ')}`)
     }
   }
-  stopLoops()
+  for (const tag of Object.keys(conditions)) console.log(`RESULT vitant ${tag} ${JSON.stringify(tallyOf(tag))}`)
 }
-console.log('\nruns that failed, by test:')
-for (const [key, failed] of tally) console.log(`${failed}/${runs}\t${key}`)
