@@ -602,6 +602,8 @@ interface Cloner {
   lostHow(): string
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
+  /** What the machine has available, as `room` reckons it, in bytes; 0 where the system does not say. */
+  available(): number
   pid(): number
   /** Has each turn of the event loop recorded in these, as `heartbeat` does, and in a copy told to the process that waits for it. */
   watchLoop(beat: Float64Array, stretch: Float64Array, clock: Float64Array): void
@@ -1464,11 +1466,16 @@ let heldAtFirstTry: { pid: number; heap: number; rss: number } | undefined
  * and memory held outside it, such as jsdom's native allocations.
  */
 function memoryExceeded(): boolean {
-  // Past the limit before its first try, from what the file's own tests hold, a process is let go once it holds a
-  // quarter more: one in its place runs the same tests to the same point. tailwindcss's `canonicalize-candidates.test.ts`
-  // held 2.6 to 3.8 GB there, and 331 processes went through 90 s of its tests each to make 8 tries.
-  const held = heldAtFirstTry?.pid === process.pid ? heldAtFirstTry : { heap: 0, rss: 0 }
-  return liveHeap > Math.max(config.recycleHeapBytes, held.heap * 1.25) || process.memoryUsage.rss() > Math.max(config.recycleHeapBytes * 1.5, held.rss * 1.25)
+  const rss = process.memoryUsage.rss()
+  if (liveHeap <= config.recycleHeapBytes && rss <= config.recycleHeapBytes * 1.5) return false
+  const held = heldAtFirstTry?.pid === process.pid ? heldAtFirstTry : undefined
+  if (!held || (held.heap <= config.recycleHeapBytes && held.rss <= config.recycleHeapBytes * 1.5)) return true
+  // Past the limit before its first try, from what the file's own tests hold, a process is let go once its tries add to
+  // that: one in its place runs the same tests to the same point. tailwindcss's `canonicalize-candidates.test.ts` held
+  // 2.6 to 3.8 GB there, and 331 processes went through 90 s of its tests each to make 8 tries. What they may add, a
+  // quarter, is room no process took, so it is cut to the machine's share for each processor beyond the room's spare.
+  const room = config.memoryBytes > 0 ? 0 : Math.max(0, (cloner?.available() ?? 0) - os.totalmem() / 16) / os.availableParallelism()
+  return liveHeap > held.heap + Math.min(held.heap / 4, room) || rss > held.rss + Math.min(held.rss / 4, room)
 }
 
 function forEachTask(tasks: TaskLike[], fn: (task: TaskLike) => void): void {
