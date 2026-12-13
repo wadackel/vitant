@@ -259,6 +259,56 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
+type Said = { type: string; round?: number; at: number; mode?: string; name?: string; stop?: string; attempts?: number; rss?: number; pid?: number }
+const said = (project: string): Said[] => {
+  const records = path.join(project, 'node_modules/.vitant/session/results')
+  return fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
+    .map((line) => JSON.parse(line) as Said)
+    .sort((a, b) => a.at - b.at)
+}
+
+// As vue's `customElement.spec.ts`: the first round's worker stops at the
+// test after one whose try left a number behind, and the tests after it are
+// left without their unmutated run.
+it('gives the tests a worker of the first round left out their run in a pass that tries nothing, which gets to the end', () => {
+  const project = fixture('reprobe')
+  const report = reportPath('reprobe')
+  const cli = tool(['--root', project, '--max-workers', '1', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  expect(result.counts).toMatchObject({ Killed: 17, Survived: 4, Pending: 0 })
+  const records = said(project)
+  const first = records.find((record) => record.type === 'round' && record.round === 1)!
+  const probes = records.filter((record) => record.type === 'test' && record.mode === 'probe')
+  expect(probes.filter((record) => record.at <= first.at).map((record) => [record.name, record.stop])).toEqual([['runs', 'tainted']])
+  // Trying there, the pass stopped at each next test as the first round had, one test a round.
+  expect(probes.filter((record) => record.at > first.at).map((record) => [record.name, record.stop, record.attempts])).toEqual([
+    ['runs again', 'done', 1],
+    ['small', 'done', 1],
+    ['large', 'done', 1],
+  ])
+}, 120_000)
+
+// `ballast`'s test file holds 128 MB, twice the limit given, before any try,
+// and one of its mutants keeps 64 MB more with each call.
+it('lets a process its own file took past its memory limit go only once its tries add to what it held, while the machine has room for that', () => {
+  const project = fixture('ballast')
+  const report = reportPath('ballast')
+  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  expect(result.counts).toMatchObject({ Killed: 13, Survived: 5, Pending: 0 })
+  // Let go at its limit, the processes after the one that kept 64 MB had made eight tries each.
+  const tries = () => said(project).filter((record) => record.type === 'test' && record.name === 'loads' && (record.attempts ?? 0) > 1)
+  const shown = () => JSON.stringify(tries().map(({ stop, attempts, rss, pid }) => ({ stop, attempts, rss, pid })))
+  expect(tries().map((record) => record.stop), shown()).toEqual(['memory', 'done'])
+  // With a ceiling on what the run's processes hold together, no room is known
+  // to be left for what tries add, and each process goes once it holds more.
+  const ceiled = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
+  expect(ceiled.status, ceiled.stdout.slice(-2000)).toBe(0)
+  expect(tries().filter((record) => record.stop === 'memory').length, shown()).toBeGreaterThan(1)
+}, 120_000)
+
 describe('a test file that fails outside its tests with no mutant on', () => {
   const givenUp = (name: string, options: string[]) => {
     const report = reportPath(name)

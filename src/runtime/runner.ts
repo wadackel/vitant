@@ -37,6 +37,7 @@ import {
 } from '../session.ts'
 import { spent as spentIn, untaken as untakenIn } from './claims.ts'
 import { countDraws, draws } from './draws.ts'
+import { memoryExceeded as heldTooMuch } from './memory.ts'
 import { giveUp, meet, take } from './turns.ts'
 
 interface TaskLike {
@@ -602,6 +603,8 @@ interface Cloner {
   lostHow(): string
   /** Waits until the machine has the room for this process, which is to run a test file itself. */
   room(lock: number, room: Room): void
+  /** What the machine has available, as `room` reckons it, in bytes; 0 where the system does not say. */
+  available(): number
   pid(): number
   /** Has each turn of the event loop recorded in these, as `heartbeat` does, and in a copy told to the process that waits for it. */
   watchLoop(beat: Float64Array, stretch: Float64Array, clock: Float64Array): void
@@ -1455,13 +1458,22 @@ new PerformanceObserver((list) => {
   }
 }).observe({ entryTypes: ['gc'] })
 
+/** What this process held as it made its first try, see `memoryExceeded`. A copy has its own. */
+let heldAtFirstTry: { pid: number; heap: number; rss: number } | undefined
+
 /**
  * Whether the worker should hand over to a fresh one. The live heap catches
  * leaks; the resident size also catches a heap that grows without a major GC
  * and memory held outside it, such as jsdom's native allocations.
  */
 function memoryExceeded(): boolean {
-  return liveHeap > config.recycleHeapBytes || process.memoryUsage.rss() > config.recycleHeapBytes * 1.5
+  // tailwindcss's `canonicalize-candidates.test.ts` held 2.6 to 3.8 GB before a first try, and 331 processes went
+  // through 90 s of its tests each to make 8 tries. What one may add past that is room no process took, so it is cut
+  // to the machine's share for each processor beyond the room's spare. The addon reads it in a worker that is not
+  // copied as well, where `cloner` is not set.
+  const room = () => (config.memoryBytes > 0 ? 0 : Math.max(0, (addon?.available() ?? 0) - os.totalmem() / 16) / os.availableParallelism())
+  const held = heldAtFirstTry?.pid === process.pid ? heldAtFirstTry : undefined
+  return heldTooMuch({ heap: liveHeap, rss: process.memoryUsage.rss() }, { limit: config.recycleHeapBytes, held, room })
 }
 
 function forEachTask(tasks: TaskLike[], fn: (task: TaskLike) => void): void {
@@ -3366,6 +3378,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const next = this.nextMutant(run)
         run.mutant = next
         const exhausted = next === -1
+        if (!exhausted && heldAtFirstTry?.pid !== process.pid) heldAtFirstTry = { pid: process.pid, heap: liveHeap, rss: process.memoryUsage.rss() }
         const recycle =
           this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
         if (exhausted || recycle) {
@@ -4040,7 +4053,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // In the first round heavy tests only report what they reach; the
           // main process then decides which test tries each mutant first.
           run.pristine = !this.attempted && !this.upset
-          const measuring = plan?.pristine.includes(test.file.filepath) && (this.measuring || !plan.measure.includes(test.file.filepath))
+          // The process that makes a file's pass tries nothing, a file the first round left part-way included:
+          // trying there, the pass stopped where that round had, for its memory in tailwindcss and for a test a
+          // mutant left broken in vue, every other round, 171 rounds of tailwindcss where 12 had done.
+          const measuring = this.measuring || (plan?.pristine.includes(test.file.filepath) === true && !plan.measure.includes(test.file.filepath))
           // A file that is measured has one worker, so what its tests try
           // there runs one after another while other workers may be idle;
           // past a point the rest is better left to the rounds that share it

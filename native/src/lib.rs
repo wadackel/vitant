@@ -474,6 +474,12 @@ fn inherit_everything() -> Result<()> {
     Ok(())
 }
 
+/// What the machine has available, as `find_room` reckons room; 0 where the system does not say.
+#[napi]
+pub fn available() -> f64 {
+    available_bytes().unwrap_or(0.0)
+}
+
 /// The id of this process. Node reads it once when it starts, so a copy
 /// would go on answering with that of the process it was copied from.
 #[napi]
