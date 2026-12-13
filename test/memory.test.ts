@@ -30,10 +30,19 @@ describe('memoryExceeded', () => {
 
   // As `fixtures/ballast` on a macOS runner: its file's 128 MB lie outside the
   // heap, and the heap read at the first try was a tenth of the limit.
-  it('holds a measure that was under its limit to the limit where the other was past it', () => {
+  it('lets a measure that was under its limit reach the limit where the other was past it', () => {
     const held = { heap: 10 * MB, rss: 180 * MB }
     expect(memoryExceeded({ heap: 14 * MB, rss: 182 * MB }, { limit, held, room: plenty })).toBe(false)
     expect(memoryExceeded({ heap: 14 * MB, rss: 182 * MB }, { limit, held: { heap: 0, rss: 180 * MB }, room: plenty })).toBe(false)
     expect(memoryExceeded({ heap: 65 * MB, rss: 182 * MB }, { limit, held, room: plenty })).toBe(true)
+  })
+
+  // As tailwindcss's replayed `canonicalize-candidates.test.ts`: a heap just
+  // under its limit at the first try may pass it as the tries go on.
+  it('lets a measure that was just under its limit add as much where the other was past it', () => {
+    const held = { heap: 60 * MB, rss: 200 * MB }
+    expect(memoryExceeded({ heap: 75 * MB, rss: 210 * MB }, { limit, held, room: plenty })).toBe(false)
+    expect(memoryExceeded({ heap: 76 * MB, rss: 210 * MB }, { limit, held, room: plenty })).toBe(true)
+    expect(memoryExceeded({ heap: 65 * MB, rss: 210 * MB }, { limit, held, room: () => 2 * MB })).toBe(true)
   })
 })
