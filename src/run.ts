@@ -47,6 +47,7 @@ import {
   sessionPaths,
 } from './session.ts'
 import { sweep } from './runtime/turns.ts'
+import { interleave, readTrying } from './groups.ts'
 
 export type MutantStatus =
   | 'Killed'
@@ -748,6 +749,15 @@ export type SessionRecord = (
   /** A process ended with this mutant on for a test, as its word of the mutant it was trying said, see `trying` in `src/runtime/runner.ts`. */
   | { type: 'died'; mutant: number }
   /**
+   * Mutants a try had on together were given back, to be tried one at a
+   * time from then on: the process died or was stopped with them on, the
+   * try ran out of Vitest's time, or the run without them that followed
+   * failed. None of them is taken to have done it, see `src/groups.ts`.
+   */
+  | { type: 'ungroup'; mutants: number[]; why: 'died' | 'overran' | 'unfit' }
+  /** With `VITANT_TRY_GROUP_AUDIT=all`, a mutant the test passed with in a group failed it alone. */
+  | { type: 'masked'; file: string; test: string; mutant: number; how: 'lead' | 'overran' | 'broken' }
+  /**
    * A process that ran the file's tests to copy itself before one of them
    * made no copy there: the mutant's code had run (`mutant`), or something
    * would have been shared with the copies (no `mutant`, for every run of the file).
@@ -898,6 +908,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const stalls: { mutant: number; test: string }[] = []
   /** Tests a worker stalled in where that says nothing of the mutant, see `StallRecord.cold`. */
   const cold = new Set<string>()
+  /** Mutants a try may not have on beside others, see `RoundPlan.solo`. */
+  const solo = new Set<number>()
   /** Per test file, how long its whole-file runs have taken and how many there were. */
   const wholeTook = new Map<string, { ms: number; runs: number }>()
   const leads: { mutant: number; file: string; test: string; passedAgain: boolean; copied?: boolean; failedAgain?: boolean; slow?: boolean }[] = []
@@ -1033,9 +1045,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       }
     }
     // In a run of a whole file the record names no test, and the run's own record follows.
+    if (record.type === 'ungroup') for (const mutant of record.mutants) solo.add(mutant)
+    // A stop with several mutants on names none of them.
     if (record.type === 'stall' && record.id !== '' && !record.whole) {
       if (record.cold) cold.add(record.id)
-      else {
+      else if (record.mutant >= 0) {
         stalls.push({ mutant: record.mutant, test: record.id })
         stopped.add(record.mutant)
       }
@@ -1524,7 +1538,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1587,6 +1601,14 @@ let watchedAgain: readonly (number[] | undefined)[] = []
 let takeLeads = false
 /** See `RunOptions.fast`. */
 let fastLeads = false
+/**
+ * With `--fast`, how many mutants a try may have on at once, and per mutant
+ * its outermost function, see `src/groups.ts`.
+ */
+let grouping: { size: number; outerOf: ArrayLike<number> } | undefined
+export function planGroups(given: typeof grouping): void {
+  grouping = given
+}
 /** What the planning of a run's rounds takes from its options and from whether its workers can be copied. */
 export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean; confirm?: number }): void {
   takeLeads = mode.led || mode.fast
@@ -2140,6 +2162,7 @@ function planPhase(
     settling: false,
     quiet: false,
     whole: {},
+    solo: [...status.solo],
   }
   const workByFile = new Map<string, { workMs: number; chunks: number; wholeRuns: number; wholeMs: number }>()
   const addWork = (file: string, workMs: number, chunks: number, wholeRuns = 0) => {
@@ -2157,14 +2180,18 @@ function planPhase(
   const retrying = new Set<string>()
   for (const test of status.tests.values()) if (test.retry && !test.done) retrying.add(test.file)
   for (const [id, list] of lists) {
-    // Tests that run at the same time would otherwise all start on the same
-    // mutants, and a kill by one comes too late to spare the others.
-    const mutants = rotate(list, id)
     const { coverage, file } = status.tests.get(id)!
     if (retrying.has(file)) continue
-    const chunk = chunkSize(coverage!.baselineMs)
-    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops }
-    addWork(file, mutants.length * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
+    // A test that draws from `Math.random` can pass by chance with one
+    // member of a group where it fails with it alone, and a round that
+    // settles failures has mutants that fail.
+    const group = grouping && grouping.size > 1 && !settling && !coverage!.drew ? grouping : undefined
+    // Tests that run at the same time would otherwise all start on the same
+    // mutants, and a kill by one comes too late to spare the others.
+    const mutants = rotate(group ? interleave(list, (mutant) => group.outerOf[mutant]) : list, id)
+    const chunk = chunkSize(coverage!.baselineMs) * (group?.size ?? 1)
+    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(coverage!.drew ? { drew: true } : {}) }
+    addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {
     if (!test.retry || test.done) continue
@@ -2938,6 +2965,7 @@ function writeMutants(dir: string, generated: Generated, config: SessionConfig):
   config.mutantCount = generated.mutants.length
   fs.writeFileSync(paths.config, JSON.stringify(config))
   fs.writeFileSync(paths.sites, new Uint8Array(generated.siteMutants.buffer))
+  fs.writeFileSync(paths.tree, new Uint8Array(generated.siteTree.buffer))
   fs.writeFileSync(paths.tracked, generated.tracked)
   fs.writeFileSync(paths.state, new Uint8Array(generated.mutants.length))
 }
@@ -2959,6 +2987,18 @@ async function withTempDir<T>(dir: string | undefined, make: () => T): Promise<A
       else process.env[name] = kept[i]
     })
   }
+}
+
+/**
+ * With `--fast`, how many mutants a try may have on at once: `VITANT_TRY_GROUP`,
+ * 4 where it is not set. A setting for measuring, see `src/groups.ts`.
+ */
+function tryGroupSize(options: RunOptions): number {
+  if (!options.fast) return 1
+  const given = process.env.VITANT_TRY_GROUP
+  const size = given === undefined || given === '' ? 4 : Number(given)
+  if (!Number.isInteger(size) || size < 1) throw new Error(`VITANT_TRY_GROUP is to be a whole number of at least 1, not ${given}`)
+  return size
 }
 
 function writeSession(
@@ -2987,6 +3027,8 @@ function writeSession(
     loopFactor: options.loopFactor,
     loopSlack: options.loopSlack,
     mainPid: process.pid,
+    tryGroup: tryGroupSize(options),
+    groupAudit: options.fast && process.env.VITANT_TRY_GROUP_AUDIT === 'all',
   }
   writeMutants(dir, generated, config)
   fs.writeFileSync(paths.preload, channelWatch)
@@ -3668,6 +3710,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const vitestStartedAt = performance.now()
   const addon = options.clone ? cloneAddon() : undefined
   planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined, confirm: options.confirm })
+  const outer = generated.siteTree.subarray(0, generated.siteMutants.length - 1)
+  planGroups(config.tryGroup > 1 ? { size: config.tryGroup, outerOf: generated.mutants.map((mutant) => outer[mutant.site]) } : undefined)
   handing = cloning && major >= 4 && !reusesEnded
   workers = options.maxWorkers
   usableMemory = (options.memoryMb > 0 ? Math.min(os.totalmem(), options.memoryMb * 1024 * 1024) : os.totalmem()) * (15 / 16)
@@ -4049,12 +4093,16 @@ export async function run(options: RunOptions): Promise<RunResult> {
       // A worker that died with a mutant on for a test is taken to have died
       // of it, which a test cannot be asked about again; like a mutant that
       // blocked its worker, it is left to the runs of whole files.
+      // One gone with several on is taken to have died of none of them,
+      // and each is tried alone from then on.
       const died: number[] = []
+      const ungrouped: number[] = []
       for (const name of fs.readdirSync(paths.trying)) {
         const file = path.join(paths.trying, name)
-        const mutant = new Int32Array(new Uint8Array(fs.readFileSync(file)).buffer)[0]
+        const said = readTrying(new Int32Array(new Uint8Array(fs.readFileSync(file)).buffer))
         fs.rmSync(file)
-        if (mutant !== undefined && mutant >= 0) died.push(mutant)
+        if ('group' in said) ungrouped.push(...said.group)
+        else if (said.mutant >= 0) died.push(said.mutant)
       }
       const lines = [
         ...stopped.map(({ id, mutant, file, alone, quiet, knew }) => ({ type: 'whole', file, mutant, verdict: 'timeout', ...stoppedIn(mutant, file), alone, quiet, knew, by: 'started', ...lasted(id, mutant, file) })),
@@ -4072,6 +4120,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         ...unreached.map(({ mutant, file }) => ({ type: 'plain', file, mutant })),
         ...[...new Set(unreached.map((job) => job.file))].map((file) => ({ type: 'unhanded', file })),
         ...died.map((mutant) => ({ type: 'died', mutant })),
+        ...(ungrouped.length > 0 ? [{ type: 'ungroup', mutants: ungrouped, why: 'died' }] : []),
       ].map((record) => JSON.stringify({ ...record, at: Date.now() }))
       if (lines.length > 0) {
         fs.appendFileSync(path.join(paths.results, 'main.jsonl'), `${lines.join('\n')}\n`)

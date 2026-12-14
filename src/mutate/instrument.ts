@@ -2,9 +2,11 @@ import { parseSync } from 'oxc-parser'
 import { bindingAt, slices, watchedBindings } from './bindings.ts'
 import { convertsOperands, isPlainName, isPlainRead, mutationsOf, type NodeMutation } from './mutators.ts'
 import { type Node, walk } from './walk.ts'
+import { REACHED } from '../session.ts'
 
 /** Name of the global object that instrumented code reads at runtime. */
 export const RUNTIME_GLOBAL = '__vitant__'
+const functionTypes = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 
 export interface Position {
   /** 1-based. */
@@ -53,6 +55,12 @@ export interface InstrumentResult {
   checked: Set<string>
   /** Mutations that had no position where a runtime switch could be placed. */
   unplaced: number
+  /**
+   * Per site with mutants, from the first: its outermost function, 0 for
+   * code in no function and from 1 for each function in no other, and the
+   * nearest site with mutants around it, -1 for none. See `SiteTree`.
+   */
+  tree: { outer: number[]; parent: number[] }
 }
 
 export interface InstrumentOptions {
@@ -460,6 +468,9 @@ export function instrument(
 
   const sites = new Map<string, Site>()
   const path: { node: Node; key: string | undefined }[] = []
+  /** The functions in no other function, in the order they begin. */
+  const outermost: [number, number][] = []
+  let functionDepth = 0
   let unplaced = 0
   // Probes call built-ins as properties of these globals; a file that uses
   // one of the names in any other way might have its own.
@@ -553,6 +564,7 @@ export function instrument(
     parsed.program,
     ({ node, parent, key, ancestors }) => {
       path.push({ node, key })
+      if (functionTypes.has(node.type) && functionDepth++ === 0) outermost.push([node.start, node.end])
       if (!parent) return
       if (
         node.type === 'ForStatement' ||
@@ -652,6 +664,7 @@ export function instrument(
     },
     ({ node }) => {
       path.pop()
+      if (functionTypes.has(node.type)) functionDepth--
       if (guarded.at(-1)?.node === node) guarded.pop()
       if (sealed.at(-1) === node) sealed.pop()
     },
@@ -680,12 +693,23 @@ export function instrument(
     // A loop guard has to wrap a block site that covers the same range.
     .sort((a, b) => a.start - b.start || b.end - a.end || Number(b.kind === 'loop') - 1)
   if (ordered.every((site) => site.mutations.length === 0)) {
-    return { code: source, mutants: [], siteCount: 0, readSites: 0, bindings: new Map(), exports: new Map(), checked: new Set(), unplaced }
+    return { code: source, mutants: [], siteCount: 0, readSites: 0, bindings: new Map(), exports: new Map(), checked: new Set(), unplaced, tree: { outer: [], parent: [] } }
   }
 
   const roots: Site[] = []
   const stack: Site[] = []
   const mutants: Mutant[] = []
+  const tree: InstrumentResult['tree'] = { outer: [], parent: [] }
+  const outerOf = (site: Site): number => {
+    let low = 0
+    let high = outermost.length - 1
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      if (outermost[mid][0] <= site.start) low = mid + 1
+      else high = mid - 1
+    }
+    return high >= 0 && site.end <= outermost[high][1] ? high + 1 : 0
+  }
   let nextMutant = options.mutantBase
   let siteCount = 0
   for (const site of ordered) {
@@ -710,6 +734,10 @@ export function instrument(
     const parent = stack.at(-1)
     if (parent) parent.children.push(site)
     else roots.push(site)
+    if (site.mutations.length > 0) {
+      tree.outer.push(outerOf(site))
+      tree.parent.push(stack.findLast((around) => around.mutations.length > 0)?.id ?? -1)
+    }
     stack.push(site)
   }
 
@@ -890,9 +918,12 @@ export function instrument(
     return dropsEvaluation ? `(${G}.b[${site.id}]++,${call})` : call
   }
 
-  const active = `${RUNTIME_GLOBAL}.a`
+  // One switch per site rather than one number naming the mutant on for the
+  // whole program: a try may turn on several, and each says in its own
+  // switch whether it ran.
+  const on = (site: Site) => `${RUNTIME_GLOBAL}.q[${site.id}]`
   const hit = (site: Site) => `${RUNTIME_GLOBAL}.h[${site.id}]=1`
-  const reached = `${RUNTIME_GLOBAL}.r=1`
+  const reached = (site: Site) => `${on(site)}|=${REACHED}`
   const differed = `${RUNTIME_GLOBAL}.d=1`
   let differs = false
 
@@ -938,13 +969,14 @@ export function instrument(
       return named(source.slice(site.start, mutation.start) + replacement + source.slice(mutation.end, site.end))
     }
     const plain = `(${hit(site)},${site.name === undefined ? original : named(original)})`
-    // The mutants of a site are numbered in a row, so one comparison says
-    // whether any of them is on, which for all but one site of the program
-    // none is.
+    // One read says whether any of the site's mutants is on, which for
+    // all but a few sites of the program none is.
     const n = site.mutations.length
+    if (n >= REACHED) throw new Error(`${n} mutants at one site of ${filename}`)
     let inner = differingText(n - 1)
-    for (let i = n - 2; i >= 0; i--) inner = `__vitant_t===${i}?${differingText(i)}:${inner}`
-    return `((__vitant_t=${active}-${site.firstMutant})>>>0<${n}?(${reached},${inner}):${plain})`
+    for (let i = n - 2; i >= 0; i--) inner = `__vitant_t===${i + 1}?${differingText(i)}:${inner}`
+    const which = n > 1 ? `__vitant_t&=${REACHED - 1},` : ''
+    return `((__vitant_t=${on(site)})?(${on(site)}=__vitant_t|${REACHED},${which}${inner}):${plain})`
   }
 
   const render = (site: Site, range: (from: number, to: number, children: Site[]) => string, original: (site: Site) => string): string => {
@@ -956,12 +988,12 @@ export function instrument(
       // `var x` next to `function x() {}` would no longer be allowed.
       if (site.functionBody) {
         return (
-          `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed};return}${hit(site)};` +
+          `${source.slice(site.start, site.bodyStart)}if(${on(site)}){${reached(site)};${differed};return}${hit(site)};` +
           `${range(site.bodyStart, site.end - 1, site.children)}}`
         )
       }
       return (
-        `${source.slice(site.start, site.bodyStart)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
+        `${source.slice(site.start, site.bodyStart)}if(${on(site)}){${reached(site)};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end - 1, site.children)}}}`
       )
     }
@@ -969,7 +1001,7 @@ export function instrument(
       const head = site.children.filter((child) => child.end <= site.bodyStart)
       const body = site.children.filter((child) => child.start >= site.bodyStart)
       return (
-        `${range(site.start, site.bodyStart, head)}if(${active}===${site.firstMutant}){${reached};${differed}}else{${hit(site)};` +
+        `${range(site.start, site.bodyStart, head)}if(${on(site)}){${reached(site)};${differed}}else{${hit(site)};` +
         `${range(site.bodyStart, site.end, body)}}`
       )
     }
@@ -1061,5 +1093,6 @@ export function instrument(
     exports,
     checked: new Set([...bindings.keys()].filter((name) => watched.get(name)!.builtins)),
     unplaced,
+    tree,
   }
 }

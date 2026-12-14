@@ -68,15 +68,19 @@ async function execute(
   meta: Meta,
   sites: number,
   mutants: number,
-  active = -1,
+  active?: { site: number; index: number },
   hits?: (hit: Uint8Array) => void,
 ): Promise<Outcome> {
   const context = vm.createContext({ console: { log() {} } })
   const runtime = createRuntime(sites, mutants, vm.runInContext('globalThis', context))
-  runtime.a = active
+  // A mutant is on at its site, `index + 1` there; `a` keeps the probes off.
+  if (active) {
+    runtime.a = 0
+    runtime.q[active.site] = active.index + 1
+  }
   // A mutant that makes a loop endless ends here on one side and at the time
   // limit on the other; both are left out of the comparison.
-  if (active >= 0) runtime.l = 1_000_000
+  if (active) runtime.l = 1_000_000
   context[RUNTIME_GLOBAL] = runtime
   let done: (outcome: Outcome) => void = () => {}
   const finished = new Promise<Outcome>((resolve) => (done = resolve))
@@ -135,7 +139,7 @@ async function compare(file: string): Promise<Result> {
   // A test this runner cannot run as it is says nothing about the instrumented one.
   if ((await execute(source, meta, 1, 1)) !== 'pass') return 'skipped'
   let hit: Uint8Array = new Uint8Array(0)
-  const actual = await execute(result.code, meta, result.siteCount + 1, result.mutants.length + 1, -1, (h) => (hit = h))
+  const actual = await execute(result.code, meta, result.siteCount + 1, result.mutants.length + 1, undefined, (h) => (hit = h))
   if (actual !== 'pass') return `different ${actual}`
   const reached = result.mutants.filter((mutant) => hit[mutant.site] === 1)
   const step = Math.max(1, Math.floor(reached.length / perTest))
@@ -150,7 +154,7 @@ async function compare(file: string): Promise<Result> {
       mutant.replacement.startsWith('`')
     const written = verbatim ? mutant.replacement : `(${mutant.replacement})`
     const switched = comparable(
-      await execute(result.code, meta, result.siteCount + 1, result.mutants.length + 1, mutant.id),
+      await execute(result.code, meta, result.siteCount + 1, result.mutants.length + 1, { site: mutant.site, index: mutant.id - result.mutants.find((other) => other.site === mutant.site)!.id }),
     )
     // Code that leaves semicolons out at line ends reads a parenthesis at
     // the start of a line as a call of the line before; the semicolon that

@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { instrument, RUNTIME_GLOBAL } from '../src/mutate/instrument.ts'
+import { instrument, type Mutant, RUNTIME_GLOBAL } from '../src/mutate/instrument.ts'
 import { createRuntime } from '../src/session.ts'
+import { turnOn } from './helpers/switch.ts'
 
 function mutantsOf(source: string, filename = 'sample.ts') {
   const result = instrument(source, filename, { siteBase: 0, mutantBase: 0 })
@@ -13,10 +14,10 @@ function mutantsOf(source: string, filename = 'sample.ts') {
 
 const wrap = (body: string) => `function main() { ${body} }`
 
-/** Runs `main` from the given code and returns what it produced, or a marker for a spinning loop. */
-function evaluate(code: string, active: number, siteCount: number): unknown {
+/** Runs `main` from the given code, with the mutant of that id on, and returns what it produced, or a marker for a spinning loop. */
+function evaluate(code: string, active: number, siteCount: number, mutants: Mutant[] = []): unknown {
   const runtime = createRuntime(siteCount, 1000)
-  runtime.a = active
+  turnOn(runtime, mutants, active)
   runtime.l = 10_000
   try {
     return new Function(RUNTIME_GLOBAL, `${code}; return main()`)(runtime)
@@ -61,7 +62,7 @@ describe('instrument', () => {
     it(`switches to exactly the mutated source: ${name}`, () => {
       const result = mutantsOf(source, 'sample.js')
       for (const mutant of result.mutants) {
-        const actual = evaluate(result.code, mutant.id, result.siteCount)
+        const actual = evaluate(result.code, mutant.id, result.siteCount, result.mutants)
         // The plain mutated source has no loop guard and would never return.
         if (actual === endless) continue
         // Parentheses would cut an optional chain short, so chain mutations
@@ -215,7 +216,7 @@ describe('instrument', () => {
       const runtime = createRuntime(result.siteCount, result.mutants.length)
       const original = new Function(RUNTIME_GLOBAL, `${result.code}; return main()`)(runtime)
       for (const mutant of constants) {
-        if (evaluate(result.code, mutant.id, result.siteCount) === original) continue
+        if (evaluate(result.code, mutant.id, result.siteCount, result.mutants) === original) continue
         const cleared = mutant.tracked && runtime.i[mutant.id] === 0 && runtime.b[mutant.site] === 0
         expect(cleared, `${body}: ${mutant.replacement}`).toBe(false)
       }
@@ -253,7 +254,7 @@ describe('instrument', () => {
     expect(cleared.map((m) => m.replacement)).toContain('false')
     expect(cleared.filter((m) => m.replacement === 'true').length).toBeGreaterThanOrEqual(4)
     for (const mutant of cleared) {
-      expect(evaluate(result.code, mutant.id, result.siteCount), `${mutant.start} ${mutant.replacement}`).toBe(2)
+      expect(evaluate(result.code, mutant.id, result.siteCount, result.mutants), `${mutant.start} ${mutant.replacement}`).toBe(2)
     }
   })
 
@@ -265,7 +266,7 @@ describe('instrument', () => {
     expect(new Function(RUNTIME_GLOBAL, `${result.code}; return main()`)(runtime)).toBe(0)
     expect(runtime.i[mutant.id]).toBe(0)
     expect(runtime.b[mutant.site]).not.toBe(0)
-    expect(evaluate(result.code, mutant.id, result.siteCount)).toBe(1)
+    expect(evaluate(result.code, mutant.id, result.siteCount, result.mutants)).toBe(1)
   })
 
   it('does not rely on methods a test can replace', () => {
@@ -303,7 +304,7 @@ describe('instrument', () => {
       const result = mutantsOf(`const f = ${fn}`, 'sample.js')
       const run = (active: number, args: number[]) => {
         const runtime = createRuntime(result.siteCount, result.mutants.length)
-        runtime.a = active
+        turnOn(runtime, result.mutants, active)
         runtime.l = 10_000
         let value: unknown
         try {
@@ -363,7 +364,7 @@ describe('instrument', () => {
     const replacements = result.mutants.filter((m) => m.mutator === 'LogicalOperator').map((m) => m.replacement)
     expect(replacements).toContain('(a ?? b) && c')
     for (const mutant of result.mutants) {
-      expect(evaluate(result.code, mutant.id, result.siteCount)).not.toBe('threw SyntaxError')
+      expect(evaluate(result.code, mutant.id, result.siteCount, result.mutants)).not.toBe('threw SyntaxError')
     }
   })
 
@@ -409,7 +410,7 @@ describe('instrument', () => {
     const result = mutantsOf(wrap('let n = 0; for (let i = 0; i < 3; i++) { n++ } return n'), 'sample.js')
     const endless = result.mutants.find((m) => m.replacement === 'i--')!
     const runtime = createRuntime(result.siteCount, result.mutants.length)
-    runtime.a = endless.id
+    turnOn(runtime, result.mutants, endless.id)
     runtime.l = 1000
     expect(() => new Function(RUNTIME_GLOBAL, `${result.code}; return main()`)(runtime)).toThrow(/loop iteration limit/)
     expect(runtime.t).toBe(true)
@@ -423,7 +424,7 @@ describe('whether a mutant made anything the original would not have', () => {
     const mutant = result.mutants.find((m) => m.mutator === mutator && m.replacement === replacement)
     if (!mutant) throw new Error(`no ${mutator} -> ${replacement} in ${result.mutants.map((m) => `${m.mutator} ${m.replacement}`).join(', ')}`)
     const runtime = createRuntime(result.siteCount, 1000)
-    runtime.a = mutant.id
+    turnOn(runtime, result.mutants, mutant.id)
     runtime.l = 10_000
     try {
       new Function(RUNTIME_GLOBAL, `${result.code}; return main()`)(runtime)
