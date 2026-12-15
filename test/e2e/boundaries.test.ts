@@ -259,7 +259,22 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
-type Said = { type: string; round?: number; at: number; mode?: string; name?: string; stop?: string; attempts?: number; rss?: number; pid?: number }
+type Said = {
+  type: string
+  round?: number
+  at: number
+  mode?: string
+  name?: string
+  stop?: string
+  attempts?: number
+  rss?: number
+  pid?: number
+  survived?: number[]
+  killed?: number[]
+  timedOut?: number[]
+  unverified?: number[]
+  unreached?: number[]
+}
 const said = (project: string): Said[] => {
   const records = path.join(project, 'node_modules/.vitant/session/results')
   return fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
@@ -307,6 +322,27 @@ it('lets a process its own file took past its memory limit go only once its trie
   const ceiled = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
   expect(ceiled.status, ceiled.stdout.slice(-2000)).toBe(0)
   expect(tries().filter((record) => record.stop === 'memory').length, shown()).toBeGreaterThan(1)
+}, 120_000)
+
+// `relay`'s test file holds 128 MB before any try and each run of its test 4 MB
+// more, and every mutant passes it: with no room for what tries add, each
+// process is let go after eight tries, as tailwindcss's were with four of them
+// filling a runner.
+it('gives the next process the rest of a chunk a process let go for its memory had not tried', () => {
+  const project = fixture('relay')
+  const report = reportPath('relay')
+  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  expect(result.counts).toMatchObject({ Killed: 2, Survived: 12, Pending: 0 })
+  const planned = said(project).filter((record) => record.type === 'test' && record.name === 'spreads' && record.mode === 'planned')
+  const shown = JSON.stringify(planned.map(({ stop, attempts, survived, pid }) => ({ stop, attempts, survived, pid })))
+  expect(planned.some((record) => record.stop === 'memory'), shown).toBe(true)
+  // Started over, the chunk had 50 processes of a round make the same eight tries.
+  const tried = planned.flatMap((record) => [
+    ...(record.survived ?? []), ...(record.killed ?? []), ...(record.timedOut ?? []), ...(record.unverified ?? []), ...(record.unreached ?? []),
+  ])
+  expect(tried.length, shown).toBe(new Set(tried).size)
 }, 120_000)
 
 describe('a test file that fails outside its tests with no mutant on', () => {
