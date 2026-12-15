@@ -3503,9 +3503,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           const copiable = this.tainted && plan ? plan.copiedTries.indexOf(test.file.filepath) : -1
           if (copiable !== -1) claim(`stopped.${copiable}`)
           if (recycle && !exhausted && run.mode === 'planned') {
-            // Hands the rest of the chunk back, from the mutant just drawn, so
-            // another worker still running this file can pick it up this round.
-            handBack(test.id, run.chunkIndex, run.next - 1)
+            // Hands the rest of the chunk back, from the first mutant not tried,
+            // so another worker still running this file can pick it up this
+            // round. With groups that may lie before the one just drawn: a
+            // member passed over for a group, or one waiting to be tried alone.
+            const start = run.chunkIndex * run.planned!.chunk
+            const untried = [...next, ...run.held, ...run.alone].map((mutant) => run.queue.indexOf(mutant, start)).filter((at) => at !== -1)
+            handBack(test.id, run.chunkIndex, Math.min(run.next, ...untried))
             run.next = run.sliceEnd
           }
           this.finishActive()
