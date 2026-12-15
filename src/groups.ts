@@ -41,6 +41,18 @@ export function fits(tree: SiteTree, site: number, others: readonly number[]): b
 }
 
 /**
+ * Whether a test's tries may have several mutants on, by what its run with
+ * none did: not where it reached fewer than 200 sites and looped fewer than
+ * 10 times. Counted rather than timed, so that whether a member can be
+ * masked does not depend on the machine. Over the benchmark scopes such
+ * tests held 548 of the 905 members that passed in a group and failed alone,
+ * and 1,445 of the 7,413 processor seconds grouping saved.
+ */
+export function groupable(work: { sites: number; loops: number }): boolean {
+  return work.sites >= 200 || work.loops >= 10
+}
+
+/**
  * The mutants in turns by outermost function, the first of each function,
  * then the second of each, in the order the functions first come: mutants
  * that come in a row are then of different functions, and a group can be

@@ -47,7 +47,7 @@ import {
   sessionPaths,
 } from './session.ts'
 import { sweep } from './runtime/turns.ts'
-import { interleave, readTrying } from './groups.ts'
+import { groupable, interleave, readTrying } from './groups.ts'
 
 export type MutantStatus =
   | 'Killed'
@@ -2185,12 +2185,13 @@ function planPhase(
     // A test that draws from `Math.random` can pass by chance with one
     // member of a group where it fails with it alone, and a round that
     // settles failures has mutants that fail.
-    const group = grouping && grouping.size > 1 && !settling && !coverage!.drew ? grouping : undefined
+    const single = coverage!.drew || !groupable({ sites: coverage!.sites, loops: coverage!.baselineLoops })
+    const group = grouping && grouping.size > 1 && !settling && !single ? grouping : undefined
     // Tests that run at the same time would otherwise all start on the same
     // mutants, and a kill by one comes too late to spare the others.
     const mutants = rotate(group ? interleave(list, (mutant) => group.outerOf[mutant]) : list, id)
     const chunk = chunkSize(coverage!.baselineMs) * (group?.size ?? 1)
-    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(coverage!.drew ? { drew: true } : {}) }
+    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(group === undefined && grouping ? { single: true } : {}) }
     addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {

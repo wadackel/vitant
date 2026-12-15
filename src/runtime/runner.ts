@@ -37,7 +37,7 @@ import {
   sessionPaths,
 } from '../session.ts'
 import { spent as spentIn, untaken as untakenIn } from './claims.ts'
-import { fits, GROUPED, interleave, readTree, tryingWords } from '../groups.ts'
+import { fits, groupable, GROUPED, interleave, readTree, tryingWords } from '../groups.ts'
 import { countDraws, draws } from './draws.ts'
 import { memoryExceeded as heldTooMuch } from './memory.ts'
 import { giveUp, meet, take } from './turns.ts'
@@ -3640,10 +3640,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * Whether the test's tries may have several mutants on: not in a round
      * that settles failures, whose mutants are there for failing, nor for a
      * test that draws from `Math.random`, which can pass by chance with a
-     * member on where it fails with it alone.
+     * member on where it fails with it alone, nor for one `groupable` leaves
+     * out. A planned test has that from the plan.
      */
     private groups(run: TestRun): boolean {
-      return config.tryGroup > 1 && plan?.settling !== true && run.drew !== true && run.planned?.drew !== true
+      if (config.tryGroup <= 1 || plan?.settling === true || run.drew === true) return false
+      return run.planned ? run.planned.single !== true : groupable({ sites: run.sites.length, loops: run.baselineLoops })
     }
 
     /** Whether the mutant is to be tried alone, see `ungroup`. */
@@ -4203,31 +4205,23 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /**
      * After the run without the mutants that follows a group's failure. No
      * member is suspected, tainted or led by it: where the test passes, they
-     * are tried here one at a time, and where it fails, they go back pending
-     * as the test's state says, one at a time from then on wherever the
-     * group may have left the worker unfit.
+     * are tried here one at a time. Where it fails, the worker is given up and
+     * they go back to be tried one at a time. That failure says nothing of
+     * the test either: after one mutant it is taken to say the test cannot
+     * run twice or needs the tests before it, but any member may have left
+     * the worker broken, and element-plus's table-column test, which runs
+     * twice, went to copies made before it, where a counter started there
+     * failed it with a mutant the suite passes with.
      */
-    private checkGroup(test: TaskLike, run: TestRun, failed: boolean, replayed: boolean): void {
+    private checkGroup(run: TestRun, failed: boolean): void {
       const group = run.group!
       run.group = undefined
       run.mutant = -1
       run.attempt = 'mutant'
       if (failed || runtime.t) this.tainted = true
-      if (!failed) {
-        run.repeated = true
-        if (this.tainted) ungroup(group, 'unfit')
-        else run.alone.push(...group)
-      } else if (run.repeated) {
-        ungroup(group, 'unfit')
-      } else if (replayed) {
-        run.nonRepeatable = true
-        claim(`once.${test.id}`)
-        run.unverified.push(...group)
-        for (const mutant of group) markTainted(test.id, mutant)
-      } else {
-        run.needsReplay = true
-        for (const mutant of group) markTainted(test.id, mutant)
-      }
+      if (!failed) run.repeated = true
+      if (this.tainted) ungroup(group, 'unfit')
+      else run.alone.push(...group)
     }
 
     /** With `groupAudit`, a member of a group that passed the test has failed it alone. */
@@ -4320,7 +4314,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       } else if (run.attempt === 'mutant' && run.group) {
         this.settleGroup(run, failed, error)
       } else if (run.attempt === 'control' && run.group) {
-        this.checkGroup(test, run, failed, replayed)
+        this.checkGroup(run, failed)
       } else if (run.attempt === 'mutant') {
         // A tripped limit counts even if the test swallowed the error.
         // Vitest fails a test that took longer than its timeout even if it

@@ -11,11 +11,15 @@ const { fixture, tool, reportPath } = owner
 
 interface Written {
   type: string
+  file?: string
   mutant?: number
   mutants?: number[]
   cold?: boolean
   whole?: boolean
   why?: string
+  groups?: number
+  nonRepeatable?: boolean
+  needsReplay?: boolean
 }
 
 function run(name: string, group: string): { result: RunResult; records: Written[] } {
@@ -59,4 +63,20 @@ it('blames no member of a group its process died with, was stopped with or ran o
   expect(grouped.result.mutants[kills].status).toBe('Killed')
   expect(grouped.result.mutants[hangs].status).toBe('Timeout')
   expect(kind(grouped.result.mutants[slows].status)).toBe('Killed')
+}, 300_000)
+
+// After one mutant, a failure of the run without it says the test cannot run
+// twice or needs the tests before it. After a group it says nothing: any
+// member may have left the worker broken, as each mutant of `close` leaves
+// `unfit.test.ts`'s count, and that test runs twice as it is.
+it('takes nothing about the test from a failure after a group, and tries the members alone', () => {
+  const { result, records } = run('unfit', '4')
+  const closes = result.mutants.filter((m) => m.file === 'src/unfit.ts' && m.location.start.line <= 9 && m.status !== 'Static').map((m) => m.id)
+  expect(closes.length).toBeGreaterThan(0)
+  const tries = records.filter((record) => record.type === 'test' && record.file?.endsWith('unfit.test.ts') && (record.groups ?? 0) > 0)
+  expect(tries.length).toBeGreaterThan(0)
+  for (const record of tries) expect({ nonRepeatable: record.nonRepeatable, needsReplay: record.needsReplay }).toEqual({ nonRepeatable: false, needsReplay: false })
+  const unfit = records.filter((record) => record.type === 'ungroup' && record.why === 'unfit').flatMap((record) => record.mutants!)
+  expect(closes.some((id) => unfit.includes(id)), JSON.stringify(unfit)).toBe(true)
+  for (const id of closes) expect(['Killed', 'Led']).toContain(result.mutants[id].status)
 }, 300_000)

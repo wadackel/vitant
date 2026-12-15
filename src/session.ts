@@ -290,8 +290,8 @@ export interface PlannedTest {
   chunk: number
   baselineMs: number
   baselineLoops: number
-  /** The test drew from `Math.random`: it tries its mutants one at a time. */
-  drew?: boolean
+  /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
+  single?: boolean
 }
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */
