@@ -2196,7 +2196,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private async withdrawTries(sayEarlier: boolean): Promise<never> {
       trying(-1)
       const active = this.active
-      // The mutants it had taken go back to the workers still on the file, as where a copy stops for its memory.
+      // The mutants it had taken go back to the workers still on the file, whole: unlike where a copy stops for its
+      // memory (`handBack`), what it found of the test under way may go unsaid.
       const taken = [...this.admitted].map(([id, run]) => ({ id, run }))
       if (active) taken.push({ id: active.test.id, run: active.run })
       for (const { id, run } of taken) if (run.mode === 'planned') fs.rmSync(path.join(paths.claims, `${id}.${run.chunkIndex}`), { force: true })
