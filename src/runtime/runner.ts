@@ -1675,6 +1675,30 @@ function claimChunk(testId: string, planned: PlannedTest, from: number): number 
   return -1
 }
 
+const resumeMark = (testId: string, index: number): string => path.join(paths.claims, `from.${testId}.${index}`)
+
+/**
+ * Gives a chunk back to the round from `at` on, the first of its mutants this
+ * worker did not try: what it found of those before is in its record. Given
+ * back whole, the chunk was started over by the worker that took it next, and
+ * in tailwindcss's replayed `canonicalize-candidates.test.ts` 248 processes of
+ * one round went through 50 to 95 s of the file each to make the same 8 tries,
+ * each let go for its memory at the same point.
+ */
+function handBack(testId: string, index: number, at: number): void {
+  fs.writeFileSync(resumeMark(testId, index), String(at))
+  fs.rmSync(path.join(paths.claims, `${testId}.${index}`), { force: true })
+}
+
+/** Where a claimed chunk starts: past what a worker that handed it back had tried, see `handBack`. */
+function resumeAt(testId: string, index: number): number {
+  try {
+    return Number(fs.readFileSync(resumeMark(testId, index), 'utf8'))
+  } catch {
+    return 0
+  }
+}
+
 /** Whether a planned test still has work for a worker that reaches it, see `untakenIn`. */
 function untaken(testId: string): boolean {
   return untakenIn(plan?.tests[testId], testId, taken)
@@ -3243,14 +3267,15 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       run.queue = planned.mutants
       run.baselineMs = planned.baselineMs
       run.baselineLoops = planned.baselineLoops
-      this.enterChunk(run, index)
+      this.enterChunk(test.id, run, index)
       return run
     }
 
-    private enterChunk(run: TestRun, index: number): void {
+    private enterChunk(testId: string, run: TestRun, index: number): void {
+      const start = index * run.planned!.chunk
       run.chunkIndex = index
-      run.next = index * run.planned!.chunk
-      run.sliceEnd = Math.min(run.queue.length, run.next + run.planned!.chunk)
+      run.next = Math.max(start, resumeAt(testId, index))
+      run.sliceEnd = Math.min(run.queue.length, start + run.planned!.chunk)
     }
 
     /**
@@ -3389,11 +3414,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           const copiable = this.tainted && plan ? plan.copiedTries.indexOf(test.file.filepath) : -1
           if (copiable !== -1) claim(`stopped.${copiable}`)
           if (recycle && !exhausted && run.mode === 'planned') {
-            // Hands the rest of the chunk back, so another worker still
-            // running this file can pick it up this round. It redoes the
-            // mutants already judged here, which the report merges.
+            // Hands the rest of the chunk back, from the mutant just drawn, so
+            // another worker still running this file can pick it up this round.
+            handBack(test.id, run.chunkIndex, run.next - 1)
             run.next = run.sliceEnd
-            fs.rmSync(path.join(paths.claims, `${test.id}.${run.chunkIndex}`), { force: true })
           }
           this.finishActive()
           // Re-running tests thousands of times in one process accumulates
@@ -3479,7 +3503,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (run.mode !== 'planned') return -1
         const index = claimChunk(this.active!.test.id, run.planned!, run.chunkIndex + 1)
         if (index === -1) return -1
-        this.enterChunk(run, index)
+        this.enterChunk(this.active!.test.id, run, index)
       }
     }
 
