@@ -23,6 +23,11 @@ interface Written {
   mode?: string
   stop?: string
   at?: number
+  survived?: number[]
+  killed?: number[]
+  timedOut?: number[]
+  unverified?: number[]
+  unreached?: number[]
 }
 
 function run(name: string, args: string[], project = fixture('group')): { result: RunResult; records: Written[] } {
@@ -89,6 +94,8 @@ it('takes nothing about the test from a failure after a group, and tries the mem
 // hold, as `relay`'s does, and its tries are grouped: a process let go for its
 // memory has passed over mutants of its chunk for a group, and drawn others
 // after them, which a chunk resumed from the last drawn left for another round.
+// A mutant tried there may come back later: `--fast` tries a lead again in a
+// copy that tried nothing.
 it('gives the next process every mutant a grouping process let go for its memory left untried', () => {
   const { result, records } = run('handback', ['--fast', '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000'], fixture('handback'))
   expect(result.counts.Pending).toBe(0)
@@ -99,5 +106,11 @@ it('gives the next process every mutant a grouping process let go for its memory
   const stopped = planned.filter((record) => record.stop === 'memory' && (record.groups ?? 0) > 0)
   expect(stopped.length, shown).toBeGreaterThan(0)
   const last = Math.max(...stopped.map((record) => roundOf(record.at!)))
-  expect(planned.filter((record) => roundOf(record.at!) > last).length, shown).toBe(0)
+  const firstTried = new Map<number, number>()
+  for (const record of planned) {
+    for (const mutant of [...(record.survived ?? []), ...(record.killed ?? []), ...(record.timedOut ?? []), ...(record.unverified ?? []), ...(record.unreached ?? [])]) {
+      firstTried.set(mutant, Math.min(firstTried.get(mutant) ?? Infinity, roundOf(record.at!)))
+    }
+  }
+  expect([...firstTried].filter(([, round]) => round > last), shown).toEqual([])
 }, 300_000)
