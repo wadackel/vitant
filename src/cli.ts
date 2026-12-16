@@ -305,7 +305,7 @@ if (result.nearest) {
   const whole = result.work.wholeMs.passed + result.work.wholeMs.detected
   const past = (list: number[], limit: number) => list.slice(limit).reduce((sum, value) => sum + value, 0)
   const limits = [1, 2, 4, 8].filter((limit) => past(ms, limit) > 0)
-  if (limits.length > 0) console.log('what --confirm would have left out of this run:')
+  if (limits.length > 0) console.log('what a run without --strict would have left out of this one, at each --confirm:')
   for (const limit of limits) {
     console.log(
       `  --confirm ${limit}: ${percent(past(ms, limit), whole)} of the time spent on whole-file runs, ` +

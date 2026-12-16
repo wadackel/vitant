@@ -34,7 +34,7 @@ function reason(mutant: MutantResult): string | undefined {
   if (mutant.led) return `led: failed ${mutant.led.tests.join('; ')} with its file to itself and again in a copy of a worker that had tried nothing, no run of a whole file made`
   if (mutant.confirmed) {
     const { passed, open } = mutant.confirmed
-    return `unconfirmed: passed ${passed} of the ${passed + open} test files that reach it, the rest not run (--confirm)`
+    return `unconfirmed: passed ${passed} of the ${passed + open} test files that reach it, the rest not run (--confirm; --strict runs them all)`
   }
   // A lead decided nothing; the run of the file did.
   const run = mutant.evidence?.find((entry) => entry.kind !== 'lead')
