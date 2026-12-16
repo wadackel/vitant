@@ -392,10 +392,11 @@ describe('copies of a file that adds and removes a listener of a signal', () => 
       .readdirSync(results)
       .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; by?: string; userMs?: number; lost?: string })
+      .map((line) => JSON.parse(line) as { type: string; by?: string; quiet?: boolean; userMs?: number; lost?: string })
     expect(records.filter((record) => record.type === 'whole' && record.by?.startsWith('copied') && record.userMs! > 1000).length).toBeGreaterThan(0)
     expect(records.filter((record) => record.type === 'plain')).toEqual([])
-    expect(records.filter((record) => record.type === 'whole' && record.by === 'started')).toEqual([])
+    // A run made with nothing else running is made in a started worker whatever copies do.
+    expect(records.filter((record) => record.type === 'whole' && record.by === 'started' && !record.quiet)).toEqual([])
     const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     expect(run.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)).toEqual([
       '2:49 {} Killed',
