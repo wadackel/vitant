@@ -228,11 +228,11 @@ git clone --depth 1 https://github.com/tc39/test262 bench/.work/test262
 node bench/conformance.ts bench/.work/test262
 ```
 
-Of 36,071 tests that got at least one mutant, 36,045 end the same. The 26 that do not:
+Of 36,068 tests that got at least one mutant, at test262 7ab7fafa, 36,036 end the same. The 26 that do not:
 
 - 20 compare what `Function.prototype.toString` returns, which is the instrumented text (see [Limits](limits.md)).
-- 6 run into the check's two-second limit; without it they pass.
+- 6 run into the check's two-second limit; without it they pass. Which ones depends on how busy the machine is: two runs had eight between them, which take 1.4 to 12.5 s instrumented and 0.09 to 1.7 s as written.
 
-One more takes the process down and is skipped. The first run of this check had 95 differences, and five kinds of them were defects: internal lists that went through accessors a test had put on `Array.prototype`, arrow functions in class fields losing their name, `(a?.b)()` and method calls on `Object` or `Math` losing their receiver, and functions holding `var x` next to `function x() {}` no longer parsing.
+Six more take the process down and are skipped. One does so as written. The other five, `for (await using ...; i < 1; i++)` loops, pass as written and end Node 24.23.0 with a segmentation fault instrumented: the arrow functions the switches of a comparison put in the loop's test are what does it, since the same text with named functions in their place passes. The first run of this check had 95 differences, and five kinds of them were defects: internal lists that went through accessors a test had put on `Array.prototype`, arrow functions in class fields losing their name, `(a?.b)()` and method calls on `Object` or `Math` losing their receiver, and functions holding `var x` next to `function x() {}` no longer parsing.
 
 With `CONFORMANCE_MUTANTS=3` the check also turns on up to three mutants per test, taken from the code the test runs, and compares each with the test's text with the mutant written into it. Over `test/language`, 16,174 tests with a mutant, that found one kind of mutant a switch cannot stand in for: a block emptied in the source takes its `var` declarations with it, so code after it that reads one fails for the name not existing, while a switch only skips the block and the declarations stay. In 7 of 21 such tests the written mutant failed and the switched one passed. Blocks that declare a `var` are no longer emptied, other than function bodies, which keep their declarations to themselves. The differences that remain are messages: the engine words its own errors after the text of the code, and tests print functions.

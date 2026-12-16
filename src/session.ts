@@ -346,22 +346,22 @@ export interface Runtime {
   x: () => never
 }
 
-/**
- * The check behind `Runtime.k`. What it compares with is taken as the
- * runtime is made, before any test file loads, and the keys of the two
- * prototypes against a realm of its own: code a worker loaded before the
- * runtime was made could have added to them already.
- */
 /** The keys of the two prototypes as a realm of its own has them, the same for every runtime: making a realm takes milliseconds. */
 let pristine: [string[], string[], number, number] | undefined
 
-function builtinsCheck(): () => boolean {
-  const global = globalThis as Record<string, unknown>
-  const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]())
+/**
+ * The check behind `Runtime.k`, over the built-ins of `realm`. What it
+ * compares with is taken as the runtime is made, before any test file loads,
+ * and the keys of the two prototypes against a realm of its own: code a
+ * worker loaded before the runtime was made could have added to them already.
+ */
+function builtinsCheck(realm: typeof globalThis): () => boolean {
+  const { Object, Set, Map, Array } = realm
+  const arrayIterator = Object.getPrototypeOf(new Array()[Symbol.iterator]())
   const taken = [
-    [global, 'Set'],
-    [global, 'Map'],
-    [global, 'Object'],
+    [realm, 'Set'],
+    [realm, 'Map'],
+    [realm, 'Object'],
     [Object, 'freeze'],
     [Set.prototype, 'add'],
     [Map.prototype, 'set'],
@@ -443,7 +443,15 @@ export interface HookObserver {
   test?: (timer: unknown) => void
 }
 
-export function createRuntime(siteCount: number, mutantCount: number): Runtime {
+/**
+ * The runtime for code that runs in `realm`: the built-ins it remembers and
+ * checks are that realm's, since those are the ones the code calls. A
+ * conformance check runs each test in a realm of its own and makes the
+ * runtime from outside it; evaluating this function's text inside the realm
+ * instead breaks on every name it takes from this module.
+ */
+export function createRuntime(siteCount: number, mutantCount: number, realm: typeof globalThis = globalThis): Runtime {
+  const { Object, Set, Math, Number, Array, Reflect } = realm
   const runtime: Runtime = {
     a: -1,
     h: new Uint8Array(siteCount),
@@ -454,7 +462,7 @@ export function createRuntime(siteCount: number, mutantCount: number): Runtime {
     G: Object.getOwnPropertyDescriptor,
     O: Object.getPrototypeOf,
     B: Object,
-    g: globalThis,
+    g: realm,
     s: null,
     r: 0,
     d: 0,
@@ -470,18 +478,18 @@ export function createRuntime(siteCount: number, mutantCount: number): Runtime {
         Number.isSafeInteger,
         Number.parseFloat,
         Number.parseInt,
-        isFinite,
-        isNaN,
-        parseFloat,
-        parseInt,
+        realm.isFinite,
+        realm.isNaN,
+        realm.parseFloat,
+        realm.parseInt,
         Number,
-        String,
-        Boolean,
+        realm.String,
+        realm.Boolean,
       ]),
     ),
     A: Set.prototype.has.bind(new Set<unknown>([Array.isArray, Object.is])),
     y: Reflect.apply,
-    k: builtinsCheck(),
+    k: builtinsCheck(realm),
     e: {},
     n: 0,
     l: Infinity,
