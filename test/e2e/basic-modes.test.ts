@@ -96,9 +96,14 @@ describe('with leads taken at their word', () => {
     expect(runs(led.wholeRuns)).toBeLessThan(runs(result.wholeRuns))
     const kind = (status: string) => (status === 'Timeout' ? 'Killed' : status)
     for (const mutant of led.mutants) {
-      // A failure next to other runs is left at that too, and that mutant is unconfirmed.
-      if (mutant.besideOnly) expect(`${mutant.id} ${mutant.status} ${kind(result.mutants[mutant.id].status)}`).toBe(`${mutant.id} Unconfirmed Killed`)
-      else if (mutant.status !== 'Led') expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${kind(result.mutants[mutant.id].status)}`)
+      // A failure next to other runs is left at that too, and that mutant is
+      // unconfirmed. Without the option the run made with nothing else running
+      // settles it, but for those of `frames.ts`, which fail only where V8 runs
+      // on one thread and pass there, in a worker started for it.
+      if (mutant.besideOnly) {
+        const settled = mutant.file === 'src/frames.ts' ? 'Unconfirmed' : 'Killed'
+        expect(`${mutant.id} ${mutant.status} ${kind(result.mutants[mutant.id].status)}`).toBe(`${mutant.id} Unconfirmed ${settled}`)
+      } else if (mutant.status !== 'Led') expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${kind(result.mutants[mutant.id].status)}`)
       else {
         expect(mutant.led!.tests.length).toBeGreaterThan(0)
         expect(['Killed', 'Timeout', 'Survived']).toContain(result.mutants[mutant.id].status)

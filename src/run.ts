@@ -2468,6 +2468,11 @@ function planPhase(
       // workers of such mutants wait side by side. Where it is, each such run
       // gets a worker run of its own.
       plain:
+        // Not a copy: a copy runs V8 on one thread from its template's heap,
+        // so a full collection that held one copy still for 60 to 130 ms in a
+        // test does so in every copy, and a copy made to tell that failure from
+        // the mutant's failed again where the suite's workers pass.
+        quiet ||
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
         outgrown.has(file) ||
@@ -2705,7 +2710,8 @@ function planPhase(
         calm: true,
         site: -1,
         early: status.sharing.has(file) || !status.staticSites.has(file),
-        plain: status.uncopied.has(file),
+        // Made as the runs they vouch for are, see `quiet` in `wholeJob`.
+        plain: true,
       })
       // The two before and every sixth are counted over the file's rounds of
       // such runs, the one at the end is each round's own: a third run of
@@ -4156,7 +4162,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const lines = next.alternatives.map((entry) => JSON.stringify({ type: 'alternative', ...entry, at: Date.now() }))
         fs.appendFileSync(path.join(paths.results, 'main.jsonl'), `${lines.join('\n')}\n`)
       }
-      copying = cloning
+      // A round of runs made with nothing else running makes no copy, and its
+      // workers run V8 with its threads, as the suite's do.
+      copying = cloning && !next.plan.quiet
       // Workers claim a test's mutants a few at a time and
       // keep claiming until none are left, so a round ends within one chunk of
       // its work running out. A file gets a worker run per `budgetMs` of work,
@@ -4196,12 +4204,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const serial = runsInLine(status, next.plan, spec.moduleId)
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined && !job.checksLead)
         const retriesAlone = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.alone)
+        // Every run of a round made with nothing else running has a worker started for it, counted below.
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns
-            : serial || retriesAlone
-              ? 1
-              : Math.max(1, Math.min(work.wholeRuns, worth, Math.ceil(3 * options.maxWorkers * share)))
+            : next.plan.quiet
+              ? 0
+              : serial || retriesAlone
+                ? 1
+                : Math.max(1, Math.min(work.wholeRuns, worth, Math.ceil(3 * options.maxWorkers * share)))
         for (let i = 0; i < wholeUnits; i++) {
           units.push({ spec, workMs: (work.wholeMs * work.wholeRuns) / wholeUnits / (i + 1) })
         }
@@ -4272,6 +4283,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const keyed = units.filter((unit) => !heavy.includes(unit)).map((unit, index) => ({ unit, key: seed(index) - Math.floor(seed(index)) }))
         keyed.sort((a, b) => a.key - b.key)
         units.splice(0, units.length, ...heavy, ...keyed.map((entry) => entry.unit))
+      }
+      // The runs of a file in a round made with nothing else running wait for
+      // one another, a worker started for each: one after another in the
+      // order, the workers of a file with many would hold every place while
+      // they wait, and other files' runs would wait behind them.
+      if (next.plan.quiet) {
+        const lists = [...Map.groupBy(units, (unit) => unit.spec.moduleId).values()]
+        units.length = 0
+        for (let i = 0; lists.some((list) => i < list.length); i++) for (const list of lists) if (i < list.length) units.push(list[i]!)
       }
       // The two runs of a pair go first and next to each other: with the
       // first halves of several pairs holding every worker, each would wait
