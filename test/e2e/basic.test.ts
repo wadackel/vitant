@@ -26,7 +26,7 @@ let journal: { type: string; by?: string; why?: string; fit?: number; from?: num
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
 let diceHook: { type: string; hookMutants?: number[] }[] = []
-type Said = { type: string; file?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean; whole?: boolean }
+type Said = { type: string; file?: string; name?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean; whole?: boolean; baselineMs?: number }
 /** What that run's workers wrote of the tests they drove and the files they loaded. */
 let said: Said[] = []
 /** That run's rounds, as the main process wrote them. */
@@ -111,12 +111,19 @@ describe('running the fixture project', () => {
   // With `if (true)` the test starts a child process in such a copy, whose
   // clocks stood still: the copy says nothing of that try and ends, and the
   // file's tries go to a process that loads it.
-  it.skipIf(!addonTarget())('leaves a try that started a child process in a copy of a loaded file unsaid', () => {
+  it.skipIf(!addonTarget())('leaves a try that started a child process in a copy of a loaded file unsaid', (context) => {
+    expect(statusOf('src/echo.ts', 4, 'true')).toBe('Survived')
+    expect(statusOf('src/echo.ts', 3, '{}')).toBe('Killed')
+    // The copy is made only where the file's first test tried its mutants in
+    // the first round, which it does only in less than the default
+    // `--cheap-ms`, 20 ms. It takes about 1 ms; a busy machine once took 45,
+    // and the file's tries then went to a process that loaded it.
+    const first = echo.find((record) => record.type === 'test' && record.mode === 'probe' && record.name === 'shares out while it holds the latch')
+    expect(first?.baselineMs).toBeDefined()
+    if (first!.baselineMs! >= 20) context.skip(`the first test of echo.test.ts took ${first!.baselineMs!.toFixed(1)} ms with no mutant, too long to try its mutants in the first round`)
     const withdrawn = echo.filter((record) => record.type === 'test' && record.stop === 'clock')
     expect(withdrawn.length).toBeGreaterThan(0)
     expect(echo.filter((record) => record.type === 'early' && record.clock && record.pid === withdrawn[0].pid)).toHaveLength(1)
-    expect(statusOf('src/echo.ts', 4, 'true')).toBe('Survived')
-    expect(statusOf('src/echo.ts', 3, '{}')).toBe('Killed')
   })
 
   // `wake.test.ts` fails wherever a repeating timer fires while it sleeps,
