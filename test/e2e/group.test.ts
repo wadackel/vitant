@@ -23,6 +23,7 @@ interface Written {
   mode?: string
   stop?: string
   at?: number
+  pid?: number
   survived?: number[]
   killed?: number[]
   timedOut?: number[]
@@ -77,16 +78,19 @@ it('blames no member of a group its process died with, was stopped with or ran o
 // After one mutant, a failure of the run without it says the test cannot run
 // twice or needs the tests before it. After a group it says nothing: any
 // member may have left the worker broken, as each mutant of `close` leaves
-// `unfit.test.ts`'s count, and that test runs twice as it is.
+// `unfit.test.ts`'s count, and that test runs twice as it is. A member tried
+// alone later is read as after one mutant, as without groups, so the check
+// looks only at the process the group failed in.
 it('takes nothing about the test from a failure after a group, and tries the members alone', () => {
   const { result, records } = run('unfit', ['--fast', '--timeout-ms', '500'])
   const closes = result.mutants.filter((m) => m.file === 'src/unfit.ts' && m.location.start.line <= 9 && m.status !== 'Static').map((m) => m.id)
   expect(closes.length).toBeGreaterThan(0)
-  const tries = records.filter((record) => record.type === 'test' && record.file?.endsWith('unfit.test.ts') && (record.groups ?? 0) > 0)
-  expect(tries.length).toBeGreaterThan(0)
-  for (const record of tries) expect({ nonRepeatable: record.nonRepeatable, needsReplay: record.needsReplay }).toEqual({ nonRepeatable: false, needsReplay: false })
-  const unfit = records.filter((record) => record.type === 'ungroup' && record.why === 'unfit').flatMap((record) => record.mutants!)
+  const ungrouped = records.filter((record) => record.type === 'ungroup' && record.why === 'unfit')
+  const unfit = ungrouped.flatMap((record) => record.mutants!)
   expect(closes.some((id) => unfit.includes(id)), JSON.stringify(unfit)).toBe(true)
+  const failedIn = records.filter((record) => record.type === 'test' && record.file?.endsWith('unfit.test.ts') && ungrouped.some((group) => group.pid === record.pid))
+  expect(failedIn.length, JSON.stringify(ungrouped)).toBeGreaterThan(0)
+  for (const record of failedIn) expect({ nonRepeatable: record.nonRepeatable, needsReplay: record.needsReplay }).toEqual({ nonRepeatable: false, needsReplay: false })
   for (const id of closes) expect(['Killed', 'Led']).toContain(result.mutants[id].status)
 }, 300_000)
 
@@ -94,8 +98,8 @@ it('takes nothing about the test from a failure after a group, and tries the mem
 // hold, as `relay`'s does, and its tries are grouped: a process let go for its
 // memory has passed over mutants of its chunk for a group, and drawn others
 // after them, which a chunk resumed from the last drawn left for another round.
-// A mutant tried there may come back later: `--fast` tries a lead again in a
-// copy that tried nothing.
+// The next process is a copy in the same round, or in the next where the file
+// went to a worker started for it; a lead comes back in a copy under `--fast`.
 it('gives the next process every mutant a grouping process let go for its memory left untried', () => {
   const { result, records } = run('handback', ['--fast', '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000'], fixture('handback'))
   expect(result.counts.Pending).toBe(0)
@@ -105,12 +109,13 @@ it('gives the next process every mutant a grouping process let go for its memory
   const shown = JSON.stringify(planned.map(({ stop, groups, at }) => ({ stop, groups, round: roundOf(at!) })))
   const stopped = planned.filter((record) => record.stop === 'memory' && (record.groups ?? 0) > 0)
   expect(stopped.length, shown).toBeGreaterThan(0)
-  const last = Math.max(...stopped.map((record) => roundOf(record.at!)))
-  const firstTried = new Map<number, number>()
-  for (const record of planned) {
+  const last = Math.max(...stopped.map((record) => record.at!))
+  const firstTriedBy = new Map<number, Written>()
+  for (const record of planned.toSorted((a, b) => a.at! - b.at!)) {
     for (const mutant of [...(record.survived ?? []), ...(record.killed ?? []), ...(record.timedOut ?? []), ...(record.unverified ?? []), ...(record.unreached ?? [])]) {
-      firstTried.set(mutant, Math.min(firstTried.get(mutant) ?? Infinity, roundOf(record.at!)))
+      if (!firstTriedBy.has(mutant)) firstTriedBy.set(mutant, record)
     }
   }
-  expect([...firstTried].filter(([, round]) => round > last), shown).toEqual([])
+  const after = [...firstTriedBy].filter(([, record]) => record.at! > last).map(([mutant, record]) => ({ mutant, pid: record.pid, round: roundOf(record.at!) }))
+  expect(new Set(after.map(({ pid }) => pid)).size, `${shown} ${JSON.stringify(after)}`).toBeLessThanOrEqual(1)
 }, 300_000)
