@@ -475,6 +475,12 @@ export function instrument(
   const conditions: Condition[] = []
   /** Where expression statements in a list of statements begin. */
   const statementStarts = new Set<number>()
+  /**
+   * The test and update of each `for` whose init declares with `await using`.
+   * A function made in either, even one never called, makes the V8 of Node 24
+   * emit bytecode it then aborts on, so the switches put none there.
+   */
+  const awaitUsingHeads: [number, number][] = []
   /** Enclosing conditions that a tracked constant replaces. */
   const guarded: Condition[] = []
   /** Enclosing nodes below which nothing is checked: they count as a whole, or run nothing. */
@@ -556,6 +562,9 @@ export function instrument(
         siteFor('loop', node.body, node.body.start)
       }
       if (node.type === 'ExpressionStatement' && statementLists.has(parent.type)) statementStarts.add(node.start)
+      if (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration' && node.init.kind === 'await using') {
+        for (const part of [node.test, node.update]) if (part) awaitUsingHeads.push([part.start, part.end])
+      }
       if (node.type === 'Identifier' && namespaces.has(node.name)) {
         if (parent.type !== 'MemberExpression' || key !== 'object') notGlobal.add(node.name)
       }
@@ -912,11 +921,15 @@ export function instrument(
       const mutation = site.mutations[i]
       return source.slice(site.start, mutation.start) + mutation.replacement + source.slice(mutation.end, site.end)
     }
+    // The operator form passes the two operators as arrow functions; in the
+    // head of a `for` that declares with `await using` the mutant is taken
+    // to differ instead, which only leaves the speed-up out.
+    const closureless = awaitUsingHeads.some(([from, to]) => site.start >= from && site.end <= to)
     // The mutation made something the original would not have, or may have.
     const differingText = (i: number) => {
       const mutation = site.mutations[i]
       const { differ } = mutation
-      if (!differ) return `(${differed},${named(mutatedText(i))})`
+      if (!differ || (differ.kind === 'operator' && closureless)) return `(${differed},${named(mutatedText(i))})`
       differs = true
       const replacement =
         differ.kind === 'nullish'
