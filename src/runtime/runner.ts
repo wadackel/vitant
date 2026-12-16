@@ -1458,7 +1458,15 @@ new PerformanceObserver((list) => {
   }
 }).observe({ entryTypes: ['gc'] })
 
-/** What this process held as it made its first try, see `memoryExceeded`. A copy has its own. */
+/**
+ * What this process held as it made its first try, see `memoryExceeded`. A
+ * copy has its own. Its heap is the heap in use, garbage and all, not
+ * `liveHeap`: the notice of a major collection comes only once the event loop
+ * turns, and Vitest goes from test to test on promises alone, so processes that
+ * ran tailwindcss's `canonicalize-candidates.test.ts` up to their first try
+ * read 18 to 43 MB there, what loading the file had left, and were let go at
+ * the first look after a notice, which found 1.4 to 2.9 GB live.
+ */
 let heldAtFirstTry: { pid: number; heap: number; rss: number } | undefined
 
 /**
@@ -3404,7 +3412,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         const next = this.nextMutant(run)
         run.mutant = next
         const exhausted = next === -1
-        if (!exhausted && heldAtFirstTry?.pid !== process.pid) heldAtFirstTry = { pid: process.pid, heap: liveHeap, rss: process.memoryUsage.rss() }
+        if (!exhausted && heldAtFirstTry?.pid !== process.pid) heldAtFirstTry = { pid: process.pid, heap: process.memoryUsage().heapUsed, rss: process.memoryUsage.rss() }
         const recycle =
           this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
         if (exhausted || recycle) {
