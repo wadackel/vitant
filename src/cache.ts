@@ -17,7 +17,7 @@ import { relative } from './session.ts'
  * version of the tool, so results the instrumenter got wrong before a fix
  * would be reused.
  */
-const FORMAT = 18
+const FORMAT = 19
 
 export interface CachedTest {
   name: string
@@ -45,6 +45,11 @@ export interface CachedFile {
   staticMutants: string[]
   /** How a run of the whole file with the mutant always on ended. */
   whole: Record<string, 'failed' | 'timeout' | 'passed'>
+  /**
+   * Per mutant whose runs of the whole file passed, by key, the tests that
+   * failed one of them before, see `doubts` in `src/run.ts`.
+   */
+  wavered: Record<string, string[]>
   tests: Record<string, CachedTest>
   /** The bindings only reading can make anything of that its unmutated runs read, by `bindingKeys`. */
   reads: string[]

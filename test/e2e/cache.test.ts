@@ -2,6 +2,7 @@ import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { basicRunMs } from '../helpers/basic.ts'
 import { createE2E, root } from '../helpers/e2e.ts'
 import type { RunResult } from '../../src/run.ts'
 import { relative } from '../../src/session.ts'
@@ -33,11 +34,13 @@ describe('reusing an earlier run', () => {
   it('gives the same report without running anything when nothing changed', () => {
     const first = runCopy()
     expect(first.reused).toBe(0)
+    // Among them one a run of its file failed with and a later one passed: `frames.ts`.
+    expect(first.result.mutants.some((mutant) => mutant.wavered)).toBe(true)
     const second = runCopy()
     expect(second.reused).toBe(first.result.testFiles)
     expect(second.result.rounds).toBe(0)
     expect(statuses(second.result)).toEqual(statuses(first.result))
-  }, 180_000)
+  }, basicRunMs)
 
   it('remembers which test killed a mutant, under a key that survives edits elsewhere in the file', () => {
     const cache = JSON.parse(fs.readFileSync(path.join(copy, 'node_modules/.vitant/cache.json'), 'utf8'))
