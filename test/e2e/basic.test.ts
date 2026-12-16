@@ -178,10 +178,10 @@ describe('running the fixture project', () => {
     expect(runs.lost - faulted.length).toBeLessThan(3)
     expect(faulted.length).toBeLessThan(3)
     expect(lost.filter((record) => !faulted.includes(record) && record.file.endsWith('test/queue.test.ts'))).toEqual([])
-    // What is left to workers started for the run: mutants that block or end
-    // the process, and the runs made alone, four of them for `delay.ts`; the
-    // count varies by a few between runs.
-    expect(runs.started).toBeLessThan(22)
+    // What is left to workers started for the run, besides the runs made with
+    // nothing else running, which each have one (design.md, item 8): mutants
+    // that block or end the process; the count varies by a few between runs.
+    expect(runs.started - result.quietRuns.failed - result.quietRuns.passed).toBeLessThan(12)
   })
 
   // The file imports `node:process` before `intake.ts` begins, which has Node
@@ -448,6 +448,13 @@ describe('running the fixture project', () => {
     // The registry keeps the first value it is given; in a worker that ran
     // the test unmutated first, the mutated value is built and dropped.
     expect(statusOf('src/registry.ts', 8, '10 - 10')).toBe('Killed')
+  })
+
+  it('confirms a failure no lead vouches for in a worker that runs V8 as the suite\'s workers do', () => {
+    // Each fails its test only where V8 runs on one thread, as in a copy; the suite passes with both.
+    expect(statusOf('src/frames.ts', 3, '{}')).not.toBe('Killed')
+    expect(statusOf('src/frames.ts', 3, 'true')).not.toBe('Killed')
+    expect(statusOf('src/frames.ts', 2, '{}')).toBe('Killed')
   })
 
   it('keeps an uncaught loop interruption as a timeout', () => {

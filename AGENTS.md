@@ -47,7 +47,7 @@ node bench/prs.ts <target> [--count N] [--tool vitant,vitant-fast] [--truth]   #
 node bench/truth.ts make --target <target> --report <report.json> --out <truth.json> [--related]   # the target's config, variables and Vitest arguments; --root <project> for any other project
 gh workflow run truth.yml -f target=<target> -f scope=<scope> [-f shards=8]   # the same on CI, its mutants dealt over jobs and merged into one file (docs/development.md)
 node bench/conformance.ts bench/.work/test262   # instrumented code against test262
-node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] <file>...   # how often test files fail with no mutant, alone and beside busy loops; the bench workflow's flaky input runs it on the hosted runners
+node bench/flaky.ts <target> <scope> <runs> [--only <pattern>] [--mutant <file:line:column:mutator>]... <file>...   # how often test files fail with no mutant, and with each mutant written in, alone and beside busy loops; the bench workflow's flaky inputs run it on the hosted runners
 gh workflow run compare.yml --ref <branch>      # on CI: the branch against where it leaves main, over the scopes in bench/moves.ts, in about half an hour
 ```
 

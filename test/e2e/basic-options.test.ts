@@ -29,12 +29,44 @@ describe('with a limit on the test files a mutant is run against', () => {
     expect(cli.stdout).toContain('Unconfirmed (passed 1 of 2 files) src/tally.ts:17')
     for (const mutant of limited.mutants) {
       if (mutant.status !== 'Unconfirmed') expect(`${mutant.id} ${mutant.status}`).toBe(`${mutant.id} ${result.mutants[mutant.id].status}`)
-      else expect(['Killed', 'Timeout', 'Survived']).toContain(result.mutants[mutant.id].status)
+      else expect(['Killed', 'Timeout', 'Survived', 'Unconfirmed']).toContain(result.mutants[mutant.id].status)
     }
     // What the run without the limit said the limit would leave out is an upper bound on what it did.
-    const lost = limited.mutants.filter((m) => m.status === 'Unconfirmed' && result.mutants[m.id].status !== 'Survived').length
+    const lost = limited.mutants.filter((m) => m.status === 'Unconfirmed' && ['Killed', 'Timeout'].includes(result.mutants[m.id].status)).length
     expect(result.nearest!.detected.slice(1).reduce((sum, count) => sum + count, 0)).toBeGreaterThanOrEqual(lost)
     expect(limited.nearest).toBeUndefined()
+  }, basicRunMs)
+})
+
+describe('with leads taken at their word', () => {
+  it('reports a mutant a test failed with as led, and no other verdict differently', () => {
+    const report = reportPath('led')
+    const cli = tool(['--root', fixture('basic'), '--led', '--report', report])
+    expect(cli.status, cli.stderr).toBe(0)
+    const led: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(led.counts.Led).toBeGreaterThan(0)
+    const runs = ({ started, lost, ...copied }: RunResult['wholeRuns']) => started + Object.values(copied).reduce((sum, count) => sum + count, 0)
+    expect(runs(led.wholeRuns)).toBeLessThan(runs(result.wholeRuns))
+    const kind = (status: string) => (status === 'Timeout' ? 'Killed' : status)
+    for (const mutant of led.mutants) {
+      // A failure next to other runs is left at that too, and that mutant is
+      // unconfirmed. Without the option the run made with nothing else running
+      // settles it, but for those of `frames.ts`, which fail only where V8 runs
+      // on one thread and pass there, in a worker started for it.
+      if (mutant.besideOnly) {
+        const settled = mutant.file === 'src/frames.ts' ? 'Unconfirmed' : 'Killed'
+        expect(`${mutant.id} ${mutant.status} ${kind(result.mutants[mutant.id].status)}`).toBe(`${mutant.id} Unconfirmed ${settled}`)
+      } else if (mutant.status !== 'Led') expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${kind(result.mutants[mutant.id].status)}`)
+      else {
+        expect(mutant.led!.tests.length).toBeGreaterThan(0)
+        expect(['Killed', 'Timeout', 'Survived']).toContain(result.mutants[mutant.id].status)
+      }
+    }
+    expect(cli.stdout).toMatch(/--led: \d+ mutant\(s\) failed a test while trying it/)
+    // A try that ran out of the time Vitest gives the test has no control
+    // run after it to say the test passes without the mutant: no lead.
+    const delayed = led.mutants.find((m) => m.file === 'src/delay.ts' && m.location.start.line === 2 && m.replacement === 'false')!
+    expect(`${delayed.status} ${delayed.besideOnly}`).toBe('Unconfirmed test/delay.test.ts')
   }, basicRunMs)
 })
 
@@ -62,10 +94,11 @@ describe('with --fast', () => {
     for (const mutant of fast.mutants) {
       expect(mutant.besideOnly).toBeUndefined()
       const plain = kind(result.mutants[mutant.id].status)
+      // Without the option the mutants of `frames.ts` are unconfirmed: they fail where V8 runs on one thread.
       if (mutant.status === 'Led') {
         expect(mutant.led!.sole).toBe(true)
-        expect(['Killed', 'Survived']).toContain(plain)
-      } else if (mutant.status === 'Unconfirmed') expect(['Killed', 'Survived']).toContain(plain)
+        expect(['Killed', 'Survived', 'Unconfirmed']).toContain(plain)
+      } else if (mutant.status === 'Unconfirmed') expect(['Killed', 'Survived', 'Unconfirmed']).toContain(plain)
       else expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${plain}`)
     }
     // The delayed test leads to nothing, so its failure is made again alone as without the option.

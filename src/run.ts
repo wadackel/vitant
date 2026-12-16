@@ -787,6 +787,8 @@ export type SessionRecord = (
   | { type: 'held'; file: string; bytes: number }
   /** A process waited this long for room in the machine's memory before it ran the file; a copy made for a run names the run's mutant. */
   | { type: 'room'; file: string; mutant?: number; need: number; ms: number }
+  /** What `CachedFile.wavered` keeps of a file an earlier run of the tool ran. */
+  | { type: 'wavered'; file: string; mutant: number; tests: string[] }
 ) & {
   at: number
 }
@@ -2468,6 +2470,11 @@ function planPhase(
       // workers of such mutants wait side by side. Where it is, each such run
       // gets a worker run of its own.
       plain:
+        // Not a copy: a copy runs V8 on one thread from its template's heap,
+        // so a full collection that held one copy still for 60 to 130 ms in a
+        // test does so in every copy, and a copy made to tell that failure from
+        // the mutant's failed again where the suite's workers pass.
+        quiet ||
         status.plain.has(wholeKey(mutant, file)) ||
         status.uncopied.has(file) ||
         outgrown.has(file) ||
@@ -2705,7 +2712,8 @@ function planPhase(
         calm: true,
         site: -1,
         early: status.sharing.has(file) || !status.staticSites.has(file),
-        plain: status.uncopied.has(file),
+        // Made as the runs they vouch for are, see `quiet` in `wholeJob`.
+        plain: true,
       })
       // The two before and every sixth are counted over the file's rounds of
       // such runs, the one at the end is each round's own: a third run of
@@ -2846,6 +2854,10 @@ function restore(
         // What an earlier run of the tool settled it settled by these rules.
         lines.push(JSON.stringify({ type: 'whole', file, mutant, verdict, quiet: true, at: 0 }))
       }
+    }
+    for (const [key, tests] of Object.entries(cached.wavered)) {
+      const mutant = idByKey.get(key)
+      if (mutant !== undefined) lines.push(JSON.stringify({ type: 'wavered', file, mutant, tests, at: 0 }))
     }
     for (const [id, test] of Object.entries(cached.tests)) {
       const killed = ids(test.killed)
@@ -3061,19 +3073,39 @@ export function doubts(
   // taken out and three requests at once for one: the file then fails in
   // most runs and passes in some, and the suite fails with the mutant all
   // the same.
-  // A file whose runs failed in a different test each time passed none, and says so itself.
   const waveredIn = new Map<number, Set<string>>()
-  for (const record of records) {
-    if (record.type !== 'whole' || !record.by || record.verdict === 'passed') continue
-    if (status.scattered?.get(record.mutant)?.some(({ file }) => file === record.file)) continue
-    for (const id of record.tests ?? (record.test === undefined ? [] : [record.test])) {
-      const test = status.tests.get(id)
-      if (!test?.coverage) continue
-      if (test.pristine && !test.coverage.covered.includes(record.mutant) && !test.coverage.cleanup.includes(record.mutant)) continue
-      waveredIn.set(record.mutant, (waveredIn.get(record.mutant) ?? new Set()).add(label(test)))
-    }
+  for (const { mutant, tests } of waverings(status, records)) {
+    for (const id of tests) waveredIn.set(mutant, (waveredIn.get(mutant) ?? new Set()).add(label(status.tests.get(id)!)))
   }
   return { leftOutOf, everywhere, waveredIn }
+}
+
+/**
+ * Per run of a file made by this tool that failed with a mutant, the tests
+ * it failed in that reach the mutant, see `doubts`; with those an earlier
+ * run of the tool found, see `CachedFile.wavered`.
+ */
+function waverings(
+  status: { tests: Map<string, TestState>; scattered?: Map<number, { file: string }[]> },
+  records: SessionRecord[],
+): { mutant: number; file: string; tests: string[] }[] {
+  const found: { mutant: number; file: string; tests: string[] }[] = []
+  for (const record of records) {
+    if (record.type === 'wavered') {
+      found.push({ mutant: record.mutant, file: record.file, tests: record.tests.filter((id) => status.tests.has(id)) })
+      continue
+    }
+    if (record.type !== 'whole' || !record.by || record.verdict === 'passed') continue
+    // A file whose runs failed in a different test each time passed none, and says so itself.
+    if (status.scattered?.get(record.mutant)?.some(({ file }) => file === record.file)) continue
+    const tests = (record.tests ?? (record.test === undefined ? [] : [record.test])).filter((id) => {
+      const test = status.tests.get(id)
+      if (!test?.coverage) return false
+      return !test.pristine || test.coverage.covered.includes(record.mutant) || test.coverage.cleanup.includes(record.mutant)
+    })
+    if (tests.length > 0) found.push({ mutant: record.mutant, file: record.file, tests })
+  }
+  return found
 }
 
 function collectSuiteErrors(task: SuiteTask, root: string, into: string[]): void {
@@ -4156,7 +4188,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const lines = next.alternatives.map((entry) => JSON.stringify({ type: 'alternative', ...entry, at: Date.now() }))
         fs.appendFileSync(path.join(paths.results, 'main.jsonl'), `${lines.join('\n')}\n`)
       }
-      copying = cloning
+      // A round of runs made with nothing else running makes no copy, and its
+      // workers run V8 with its threads, as the suite's do.
+      copying = cloning && !next.plan.quiet
       // Workers claim a test's mutants a few at a time and
       // keep claiming until none are left, so a round ends within one chunk of
       // its work running out. A file gets a worker run per `budgetMs` of work,
@@ -4196,12 +4230,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const serial = runsInLine(status, next.plan, spec.moduleId)
         const trialing = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.trial !== undefined && !job.checksLead)
         const retriesAlone = (next.plan.whole[spec.moduleId] ?? []).some((job) => job.alone)
+        // Every run of a round made with nothing else running has a worker started for it, counted below.
         const wholeUnits =
           !cloning || work.wholeRuns === 0
             ? work.wholeRuns
-            : serial || retriesAlone
-              ? 1
-              : Math.max(1, Math.min(work.wholeRuns, worth, Math.ceil(3 * options.maxWorkers * share)))
+            : next.plan.quiet
+              ? 0
+              : serial || retriesAlone
+                ? 1
+                : Math.max(1, Math.min(work.wholeRuns, worth, Math.ceil(3 * options.maxWorkers * share)))
         for (let i = 0; i < wholeUnits; i++) {
           units.push({ spec, workMs: (work.wholeMs * work.wholeRuns) / wholeUnits / (i + 1) })
         }
@@ -4272,6 +4309,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const keyed = units.filter((unit) => !heavy.includes(unit)).map((unit, index) => ({ unit, key: seed(index) - Math.floor(seed(index)) }))
         keyed.sort((a, b) => a.key - b.key)
         units.splice(0, units.length, ...heavy, ...keyed.map((entry) => entry.unit))
+      }
+      // The runs of a file in a round made with nothing else running wait for
+      // one another, a worker started for each: one after another in the
+      // order, the workers of a file with many would hold every place while
+      // they wait, and other files' runs would wait behind them.
+      if (next.plan.quiet) {
+        const lists = [...Map.groupBy(units, (unit) => unit.spec.moduleId).values()]
+        units.length = 0
+        for (let i = 0; lists.some((list) => i < list.length); i++) for (const list of lists) if (i < list.length) units.push(list[i]!)
       }
       // The two runs of a pair go first and next to each other: with the
       // first halves of several pairs holding every worker, each would wait
@@ -4408,6 +4454,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const toKeys = (mutants: Iterable<number>) => [...mutants].map((mutant) => keys[mutant])
     const readKeys = bindingKeys(generated, options.root)
     let next: Cache = { fingerprint: print, mutants: {}, files: {}, watched: [...readKeys.values()] }
+    const wavering = waverings(status, records)
     generated.mutants.forEach((mutant, id) => {
       ;(next.mutants[relative(options.root, mutant.file)] ??= []).push(keys[id])
     })
@@ -4425,6 +4472,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         hookSites: (pass.hookSites ?? []).filter((site) => !generated.readSites.has(site)).map(siteKey),
         staticMutants: toKeys(status.staticMutants.get(file) ?? []),
         whole: {},
+        wavered: {},
         tests: {},
         reads: [...readKeys].filter(([site]) => status.staticSites.get(file)?.has(site) || status.hookSites.get(file)?.has(site) || status.exercised.get(file)?.has(site)).map(([, key]) => key),
       }
@@ -4432,6 +4480,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
         const [mutant, wholeFile] = key.split('\n')
         const verdict = wholeVerdict(entryState)
         if (wholeFile === file && verdict && verdict !== 'doubted' && verdict !== 'scattered') entry.whole[keys[Number(mutant)]] = verdict
+      }
+      // Read back without them, a mutant whose runs of the file passed would pass for one that survived it.
+      for (const { mutant, file: failedIn, tests } of wavering) {
+        if (failedIn !== file || entry.whole[keys[mutant]] !== 'passed') continue
+        entry.wavered[keys[mutant]] = [...new Set([...(entry.wavered[keys[mutant]] ?? []), ...tests])]
       }
       for (const dep of [file, snapshot, ...pass.modules!]) {
         entry.deps[relative(options.root, dep)] = hashFile(dep)
