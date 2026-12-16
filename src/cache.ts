@@ -18,7 +18,7 @@ import { relative } from './session.ts'
  * version of the tool, so results the instrumenter got wrong before a fix
  * would be reused.
  */
-const FORMAT = 19
+const FORMAT = 20
 
 export interface CachedTest {
   name: string
@@ -34,6 +34,13 @@ export interface CachedTest {
   killed: string[]
   timedOut: string[]
   survived: string[]
+  /**
+   * Mutants the test was tried with and left without a verdict, settled by
+   * runs of whole files: missing, the test would be given them again.
+   */
+  unverified: string[]
+  /** Mutants the test failed with and could not say why, see `TestRecord.suspected`. */
+  suspected: string[]
 }
 
 export interface CachedFile {

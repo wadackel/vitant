@@ -2913,7 +2913,8 @@ function restore(
         killed,
         timedOut,
         survived: ids(test.survived),
-        unverified: [],
+        unverified: ids(test.unverified),
+        suspected: ids(test.suspected),
         at: 0,
       }
       lines.push(JSON.stringify(record))
@@ -4448,6 +4449,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (!entry) detections.set(id, (entry = { killed: new Set(), timedOut: new Set() }))
     return entry
   }
+  /** Per test, the mutants it was suspected of in a process not copied, which made leads of them, see `CachedTest.suspected`. */
+  const suspectedBy = new Map<string, Set<number>>()
   const timeoutCauses = new Map<number, string>()
   /** Per test file, what its last complete pass loaded and reached while loading. */
   const passes = new Map<string, FileRecord>()
@@ -4468,6 +4471,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         detectionsOf(record.id).timedOut.add(mutant)
         timeoutCauses.set(mutant, record.timeoutCauses?.[index] ?? 'loop')
       })
+      if (!record.copied) for (const mutant of record.suspected ?? []) suspectedBy.set(record.id, (suspectedBy.get(record.id) ?? new Set()).add(mutant))
     }
   }
   for (const sites of [...coveringSites.values(), hookSites]) {
@@ -4545,6 +4549,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
             (mutant) => !killed.has(mutant) && !timedOut.has(mutant) && !test.unverified.has(mutant),
           ),
         ),
+        unverified: toKeys([...test.unverified].filter((mutant) => !killed.has(mutant) && !timedOut.has(mutant))),
+        suspected: toKeys(suspectedBy.get(id) ?? []),
       }
     }
     const killers: Record<string, string[]> = {}

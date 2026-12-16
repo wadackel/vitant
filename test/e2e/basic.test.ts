@@ -210,6 +210,11 @@ describe('running the fixture project', () => {
     expect(statusOf('src/math.ts', 19, 'value % 2 !== 0')).toBe('Survived')
   })
 
+  it('does not take a test for one that cannot run twice because it failed the run after a mutant\'s try', () => {
+    // fixtures/basic/test/badge.desk.test.ts: one run in a copy, made after the staff's test, fails with the mutant.
+    expect(['Survived', 'Unconfirmed']).toContain(statusOf('src/badge.ts', 12, 'next - 1'))
+  })
+
   it('preserves application error-listener management during whole-file runs', () => {
     const mutants = result.mutants.filter((mutant) => mutant.file === 'src/process-listeners.ts')
     expect(mutants).toHaveLength(10)

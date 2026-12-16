@@ -114,7 +114,7 @@ describe('the test files round 1 runs', () => {
     return keysAt(text).find((key) => Number(key.split('|')[1]) === at)!
   }
   const test = (sites: string[], baseline: CachedTest['baseline'] = 'pass'): CachedTest => ({
-    name: 't', baseline, baselineMs: 1, baselineLoops: 0, nonRepeatable: false, sites, covered: [], cleanup: [], killed: [], timedOut: [], survived: [],
+    name: 't', baseline, baselineMs: 1, baselineLoops: 0, nonRepeatable: false, sites, covered: [], cleanup: [], killed: [], timedOut: [], survived: [], unverified: [], suspected: [],
   })
   const entry = (deps: string[], tests: CachedTest[], at: Record<string, string> = {}): CachedFile => ({
     deps: Object.fromEntries(deps.map((dep) => [dep, at[dep] ?? hashFile(path.join(dir, dep))])),

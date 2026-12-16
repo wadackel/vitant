@@ -4408,12 +4408,16 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           markTainted(test.id, run.mutant)
           run.attempt = 'mutant'
         } else if (failed && replayed) {
-          // Taken for a test that cannot run twice, this marked 865 tests of the
-          // benchmark scopes in a run with `--fast`, 688 of which another process
-          // saw pass twice, and the one run in a copy such a test is then given
-          // led a mutant the suite passes with (`fixtures/basic/test/badge.desk.test.ts`).
-          run.doubted = true
-          claim(`doubt.${test.id}`)
+          // Taken for a test that cannot run twice before a run with no mutant on
+          // found that in the round, this marked 865 tests of the benchmark scopes
+          // in a run with `--fast`, 688 of which another process saw pass twice,
+          // and the one run in a copy such a test is then given led a mutant the
+          // suite passes with (`fixtures/basic/test/badge.desk.test.ts`).
+          if (claimed(`once.${test.id}`)) run.nonRepeatable = true
+          else {
+            run.doubted = true
+            claim(`doubt.${test.id}`)
+          }
           run.unverified.push(run.mutant)
           // A failure after a try that ran here is the test's second run, which
           // fails whatever is on: named as a lead, it had a run of the file made
