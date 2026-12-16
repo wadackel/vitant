@@ -34,12 +34,14 @@
 // mutant, not three times. The truth is made for every mutant any report
 // holds eligible.
 //
-// `--known` names the mutants that reports of one mode are known to get
-// wrong, each with the status it is reported as, as `fixtures/basic` lists
-// the default's (docs/limits.md, known differences). A report of that mode
-// is to get exactly those wrong: one of them reported otherwise, or missing
-// from the mutants checked, fails the check as any other wrong verdict does,
-// until the list says so too. Reports of other modes are held to every mutant.
+// `--known` names the mutants that reports of one mode may get wrong, each
+// with the status it is reported as, as `fixtures/basic` lists the default's
+// (docs/limits.md, known differences). A report of that mode may get those
+// wrong with that status and no other mutant; one of them it gets right is
+// named and passes, since where no lead can be taken, as on a platform with
+// no addon or with `--no-clone`, none of them is wrong. A listed mutant the
+// truth does not hold fails, as a list to update. Reports of other modes are
+// held to every mutant.
 //
 // `--related` runs only the test files that import the mutated file
 // (`vitest related`) in place of the whole suite.
@@ -87,7 +89,7 @@ interface TruthEntry {
   note?: string
 }
 
-/** Mutants that reports of one mode are known to get wrong, see `--known`. */
+/** Mutants that reports of one mode may get wrong, see `--known`. */
 interface Known {
   /** `RunResult.mode` of the reports the list holds for. */
   mode: RunResult['mode']
@@ -583,6 +585,7 @@ function check(truth: Truth, report: RunResult, label?: string): boolean {
   const byKey = new Map(report.mutants.map((mutant) => [keyOf(describe(mutant)), mutant]))
   const tally = { agree: 0, led: 0, known: 0, explained: 0, 'not judged': 0, 'not judged that fail the suite': 0, 'not in the report': 0 }
   const wrong: string[] = []
+  const notes: string[] = []
   const listed = new Map(known !== undefined && known.mode === report.mode ? known.mutants.map((entry) => [keyOf(entry), entry]) : [])
   // Against every mutant the truth was made for, of which a share checks its own.
   const universe = new Set(truth.partition?.universe ?? truth.mutants.map(keyOf))
@@ -592,16 +595,8 @@ function check(truth: Truth, report: RunResult, label?: string): boolean {
   for (const entry of truth.mutants) {
     const mutant = byKey.get(keyOf(entry))
     const expected = listed.get(keyOf(entry))
-    if (expected) {
-      const detected = mutant?.status === 'Killed' || mutant?.status === 'Timeout' || mutant?.status === 'Led'
-      if (mutant?.status === expected.reported && detected === (entry.suite === 'pass')) tally.known++
-      else {
-        wrong.push(
-          `${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement.slice(0, 60)}: listed in ${values.known} as reported ${expected.reported}, ` +
-            `now suite ${entry.suite}, reported ${mutant?.status ?? 'nothing'}`,
-        )
-      }
-      continue
+    if (expected && mutant?.status !== expected.reported) {
+      notes.push(`${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement.slice(0, 60)}: listed in ${values.known} as reported ${expected.reported}, reported ${mutant?.status ?? 'nothing'} here`)
     }
     if (!mutant) {
       tally['not in the report']++
@@ -622,6 +617,7 @@ function check(truth: Truth, report: RunResult, label?: string): boolean {
     const detected = mutant.status === 'Killed' || mutant.status === 'Timeout' || mutant.status === 'Led'
     if (detected === (entry.suite !== 'pass')) tally[mutant.status === 'Led' ? 'led' : 'agree']++
     else if (entry.note) tally.explained++
+    else if (expected?.reported === mutant.status) tally.known++
     else {
       wrong.push(`${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement.slice(0, 60)}: suite ${entry.suite}, reported ${mutant.status}`)
       for (const { kind, file, test, by, quiet } of mutant.evidence ?? []) {
@@ -637,6 +633,7 @@ function check(truth: Truth, report: RunResult, label?: string): boolean {
         .join(', '),
   )
   for (const line of wrong) console.log(`  ${line}`)
+  for (const line of notes) console.log(`  not wrong here: ${line}`)
   return wrong.length === 0
 }
 

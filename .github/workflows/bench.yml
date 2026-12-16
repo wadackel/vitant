@@ -344,3 +344,37 @@ jobs:
           # Named as the first job of a scope is, which truth.yml's take finds without telling the two apart.
           name: bench-${{ matrix.bench.target }}-${{ matrix.bench.scope }}-ubuntu-24.04-1-${{ github.run_attempt }}
           path: bench/results/${{ matrix.bench.target }}-${{ matrix.bench.scope }}
+
+  # Each run job holds its reports to the suite mutant by mutant; the bounds a
+  # whole run's are held to, over every scope at once, only a job that sees
+  # them all can hold (bench/budget.ts). A run of some targets or of shares
+  # prints the table and fails on nothing.
+  budget:
+    needs: [plan, run, long]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name != 'schedule' && !inputs.check && inputs.flaky == '' }}
+    runs-on: ubuntu-24.04
+    # To list the run's artifacts for each job's latest attempt; this job runs none of the targets' code.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 24
+      - id: results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node bench/ci.ts artifacts 'bench-*'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ steps.results.outputs.ids }}
+          path: results
+      - name: Budget
+        shell: bash
+        env:
+          ENFORCE: ${{ inputs.only == '' && inputs.shards == '' && '--enforce' || '' }}
+        run: node bench/budget.ts results $ENFORCE | tee -a "$GITHUB_STEP_SUMMARY"

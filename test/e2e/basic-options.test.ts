@@ -33,9 +33,19 @@ describe('by default', () => {
       .map((line) => JSON.parse(line))
   }, basicRunMs)
 
-  it('leads only by tests that failed with their file to themselves, settles failures next to other runs, and runs a mutant against its nearest test file alone', () => {
-    expect(run.mode).toBe('default')
+  // Without the addon no worker is copied, so no lead is taken.
+  it.skipIf(!addonTarget())('leads only by tests that failed with their file to themselves', () => {
     expect(run.counts.Led).toBeGreaterThan(0)
+    // The test that cannot run twice is in the farther file, which is not run with the mutant: its one run in a copy leads.
+    const stamped = run.mutants.find((m) => m.file === 'src/stamp.ts' && m.replacement === 'count >= 1')!
+    expect(result.mutants[stamped.id].status).toBe('Killed')
+    expect(stamped.status).toBe('Led')
+    expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'] })
+    expect(cli.stdout).toMatch(/\d+ mutant\(s\) failed a test with its file to itself and again in a copy that had tried nothing/)
+  })
+
+  it('settles failures next to other runs, runs a mutant against its nearest test file alone, and leaves no other verdict as --strict has it', () => {
+    expect(run.mode).toBe('default')
     const runs = ({ started, lost, ...copied }: RunResult['wholeRuns']) => started + Object.values(copied).reduce((sum, count) => sum + count, 0)
     expect(runs(run.wholeRuns)).toBeLessThan(runs(result.wholeRuns))
     const kind = (status: string) => (status === 'Timeout' ? 'Killed' : status)
@@ -49,11 +59,6 @@ describe('by default', () => {
     // The delayed test leads to nothing, so its failure is made again alone as with `--strict`.
     const delayed = run.mutants.find((m) => m.file === 'src/delay.ts' && m.location.start.line === 2 && m.replacement === 'false')!
     expect(kind(delayed.status)).toBe(kind(result.mutants[delayed.id].status))
-    // The test that cannot run twice is in the farther file, which is not run with the mutant: its one run in a copy leads.
-    const stamped = run.mutants.find((m) => m.file === 'src/stamp.ts' && m.replacement === 'count >= 1')!
-    expect(result.mutants[stamped.id].status).toBe('Killed')
-    expect(stamped.status).toBe('Led')
-    expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'] })
     // What the grid's file runs as it loads its test does not try: a run of the file says, with no lead.
     const laidOut = run.mutants.filter((m) => m.file === 'src/grid.ts')
     expect(laidOut.length).toBeGreaterThan(0)
@@ -71,7 +76,6 @@ describe('by default', () => {
     const { Killed, Timeout, Led, Survived, Unconfirmed, NoCoverage } = run.counts
     const score = ((Killed + Timeout + Led) / (Killed + Timeout + Led + Survived + Unconfirmed + NoCoverage)) * 100
     expect(cli.stdout).toContain(`score ${score.toFixed(2)}%`)
-    expect(cli.stdout).toMatch(/\d+ mutant\(s\) failed a test with its file to itself and again in a copy that had tried nothing/)
   })
 
   it.skipIf(!addonTarget())('makes the trial of a lead in a copy before its test where what the file held as it loaded is over by then', () => {

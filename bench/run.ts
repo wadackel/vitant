@@ -282,8 +282,8 @@ for (const tool of vitantTools) {
   }
   reports[tool] = { counts, wholeRuns, work, quiet: quietRuns.failed + quietRuns.passed, rounds, abandonedFiles: abandonedFiles.length }
   if (tool === 'vitant-confirm4') {
-    // A limit leaves runs out and guesses nothing: a mutant is unconfirmed or as the run with `--strict` has it.
-    // A led mutant is held against the same run, by what that run has it as.
+    // A limit leaves runs out and guesses nothing: a mutant is unconfirmed or as the run with `--strict` has it,
+    // a led one detected.
     if (!fs.existsSync(strictReport)) {
       console.log(`${tool}: no report of a run with --strict to compare with`)
       continue
@@ -293,16 +293,16 @@ for (const tool of vitantTools) {
     const differing = mutants.filter((mutant) => {
       const was = full.get(keyOf(mutant))
       if (was === undefined) return false
-      const left = mutant.status === 'Unconfirmed' || mutant.status === 'Led'
+      const left = mutant.status === 'Unconfirmed'
       if (left) open[kind(was)] = (open[kind(was)] ?? 0) + 1
-      // The run without the limit leaves a mutant open too, where a test failed one run of
+      // The run with --strict leaves a mutant open too, where a test failed one run of
       // its file beside others and passed one alone; a run with the limit need not meet that
-      // failure, and only a detection there would say more than the run without it.
-      if (was === 'Unconfirmed') return mutant.status === 'Led' || kind(mutant.status) === 'detected'
+      // failure, and only a detection there would say more than the run with --strict.
+      if (was === 'Unconfirmed') return kind(mutant.status) === 'detected'
       if (left) return kind(was) !== 'detected' && was !== 'Survived'
       return kind(was) !== kind(mutant.status)
     })
-    console.log(`${tool}: led or unconfirmed, by what the run with --strict has: ${JSON.stringify(open)}; ${differing.length} mutant(s) differ otherwise`)
+    console.log(`${tool}: unconfirmed, by what the run with --strict has: ${JSON.stringify(open)}; ${differing.length} mutant(s) differ otherwise`)
     for (const mutant of differing.slice(0, 20)) {
       console.log(`  ${mutant.file}:${mutant.location.start.line}:${mutant.location.start.column} ${mutant.mutator}: ${full.get(keyOf(mutant))} with --strict, ${mutant.status} without it`)
     }

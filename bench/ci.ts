@@ -21,7 +21,7 @@ type Check = { target: string; suite: string }
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 // The suite does with a mutant what it does however the tool ran, so one truth of a fixture is checked against its
 // report with `--strict`, with `--strict --static` and with no options: three cases of it would make the same truth,
-// each mutant's suite run three times. The default's report of basic is to get exactly the mutants its list names wrong.
+// each mutant's suite run three times. The default's report of basic may get wrong only the mutants its list names.
 const strictAndDefault = ['--tool=--strict', '--also-tool=']
 const truthCases = [
   { name: 'basic', root: 'basic', shards: 8, jobs: 4, args: ['--tool=--strict', '--also-tool=--strict,--static', '--also-tool=', '--known=fixtures/basic/known-differences.json'] },
