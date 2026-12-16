@@ -478,12 +478,15 @@ describe('the head of a for statement that declares with await using', () => {
   it('runs with no mutant on and with each mutant on, in a process of its own since a crash would take this one down', () => {
     const result = mutantsOf(source, 'sample.js')
     const session = pathToFileURL(path.join(import.meta.dirname, '../src/session.ts')).href
+    const helper = pathToFileURL(path.join(import.meta.dirname, 'helpers/switch.ts')).href
+    const mutants = result.mutants.map(({ id, site }) => ({ id, site }))
     const script = `
       const { createRuntime } = await import(${JSON.stringify(session)})
+      const { turnOn } = await import(${JSON.stringify(helper)})
       const outcomes = []
       for (let active = -1; active < ${result.mutants.length}; active++) {
         const runtime = createRuntime(${result.siteCount}, ${result.mutants.length})
-        runtime.a = active
+        turnOn(runtime, ${JSON.stringify(mutants)}, active)
         runtime.l = 10_000
         const main = new Function(${JSON.stringify(RUNTIME_GLOBAL)}, ${JSON.stringify(`${result.code}; return main`)})(runtime)
         outcomes.push(await main(3).then((value) => value ?? 'undefined', () => (runtime.t ? 'endless' : 'threw')))
