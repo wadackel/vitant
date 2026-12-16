@@ -19,7 +19,6 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { types } from 'node:util'
 import vm from 'node:vm'
 import { instrument, RUNTIME_GLOBAL } from '../src/mutate/instrument.ts'
 import { createRuntime } from '../src/session.ts'
@@ -73,10 +72,7 @@ async function execute(
   hits?: (hit: Uint8Array) => void,
 ): Promise<Outcome> {
   const context = vm.createContext({ console: { log() {} } })
-  // Made inside the realm, as it is in a worker: the built-ins it remembers
-  // have to be the ones the code calls.
-  const makeRuntime = vm.runInContext(`(function (types) { return ${createRuntime.toString()} })`, context)(types)
-  const runtime = makeRuntime(sites, mutants)
+  const runtime = createRuntime(sites, mutants, vm.runInContext('globalThis', context))
   runtime.a = active
   // A mutant that makes a loop endless ends here on one side and at the time
   // limit on the other; both are left out of the comparison.
@@ -176,7 +172,16 @@ if (process.env.CONFORMANCE_LIST) {
   const out = fs.openSync(process.env.CONFORMANCE_OUT!, 'a')
   for (const file of fs.readFileSync(process.env.CONFORMANCE_LIST, 'utf8').split('\n').filter(Boolean)) {
     fs.writeSync(out, `start ${file}\n`)
-    fs.writeSync(out, `end ${file}\t${await compare(file)}\n`)
+    // Everything a test does is caught inside `compare`; what gets out is this
+    // runner's own failure, which the handlers above would otherwise end the
+    // process on without a word, as though the test had taken it down.
+    let result: string
+    try {
+      result = await compare(file)
+    } catch (error) {
+      result = `different the runner threw ${String(error).split('\n')[0]}`
+    }
+    fs.writeSync(out, `end ${file}\t${result}\n`)
   }
   process.exit(0)
 }
