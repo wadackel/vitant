@@ -177,7 +177,7 @@ describe('a project that keeps transformed modules on disk', () => {
   const cache = path.join(project, '.vitest-cache')
   const verdicts = (mutate: string[]) => {
     const report = path.join(project, 'report.json')
-    const cli = tool(['--root', project, ...mutate.flatMap((file) => ['--mutate', file]), '--report', report])
+    const cli = tool(['--root', project, '--strict', ...mutate.flatMap((file) => ['--mutate', file]), '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     return run.mutants.map((m) => `${m.file}:${m.location.start.line}:${m.location.start.column}:${m.mutator}:${m.replacement}:${m.status}`)

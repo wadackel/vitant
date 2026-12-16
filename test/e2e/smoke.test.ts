@@ -13,6 +13,7 @@ it('replays a file when a suite hook requires an earlier test', () => {
   const report = reportPath('hook-order')
   const cli = tool([
     '--root', fixture('basic'),
+    '--strict',
     '--mutate', 'src/hook-order.ts',
     '--cheap-ms', '0',
     '--max-workers', '2',
@@ -55,7 +56,7 @@ describe('runs copied after the tests before the first to reach the mutant', () 
   it.skipIf(!addonTarget())('are made, and not where an earlier test wrote a file or the tests run at once, nor in a file whose hook starts a thread', () => {
     const walk = fixture('walk')
     const report = reportPath('walk')
-    const cli = tool(['--root', walk, '--report', report])
+    const cli = tool(['--root', walk, '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const run: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     expect(run.wholeRuns['copied before a test']).toBeGreaterThan(0)

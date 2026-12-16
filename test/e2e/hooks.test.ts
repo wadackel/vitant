@@ -43,7 +43,7 @@ ${hooks}
   }
   fs.copyFileSync(path.join(root, 'fixtures/basic/src/hook-context.ts'), path.join(project, 'src/hook-context.ts'))
   fs.copyFileSync(path.join(root, 'fixtures/basic/test/hook-context.test.ts'), path.join(project, 'test/hook-context.test.ts'))
-  for (const mode of [[], ['--no-clone']]) {
+  for (const mode of [[], ['--strict', '--no-clone']]) {
     const report = owner.reportPath(`${version}-${mode.length}`)
     const cli = owner.tool(['--root', project, '--report', report, ...mode], { env: { ...process.env, VITANT_DEBUG: '1' } })
     expect(cli.status, cli.stdout + cli.stderr).toBe(0)

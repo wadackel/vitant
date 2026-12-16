@@ -253,7 +253,7 @@ const startedOnly = ['--no-clone']
 // one that had run them.
 it.skipIf(!addonTarget())('copies a process before a test it cannot run twice for each of its tries', () => {
   const report = reportPath('banner')
-  const cli = tool(['--root', fixture('basic'), '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
+  const cli = tool(['--root', fixture('basic'), '--strict', '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   const statusOf = (line: number, replacement: string) => result.mutants.find((m) => m.location.start.line === line && m.replacement === replacement)?.status
