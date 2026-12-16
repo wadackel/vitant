@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { instrument, RUNTIME_GLOBAL } from '../src/mutate/instrument.ts'
 import { createRuntime } from '../src/session.ts'
@@ -455,5 +458,40 @@ describe('whether a mutant made anything the original would not have', () => {
     expect(differed('const f = () => "a"; return f()', 'StringLiteral', '""')).toBe(1)
     expect(differed('const f = () => "a"; return 1', 'StringLiteral', '""')).toBe(0)
     expect(differed('function f(n) { if (n) { return 1 } return 2 } return f(0)', 'BlockStatement', '{}')).toBe(1)
+  })
+})
+
+describe('the head of a for statement that declares with await using', () => {
+  // A function made in the test or update of such a loop, called or not,
+  // makes the V8 of Node 24 abort the process on invalid bytecode.
+  const source = 'async function main(n) { let i = 0; for (await using resource = null; i < n; i++) {} return i }'
+
+  it('gets no function from a switch', () => {
+    const { code } = mutantsOf(source, 'sample.js')
+    const start = code.indexOf('for (')
+    const head = code.slice(start, code.indexOf(`{if(++${RUNTIME_GLOBAL}.n`, start))
+    expect(head).toContain('i <= n')
+    expect(head).not.toMatch(/=>|function/)
+  })
+
+  it('runs with no mutant on and with each mutant on, in a process of its own since a crash would take this one down', () => {
+    const result = mutantsOf(source, 'sample.js')
+    const session = pathToFileURL(path.join(import.meta.dirname, '../src/session.ts')).href
+    const script = `
+      const { createRuntime } = await import(${JSON.stringify(session)})
+      const outcomes = []
+      for (let active = -1; active < ${result.mutants.length}; active++) {
+        const runtime = createRuntime(${result.siteCount}, ${result.mutants.length})
+        runtime.a = active
+        runtime.l = 10_000
+        const main = new Function(${JSON.stringify(RUNTIME_GLOBAL)}, ${JSON.stringify(`${result.code}; return main`)})(runtime)
+        outcomes.push(await main(3).then((value) => value ?? 'undefined', () => (runtime.t ? 'endless' : 'threw')))
+      }
+      console.log(JSON.stringify(outcomes))
+    `
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 })
+    expect(run.status, run.stderr).toBe(0)
+    expect(result.mutants.map((mutant) => mutant.replacement)).toEqual(['{}', 'i <= n', 'i >= n', 'false', 'i--'])
+    expect(JSON.parse(run.stdout)).toEqual([3, 'undefined', 4, 0, 0, 'endless'])
   })
 })
