@@ -189,17 +189,19 @@ describe('test files whose runs do not stand each other, or that fail now and th
   it.skipIf(!addonTarget())('keeps a file side by side whose runs reach nothing outside them, the run made alone counted with the rest', () => {
     const project = fixture('apart')
     const report = reportPath('apart')
-    const cli = tool(['--root', project, '--static', '--report', report], { timeout: 110_000 })
-    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
-    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
-    const wholes = said(project).filter((record) => record.type === 'whole')
-    const shown = JSON.stringify(wholes.map(({ verdict, by, quiet, outward }) => ({ verdict, by, quiet, outward })))
-    expect(wholes.some((record) => record.verdict === 'timeout' && !record.quiet), shown).toBe(true)
-    expect(wholes.some((record) => record.verdict === 'passed' && record.quiet), shown).toBe(true)
-    expect(result.exclusiveFiles, shown).toEqual([])
-    expect(result.mutants.map((mutant) => `${mutant.replacement} ${mutant.status}`)).toEqual(['true Unconfirmed'])
-    // Each run says whether it reached outside, the one made alone included: one that did not left the file given away.
-    expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
+    for (const mode of [[], ['--strict']]) {
+      const cli = tool(['--root', project, '--static', ...mode, '--report', report], { timeout: 50_000 })
+      expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+      const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+      const wholes = said(project).filter((record) => record.type === 'whole')
+      const shown = JSON.stringify({ mode, wholes: wholes.map(({ verdict, by, quiet, outward }) => ({ verdict, by, quiet, outward })) })
+      expect(wholes.some((record) => record.verdict === 'timeout' && !record.quiet), shown).toBe(true)
+      expect(wholes.some((record) => record.verdict === 'passed' && record.quiet), shown).toBe(true)
+      expect(result.exclusiveFiles, shown).toEqual([])
+      expect(result.mutants.map((mutant) => `${mutant.replacement} ${mutant.status}`), shown).toEqual(['true Unconfirmed'])
+      // Each run says whether it reached outside, the one made alone included: one that did not left the file given away.
+      expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
+    }
   }, 120_000)
 })
 
