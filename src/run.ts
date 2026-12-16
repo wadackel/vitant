@@ -37,6 +37,7 @@ import {
   MUTANT_PENDING,
   MUTANT_STALLED,
   MUTANT_TIMEOUT,
+  type PlannedTest,
   type RoundPlan,
   type Runtime,
   type WholeJob,
@@ -333,6 +334,10 @@ interface TestRecord {
   pristine?: boolean
   nonRepeatable: boolean
   needsReplay: boolean
+  /** See `PlannedTest.twice`. */
+  twice?: boolean
+  /** See `PlannedTest.doubted`. */
+  doubted?: boolean
   /** Why the worker left the test before its mutants ran out. */
   stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
@@ -830,6 +835,16 @@ interface TestState {
   done: boolean
   /** Its unmutated run failed for good. */
   failed: boolean
+  /** See `PlannedTest.twice`. */
+  twice: boolean
+  /** See `PlannedTest.doubted`. */
+  doubted: boolean
+}
+
+/** What the plan says of whether the test can run twice in one process. */
+function runsTwice(test: TestState): Pick<PlannedTest, 'twice' | 'doubted'> {
+  if (test.twice) return { twice: true }
+  return test.doubted ? { doubted: true } : {}
 }
 
 /** Works out from what the workers wrote what each test still has to do. */
@@ -1121,6 +1136,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         done: false,
         failed: false,
         pristine: false,
+        twice: false,
+        doubted: false,
       }
       tests.set(record.id, test)
     }
@@ -1168,6 +1185,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       test.unverified.add(mutant)
     }
     if (record.nonRepeatable) test.done = true
+    if (record.twice) test.twice = true
+    if (record.doubted) test.doubted = true
     for (const mutant of record.unreached ?? []) test.judged.add(mutant)
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)
@@ -2163,7 +2182,8 @@ function planPhase(
   const retrying = new Set<string>()
   for (const test of status.tests.values()) if (test.retry && !test.done) retrying.add(test.file)
   for (const [id, list] of lists) {
-    const { coverage, file } = status.tests.get(id)!
+    const test = status.tests.get(id)!
+    const { coverage, file } = test
     if (retrying.has(file)) continue
     // A test that draws from `Math.random` can pass by chance with one
     // member of a group where it fails with it alone, and a round that
@@ -2174,12 +2194,12 @@ function planPhase(
     // mutants, and a kill by one comes too late to spare the others.
     const mutants = rotate(group ? interleave(list, (mutant) => group.outerOf[mutant]) : list, id)
     const chunk = chunkSize(coverage!.baselineMs) * (group?.size ?? 1)
-    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(group === undefined && grouping ? { single: true } : {}) }
+    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(group === undefined && grouping ? { single: true } : {}), ...runsTwice(test) }
     addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {
     if (!test.retry || test.done) continue
-    plan.tests[id] = { chunk: 1, baselineMs: 0, baselineLoops: 0 }
+    plan.tests[id] = { chunk: 1, baselineMs: 0, baselineLoops: 0, ...runsTwice(test) }
     addWork(test.file, 1000, 1)
   }
   plan.pristine.push(...retrying)

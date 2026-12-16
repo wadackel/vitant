@@ -42,6 +42,11 @@ describe('by default', () => {
     expect(stamped.status).toBe('Led')
     expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'] })
     expect(cli.stdout).toMatch(/\d+ mutant\(s\) failed a test with its file to itself and again in a copy that had tried nothing/)
+    // The visitor's test fails its first try and the run without it after, and runs twice all the same: it
+    // is not given the one run in a copy that, made after the staff's test, numbers a badge the staff hold.
+    const counted = run.mutants.find((m) => m.file === 'src/badge.ts' && m.replacement === 'next - 1')!
+    expect(result.mutants[counted.id].status).toBe('Survived')
+    expect(['Survived', 'Unconfirmed']).toContain(counted.status)
   })
 
   it('settles failures next to other runs, runs a mutant against its nearest test file alone, and leaves no other verdict as --strict has it', () => {
