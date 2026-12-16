@@ -59,6 +59,9 @@ on:
       flaky_only:
         description: With flaky, run only the tests whose names match this, as Vitest's -t takes it
         default: ''
+      flaky_mutants:
+        description: With flaky, also run the files with each of these mutants written into the source, as file:line:column:mutator of the scope's bench/truth entry separated by spaces (bench/flaky.ts --mutant)
+        default: ''
 
 permissions:
   contents: read
@@ -252,6 +255,7 @@ jobs:
           LIMIT: ${{ inputs.limit || '150' }}
           FLAKY: ${{ !inputs.check && inputs.flaky || '' }}
           FLAKY_ONLY: ${{ inputs.flaky_only }}
+          FLAKY_MUTANTS: ${{ inputs.flaky_mutants }}
           TARGET: ${{ matrix.bench.target }}
           SCOPE: ${{ matrix.bench.scope }}
         run: |
@@ -260,7 +264,9 @@ jobs:
             for entry in $FLAKY; do
               if [ "${entry%%:*}" = "$TARGET" ]; then files+=("${entry#*:}"); fi
             done
-            node bench/flaky.ts "$TARGET" "$SCOPE" "$RUNS" ${FLAKY_ONLY:+--only "$FLAKY_ONLY"} "${files[@]}"
+            mutants=()
+            for mutant in $FLAKY_MUTANTS; do mutants+=(--mutant "$mutant"); done
+            node bench/flaky.ts "$TARGET" "$SCOPE" "$RUNS" ${FLAKY_ONLY:+--only "$FLAKY_ONLY"} "${mutants[@]}" "${files[@]}"
             exit
           fi
           # Identical runs on two runners can differ twofold, the work in copies
