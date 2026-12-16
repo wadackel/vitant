@@ -213,7 +213,7 @@ A lead taken with the file to itself still had a worker that held what the mutan
 
 ### Grouped tries
 
-With `--fast` a try of a test may have up to four mutants on at once (`src/groups.ts`). The code of a mutant sets the top bit of its site's switch when it runs, so a try knows which of its mutants ran. The members are mutants of different outermost functions, none at a site within another's: in one function one mutant most often feeds another or decides whether it runs, and an outer mutant is spliced in as text that leaves the switches of the sites inside it out. A test's mutants are put in turns by function, so the next few of its chunk make a group.
+By default a try of a test may have up to four mutants on at once (`src/groups.ts`); with `--strict` it has one. The code of a mutant sets the top bit of its site's switch when it runs, so a try knows which of its mutants ran. The members are mutants of different outermost functions, none at a site within another's: in one function one mutant most often feeds another or decides whether it runs, and an outer mutant is spliced in as text that leaves the switches of the sites inside it out. A test's mutants are put in turns by function, so the next few of its chunk make a group.
 
 - Where the test passes, each member that ran passes it, and one that did not run is tried again alone.
 - Where it fails, the test runs again with nothing on. If that passes, the members are tried one at a time in the same process. If it fails, the worker is given up, the members go back to tries of their own, and nothing is taken from it about the test: after one mutant such a failure says the test cannot run twice or needs the tests before it, but after a group any member may have left the worker broken. Taken so, element-plus's table-column test, which runs twice, had its tries made in copies made before it, and a counter started there led `use-id`'s `idInjection.current--`, which the suite passes with (`fixtures/group/src/unfit.ts`).
@@ -225,7 +225,7 @@ Some tries are never grouped: runs of whole files, on which a Survived rests and
 
 Masking is measured with `VITANT_GROUP_AUDIT=1` ([Development workflow](development.md#performance-experiments)), which tries every member of a group that passed alone as well and writes down each that fails. Over the benchmark scopes on the Linux runners ([run](https://github.com/wadackel/vitant/actions/runs/49686228818)), 100,714 groups passed with 335,069 members that ran in them, and 333 of those members, one in a thousand, failed alone: 311 mutants, of which the suite detects 109. A run of the same commit without the audit left 2 of those undetected, both in vue `reactivity`. Before the cut, the same count was 905 failures on 645 mutants, 1.7 in a thousand of 530,547 members, and the run without the audit left 6 undetected ([run](https://github.com/wadackel/vitant/actions/runs/49361075193)).
 
-Two runs of every scope on the Linux runners, each job running `--fast` with and without groups, held against `bench/truth/`:
+Two runs of every scope on the Linux runners, each job running `--fast`, which the default is, with and without groups, held against `bench/truth/`:
 
 | | Time with groups | Wrong Survived, with and without | Wrong Killed, with and without |
 |---|---|---|---|

@@ -8,7 +8,7 @@
 // `--ab`, how many of those another run's report, made without the audit,
 // has as undetected.
 //
-//   node bench/masking.ts <artifacts> [--truth bench/truth] [--ab <artifacts>] [--tool vitant-fast] [--list]
+//   node bench/masking.ts <artifacts> [--truth bench/truth] [--ab <artifacts>] [--tool vitant] [--list]
 //
 // <artifacts> holds a bench run's artifacts as `gh run download` leaves them:
 // a directory per job, with `<tool>-records` and `<tool>.json` in it.
@@ -23,13 +23,13 @@ const { values, positionals } = parseArgs({
   options: {
     truth: { type: 'string' },
     ab: { type: 'string' },
-    tool: { type: 'string', default: 'vitant-fast' },
+    tool: { type: 'string', default: 'vitant' },
     list: { type: 'boolean', default: false },
   },
 })
 const root = positionals[0]
 if (!root) {
-  console.error('usage: node bench/masking.ts <artifacts> [--truth bench/truth] [--ab <artifacts>] [--tool vitant-fast] [--list]')
+  console.error('usage: node bench/masking.ts <artifacts> [--truth bench/truth] [--ab <artifacts>] [--tool vitant] [--list]')
   process.exit(1)
 }
 const tool = values.tool!
