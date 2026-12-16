@@ -268,6 +268,7 @@ type Said = {
   stop?: string
   attempts?: number
   rss?: number
+  replayMs?: number
   pid?: number
   survived?: number[]
   killed?: number[]
@@ -343,6 +344,24 @@ it('gives the next process the rest of a chunk a process let go for its memory h
     ...(record.survived ?? []), ...(record.killed ?? []), ...(record.timedOut ?? []), ...(record.unverified ?? []), ...(record.unreached ?? []),
   ])
   expect(tried.length, shown).toBe(new Set(tried).size)
+}, 120_000)
+
+// `replay`'s last test needs the tests before it, which fill the heap with
+// some 150 MB of objects, past what its processes are let hold with
+// `--recycle-heap-mb 64`: once a process that skipped them has failed it,
+// every process runs them before its first try, as tailwindcss's do.
+it('lets a process that ran its file up to its first try go on trying while it holds what that left it', () => {
+  const project = fixture('replay')
+  const report = reportPath('replay')
+  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  expect(result.counts).toMatchObject({ Killed: 4, Survived: 32, Pending: 0 })
+  const replayed = said(project).filter((record) => record.type === 'test' && record.name === 'spreads' && record.replayMs !== undefined)
+  const shown = JSON.stringify(replayed.map(({ stop, attempts, rss, pid }) => ({ stop, attempts, rss, pid })))
+  expect(replayed.length, shown).toBeGreaterThan(0)
+  // Held against the heap the file's load left, two of the three processes that ran the file were let go for their memory.
+  expect(replayed.filter((record) => record.stop === 'memory'), shown).toEqual([])
 }, 120_000)
 
 describe('a test file that fails outside its tests with no mutant on', () => {
