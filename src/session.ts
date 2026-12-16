@@ -525,8 +525,14 @@ const send = process._send
 if (send) {
   process._send = function (...args) {
     const sent = envelope(args[0], 0)
+    // Counted once the send has returned. Where the stack runs out the send
+    // throws before writing, and a call counted then is never answered: a
+    // copy would wait for it until its clock ran out. A send that throws
+    // after writing would have to run out of stack just past a write the pipe
+    // could not take at once.
+    const result = send.apply(this, args)
     if (sent && sent.t === 'q') unanswered.add(sent.i)
-    return send.apply(this, args)
+    return result
   }
   process.prependListener('message', (message) => {
     const answer = envelope(message, 0)

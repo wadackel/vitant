@@ -404,3 +404,33 @@ describe('copies of a file that adds and removes a listener of a signal', () => 
     ])
   }, 120_000)
 })
+
+describe('copies whose test calls the main process where the stack runs out', () => {
+  // A send that throws there has sent nothing. Counted as a call awaiting its
+  // answer, it kept each such copy waiting until its clock ran out, 588 s for
+  // each of three copies in a round of excalidraw, and its run was made again
+  // in a worker started for it.
+  it.skipIf(!addonTarget())('end with their verdicts', () => {
+    const project = fixture('overflow')
+    const report = reportPath('overflow')
+    const cli = tool(['--root', project, '--report', report])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const results = path.join(project, 'node_modules/.vitant/session/results')
+    const records = fs
+      .readdirSync(results)
+      .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; by?: string; lost?: string })
+    expect(records.filter((record) => record.type === 'plain')).toEqual([])
+    expect(records.filter((record) => record.type === 'whole' && !record.by?.startsWith('copied'))).toEqual([])
+    const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
+    expect(run.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)).toEqual([
+      '6:54 {} Killed',
+      "7:6 from !== 'canvas' Killed",
+      '7:6 true Killed',
+      '7:6 false Killed',
+      '7:15 "" Killed',
+      '8:15 "" Killed',
+    ])
+  }, 120_000)
+})
