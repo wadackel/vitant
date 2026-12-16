@@ -58,8 +58,10 @@ const sources = report(fixture, [process.execPath, path.join(root, 'src/cli.ts')
 const key = (mutant: RunResult['mutants'][number]) =>
   [mutant.file, mutant.location.start.line, mutant.location.start.column, mutant.mutator, mutant.replacement].join('|')
 const expected = new Map(sources.mutants.map((mutant) => [key(mutant), mutant.status]))
-// A mutant that fails a test and loops is Killed in one run and Timeout in another.
-const detected = (status: string | undefined) => (status === 'Killed' || status === 'Timeout' ? 'detected' : status)
+// A mutant that fails a test and loops is Killed in one run and Timeout in
+// another, and one whose lead is taken before a run of its file fails is Led
+// in one and Killed in another: which comes first follows the machine's timing.
+const detected = (status: string | undefined) => (status === 'Killed' || status === 'Timeout' || status === 'Led' ? 'detected' : status)
 const wrong = installed.mutants.filter((mutant) => detected(expected.get(key(mutant))) !== detected(mutant.status))
 const problems = [...exits, ...wrong.map((mutant) => `${key(mutant)}: ${expected.get(key(mutant))} from the sources, ${mutant.status} installed`)]
 for (const [name, run] of [['installed', installed], ['from the sources', sources]] as const) {

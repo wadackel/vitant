@@ -70,7 +70,7 @@ for (const mutant of ours.mutants) {
   matched++
   const cell = `${other.status} -> ${mutant.status}`
   matrix.set(cell, (matrix.get(cell) ?? 0) + 1)
-  const detected = (status: string) => status === 'Killed' || status === 'Timeout'
+  const detected = (status: string) => status === 'Killed' || status === 'Timeout' || status === 'Led'
   const judged = (status: string) => detected(status) || status === 'Survived'
   if (judged(other.status) && judged(mutant.status) && detected(other.status) !== detected(mutant.status)) {
     disagreements.push(
