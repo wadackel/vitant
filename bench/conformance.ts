@@ -216,7 +216,7 @@ for (let at = 0; at < files.length; ) {
     if (result.startsWith('different ')) {
       counts.different++
       differences.push(`${file}: ${result.slice(10)}`)
-      // As they come: a run over everything takes hours.
+      // As they come, so that a long run shows them before it ends.
       console.log(differences.at(-1))
     } else counts[result]++
   }
@@ -224,6 +224,7 @@ for (let at = 0; at < files.length; ) {
   if (finished < batch.length) {
     counts.crashed++
     differences.push(`${batch[finished]}: took the process down`)
+    console.log(differences.at(-1))
     finished++
   }
   at += finished
