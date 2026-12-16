@@ -771,7 +771,10 @@ let writes = 0
  * and gone for the next, where every run of the suite makes its own.
  * Nothing open is left to show for it, so the calls are counted. Through a
  * descriptor opened before, a write needs no call counted here; the
- * descriptor is left open, and that is seen.
+ * descriptor is left open, and that is seen. Counted in a worker that is
+ * not copied as well: runs of a file side by side can reach one another
+ * the same way, and the planner takes a file for one they cannot only
+ * where every run of it was counted (`slowOnly`).
  */
 function countWrites(): void {
   const session = path.resolve(sessionDir!)
@@ -801,7 +804,7 @@ function countWrites(): void {
   wrap(modules[0], 'createWriteStream', (args) => outside(args[0]))
   syncBuiltinESMExports()
 }
-if (cloner) countWrites()
+if (addon) countWrites()
 
 /** Child processes and worker threads this process has started, see `countStarts`. */
 let starts = 0
@@ -3761,8 +3764,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private spentFields(): { spent?: Record<string, number[]>; overran?: string[]; outward?: boolean; inert?: boolean } {
       return {
         ...(this.inert() ? { inert: true } : {}),
-        // Counted only where the process may be copied, see `countWrites`.
-        ...(cloner ? { outward: writes > 0 || starts > 0 } : {}),
+        // Counted wherever the addon is, as `countStarts` is: a run made with
+        // nothing else running, in a worker started for it with V8's threads,
+        // left out, made every file whose runs it settles one that other runs
+        // could reach, and tailwindcss's `canonicalize-candidates.test.ts`
+        // went one run at a time for a test only slow beside other runs.
+        ...(addon ? { outward: writes > 0 || starts > 0 } : {}),
         ...(Object.keys(this.wholeSpent).length > 0 ? { spent: this.wholeSpent } : {}),
         ...(this.wholeOverrun.length > 0 ? { overran: this.wholeOverrun } : {}),
         ...(this.wholeOutside ? { outside: true } : {}),

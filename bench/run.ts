@@ -288,10 +288,13 @@ for (const tool of vitantTools) {
     const differing = mutants.filter((mutant) => {
       const was = full.get(keyOf(mutant))
       if (was === undefined) return false
-      if (mutant.status === 'Unconfirmed' || mutant.status === 'Led') {
-        open[kind(was)] = (open[kind(was)] ?? 0) + 1
-        return kind(was) !== 'detected' && was !== 'Survived'
-      }
+      const left = mutant.status === 'Unconfirmed' || mutant.status === 'Led'
+      if (left) open[kind(was)] = (open[kind(was)] ?? 0) + 1
+      // The run without the limit leaves a mutant open too, where a test failed one run of
+      // its file beside others and passed one alone; a run with the limit need not meet that
+      // failure, and only a detection there would say more than the run without it.
+      if (was === 'Unconfirmed') return mutant.status === 'Led' || kind(mutant.status) === 'detected'
+      if (left) return kind(was) !== 'detected' && was !== 'Survived'
       return kind(was) !== kind(mutant.status)
     })
     console.log(`${tool}: ${tool === 'vitant-confirm4' ? 'unconfirmed' : 'led or unconfirmed'}, by what the run without the limit has: ${JSON.stringify(open)}; ${differing.length} mutant(s) differ otherwise`)
