@@ -353,11 +353,16 @@ describe('whole-file runs that each hold memory no other process shares', () => 
       .readdirSync(path.join(session, 'results'))
       .flatMap((name) => fs.readFileSync(path.join(session, 'results', name), 'utf8').split('\n'))
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; verdict?: string; by?: string; bytes?: number; need?: number })
+      .map((line) => JSON.parse(line) as { type: string; verdict?: string; by?: string; bytes?: number; need?: number; mode?: string; baseline?: string; rss?: number })
     expect(records.filter((record) => record.type === 'whole' && record.verdict === 'timeout' && record.by?.startsWith('copied'))).toHaveLength(1)
     const most = 100 * 1024 * 1024
     expect(records.filter((record) => record.type === 'held').length).toBeGreaterThan(0)
-    expect(records.filter((record) => (record.type === 'held' && record.bytes! >= most) || (record.type === 'room' && record.need! >= most))).toEqual([])
+    // A wait for room asks for no less than what a worker of the file held at
+    // the end of its test with no mutant on, 172 to 400 MB on macOS, and a
+    // runner short of memory waits for that as it should: only a need above
+    // it comes from what copies held.
+    const own = Math.max(...records.filter((record) => record.type === 'test' && record.mode === 'probe' && record.baseline === 'pass').map((record) => record.rss!))
+    expect(records.filter((record) => (record.type === 'held' && record.bytes! >= most) || (record.type === 'room' && record.need! >= most && record.need! > own))).toEqual([])
     const kept = fs.readdirSync(path.join(session, 'held')).map((name) => Number(fs.readFileSync(path.join(session, 'held', name), 'utf8')))
     expect(kept.filter((bytes) => bytes >= most)).toEqual([])
     expect(statuses(JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult)).toEqual([
