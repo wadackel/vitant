@@ -7,6 +7,15 @@
 export const GROUPED = -3
 
 /**
+ * How many mutants a try may have on at once with `--fast`. Counted over the
+ * benchmark scopes' records, eight would save 7% more processor time than
+ * four, and in the tests of 100 ms or more, which take most of it, a group of
+ * four that passed had run 2.6 to 2.8 of its members: more of them would add
+ * members that do not run, and more members for one to mask.
+ */
+export const GROUP_SIZE = 4
+
+/**
  * Where each site stands, from `writeMutants`: per site, its outermost
  * function, and the nearest site with mutants that encloses it, -1 for none.
  */

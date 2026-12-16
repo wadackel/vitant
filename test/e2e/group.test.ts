@@ -20,13 +20,16 @@ interface Written {
   groups?: number
   nonRepeatable?: boolean
   needsReplay?: boolean
+  mode?: string
+  stop?: string
+  at?: number
 }
 
-function run(name: string, group: string): { result: RunResult; records: Written[] } {
+function run(name: string, args: string[], project = fixture('group')): { result: RunResult; records: Written[] } {
   const report = reportPath(name)
-  const cli = tool(['--root', fixture('group'), '--fast', '--timeout-ms', '500', '--report', report], { env: { ...process.env, VITANT_TRY_GROUP: group } })
+  const cli = tool(['--root', project, ...args, '--report', report], { timeout: 280_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
-  const dir = path.join(fixture('group'), 'node_modules/.vitant/session/results')
+  const dir = path.join(project, 'node_modules/.vitant/session/results')
   const records = fs.readdirSync(dir).flatMap((file) => fs.readFileSync(path.join(dir, file), 'utf8').split('\n')).filter(Boolean).map((line) => JSON.parse(line) as Written)
   return { result: JSON.parse(fs.readFileSync(report, 'utf8')), records }
 }
@@ -36,8 +39,8 @@ function run(name: string, group: string): { result: RunResult; records: Written
 // runs out of Vitest's time makes it a suspect. With several on it is no
 // one's: each is tried alone, and only what one does alone counts.
 it('blames no member of a group its process died with, was stopped with or ran out of time with, and tries each alone', () => {
-  const alone = run('alone', '1')
-  const grouped = run('grouped', '4')
+  const exact = run('exact', ['--timeout-ms', '500'])
+  const grouped = run('grouped', ['--fast', '--timeout-ms', '500'])
   const mutant = (file: string, line: number, replacement: string) =>
     grouped.result.mutants.find((m) => m.file === file && m.location.start.line === line && m.replacement === replacement)!.id
   const kills = mutant('src/die.ts', 4, 'true')
@@ -55,11 +58,12 @@ it('blames no member of a group its process died with, was stopped with or ran o
   expect(grouped.records.some((record) => record.type === 'stall' && record.mutant === GROUPED && !record.cold)).toBe(true)
   const named = (records: Written[]) =>
     new Set(records.flatMap((record) => (record.type === 'died' || (record.type === 'stall' && !record.whole && !record.cold) ? [record.mutant!] : [])).filter((id) => id >= 0))
-  expect([...named(grouped.records)].sort()).toEqual([...named(alone.records)].sort())
-  expect([...named(alone.records)].sort()).toEqual([kills, hangs].sort())
+  expect([...named(grouped.records)].sort()).toEqual([...named(exact.records)].sort())
+  expect([...named(exact.records)].sort()).toEqual([kills, hangs].sort())
 
-  const kind = (status: string) => (status === 'Timeout' || status === 'Led' ? 'Killed' : status)
-  expect(grouped.result.mutants.map((m) => `${m.id} ${kind(m.status)}`)).toEqual(alone.result.mutants.map((m) => `${m.id} ${kind(m.status)}`))
+  // Without `--fast` a detection rests on a run of the whole file, and a survivor on every file.
+  const kind = (status: string) => (status === 'Timeout' || status === 'Led' ? 'Killed' : status === 'Unconfirmed' ? 'Survived' : status)
+  expect(grouped.result.mutants.map((m) => `${m.id} ${kind(m.status)}`)).toEqual(exact.result.mutants.map((m) => `${m.id} ${kind(m.status)}`))
   expect(grouped.result.mutants[kills].status).toBe('Killed')
   expect(grouped.result.mutants[hangs].status).toBe('Timeout')
   expect(kind(grouped.result.mutants[slows].status)).toBe('Killed')
@@ -70,7 +74,7 @@ it('blames no member of a group its process died with, was stopped with or ran o
 // member may have left the worker broken, as each mutant of `close` leaves
 // `unfit.test.ts`'s count, and that test runs twice as it is.
 it('takes nothing about the test from a failure after a group, and tries the members alone', () => {
-  const { result, records } = run('unfit', '4')
+  const { result, records } = run('unfit', ['--fast', '--timeout-ms', '500'])
   const closes = result.mutants.filter((m) => m.file === 'src/unfit.ts' && m.location.start.line <= 9 && m.status !== 'Static').map((m) => m.id)
   expect(closes.length).toBeGreaterThan(0)
   const tries = records.filter((record) => record.type === 'test' && record.file?.endsWith('unfit.test.ts') && (record.groups ?? 0) > 0)
@@ -79,4 +83,21 @@ it('takes nothing about the test from a failure after a group, and tries the mem
   const unfit = records.filter((record) => record.type === 'ungroup' && record.why === 'unfit').flatMap((record) => record.mutants!)
   expect(closes.some((id) => unfit.includes(id)), JSON.stringify(unfit)).toBe(true)
   for (const id of closes) expect(['Killed', 'Led']).toContain(result.mutants[id].status)
+}, 300_000)
+
+// `handback`'s test file holds more before any try than its processes are let
+// hold, as `relay`'s does, and its tries are grouped: a process let go for its
+// memory has passed over mutants of its chunk for a group, and drawn others
+// after them, which a chunk resumed from the last drawn left for another round.
+it('gives the next process every mutant a grouping process let go for its memory left untried', () => {
+  const { result, records } = run('handback', ['--fast', '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000'], fixture('handback'))
+  expect(result.counts.Pending).toBe(0)
+  const ends = records.filter((record) => record.type === 'round').map((record) => record.at!)
+  const roundOf = (at: number) => ends.filter((end) => end < at).length + 1
+  const planned = records.filter((record) => record.type === 'test' && record.mode === 'planned')
+  const shown = JSON.stringify(planned.map(({ stop, groups, at }) => ({ stop, groups, round: roundOf(at!) })))
+  const stopped = planned.filter((record) => record.stop === 'memory' && (record.groups ?? 0) > 0)
+  expect(stopped.length, shown).toBeGreaterThan(0)
+  const last = Math.max(...stopped.map((record) => roundOf(record.at!)))
+  expect(planned.filter((record) => roundOf(record.at!) > last).length, shown).toBe(0)
 }, 300_000)

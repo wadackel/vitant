@@ -47,7 +47,7 @@ import {
   sessionPaths,
 } from './session.ts'
 import { sweep } from './runtime/turns.ts'
-import { groupable, interleave, readTrying } from './groups.ts'
+import { GROUP_SIZE, groupable, interleave, readTrying } from './groups.ts'
 
 export type MutantStatus =
   | 'Killed'
@@ -755,7 +755,7 @@ export type SessionRecord = (
    * failed. None of them is taken to have done it, see `src/groups.ts`.
    */
   | { type: 'ungroup'; mutants: number[]; why: 'died' | 'overran' | 'unfit' }
-  /** With `VITANT_TRY_GROUP_AUDIT=all`, a mutant the test passed with in a group failed it alone. */
+  /** With `VITANT_GROUP_AUDIT=1`, a mutant the test passed with in a group failed it alone. */
   | { type: 'masked'; file: string; test: string; mutant: number; how: 'lead' | 'overran' | 'broken' }
   /**
    * A process that ran the file's tests to copy itself before one of them
@@ -2990,18 +2990,6 @@ async function withTempDir<T>(dir: string | undefined, make: () => T): Promise<A
   }
 }
 
-/**
- * With `--fast`, how many mutants a try may have on at once: `VITANT_TRY_GROUP`,
- * 4 where it is not set. A setting for measuring, see `src/groups.ts`.
- */
-function tryGroupSize(options: RunOptions): number {
-  if (!options.fast) return 1
-  const given = process.env.VITANT_TRY_GROUP
-  const size = given === undefined || given === '' ? 4 : Number(given)
-  if (!Number.isInteger(size) || size < 1) throw new Error(`VITANT_TRY_GROUP is to be a whole number of at least 1, not ${given}`)
-  return size
-}
-
 function writeSession(
   dir: string,
   generated: Generated,
@@ -3028,8 +3016,8 @@ function writeSession(
     loopFactor: options.loopFactor,
     loopSlack: options.loopSlack,
     mainPid: process.pid,
-    tryGroup: tryGroupSize(options),
-    groupAudit: options.fast && process.env.VITANT_TRY_GROUP_AUDIT === 'all',
+    tryGroup: options.fast ? GROUP_SIZE : 1,
+    groupAudit: options.fast && process.env.VITANT_GROUP_AUDIT === '1',
   }
   writeMutants(dir, generated, config)
   fs.writeFileSync(paths.preload, channelWatch)
