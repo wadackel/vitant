@@ -28,6 +28,7 @@ import {
   MUTANT_PENDING,
   MUTANT_STALLED,
   MUTANT_TIMEOUT,
+  REACHED,
   type PlannedTest,
   type RoundPlan,
   type WholeJob,
@@ -36,6 +37,7 @@ import {
   sessionPaths,
 } from '../session.ts'
 import { spent as spentIn, untaken as untakenIn } from './claims.ts'
+import { fits, groupable, GROUPED, interleave, readTree, tryingWords } from '../groups.ts'
 import { countDraws, draws } from './draws.ts'
 import { memoryExceeded as heldTooMuch } from './memory.ts'
 import { giveUp, meet, take } from './turns.ts'
@@ -162,8 +164,20 @@ interface TestRun {
   /** Planned tests are claimed a chunk of `queue` at a time. */
   planned?: PlannedTest
   chunkIndex: number
-  /** Mutant of the current `mutant` attempt, or the one a `control` attempt is checking. */
+  /** Mutant of the current `mutant` attempt, or the one a `control` attempt is checking; `GROUPED` for a group. */
   mutant: number
+  /** The mutants of the current `mutant` attempt, or those a `control` attempt is checking, where they are several. */
+  group?: number[]
+  /** Mutants to try one at a time before any more are taken: members of a group that failed, or that the group did not reach. */
+  alone: number[]
+  /** Mutants passed over while a group was made, taken first next time. */
+  held: number[]
+  /** With `groupAudit`, members of groups that passed, which are tried alone as well. */
+  audited: Set<number>
+  /** Tries made with several mutants on, of those the ones that passed, and the members that ran in those. */
+  groups: number
+  groupsPassed: number
+  membersPassed: number
   /** Whether the mutant being checked tripped a time limit rather than an assertion. */
   mutantTimedOut: boolean
   /** Which limit the last attempt tripped, for the report. */
@@ -318,6 +332,10 @@ const siteMutants = new Uint32Array(
   config.siteCount + 1,
 )
 const runtime: Runtime = globalBinding(config.runtimeGlobal, () => createRuntime(config.siteCount, config.mutantCount)).value
+const tree = readTree(new Int32Array(new Uint8Array(fs.readFileSync(paths.tree)).buffer), config.siteCount)
+/** Per mutant, its site. */
+const mutantSite = new Int32Array(config.mutantCount)
+for (let site = 0; site < config.siteCount; site++) mutantSite.fill(site, siteMutants[site], siteMutants[site + 1])
 
 const tracked = fs.readFileSync(paths.tracked)
 
@@ -371,28 +389,28 @@ function markTainted(testId: string, mutant: number): void {
 }
 
 let tryingFd: number | undefined
-const tryingMutant = new Int32Array(1)
 /**
- * Leaves word of the mutant a test is about to run with, or -1 for none. A
- * process the mutant takes down says nothing afterwards, and this is how
- * the main process learns which one it was.
+ * Leaves word of the mutant a test is about to run with, -1 for none, or
+ * of the mutants of a group. A process the mutant takes down says nothing
+ * afterwards, and this is how the main process learns which one it was.
  */
-function trying(mutant: number): void {
-  if (tryingFd === undefined && mutant === -1) return
+function trying(on: number | readonly number[] | Int32Array): void {
+  if (tryingFd === undefined && on === -1) return
   tryingFd ??= fs.openSync(path.join(paths.trying, String(process.pid)), 'w')
-  tryingMutant[0] = mutant
-  fs.writeSync(tryingFd, new Uint8Array(tryingMutant.buffer), 0, 4, 0)
+  const words = on instanceof Int32Array ? on : tryingWords(on)
+  fs.writeSync(tryingFd, new Uint8Array(words.buffer, words.byteOffset, words.byteLength), 0, words.byteLength, 0)
 }
 
 /** In a process's word of the mutant it tries: it was stopped where that says nothing of a mutant, see `cold` in the watchdog. */
 const STOPPED_COLD = -2
 
-/** The mutant the process with this id had on for a test when it last said, -1 for none. */
-function triedBy(pid: number): number {
+/** What the process with this id had on for a test when it last said, see `trying`: -1 for none. */
+function triedBy(pid: number): Int32Array {
   try {
-    return new Int32Array(new Uint8Array(fs.readFileSync(path.join(paths.trying, String(pid)))).buffer)[0] ?? -1
+    const words = new Int32Array(new Uint8Array(fs.readFileSync(path.join(paths.trying, String(pid)))).buffer)
+    return words.length > 0 ? words : Int32Array.of(-1)
   } catch {
-    return -1
+    return Int32Array.of(-1)
   }
 }
 
@@ -916,6 +934,57 @@ type CopiedBy = 'copied before load' | 'copied while loading' | 'copied after lo
 /** In `runtime.a`: no mutant is on, and none is to be probed for either. */
 const NO_MUTANT = 0x7fffffff
 
+/** The sites whose switch is on, with the mutant each has on. */
+const lit: { site: number; mutant: number }[] = []
+/** Of the mutants last turned on, those whose code ran while they were. */
+let ran = new Set<number>()
+
+/**
+ * Turns these mutants on, each at its site, and every other off. `a` is
+ * `runtime.a`: negative where the probes are to watch the run.
+ */
+function turn(a: number, mutants: readonly number[] = a >= 0 && a !== NO_MUTANT ? [a] : []): void {
+  for (const { site, mutant } of lit) {
+    if ((runtime.q[site] & REACHED) !== 0) ran.add(mutant)
+    runtime.q[site] = 0
+  }
+  lit.length = 0
+  runtime.a = a
+  if (mutants.length === 0) return
+  ran = new Set()
+  for (const mutant of mutants) {
+    const site = mutantSite[mutant]
+    runtime.q[site] = mutant - siteMutants[site] + 1
+    lit.push({ site, mutant })
+  }
+}
+
+/** Whether the mutant's code ran while it was last on. */
+function ranWith(mutant: number): boolean {
+  return ran.has(mutant) || lit.some((on) => on.mutant === mutant && (runtime.q[on.site] & REACHED) !== 0)
+}
+
+/** Mutants a try may not have on beside others in this round, see `RoundPlan.solo`. */
+let solo = new Set<number>()
+const soloMark = (mutant: number): string => path.join(paths.claims, `solo.${mutant}`)
+
+/**
+ * The members of a group go back to be tried one at a time, in this round
+ * and the next: what happened with them on was no one member's doing, and
+ * as a group they would meet it again.
+ */
+function ungroup(mutants: readonly number[], why: 'overran' | 'unfit'): void {
+  emit({ type: 'ungroup', mutants, why })
+  for (const mutant of mutants) {
+    solo.add(mutant)
+    try {
+      fs.closeSync(fs.openSync(soloMark(mutant), 'w'))
+    } catch {
+      // The next round has it from the record.
+    }
+  }
+}
+
 /**
  * Held open from the start, so that it is among the descriptors a process
  * had before it loaded the file, which are what a copy may share.
@@ -1365,6 +1434,7 @@ function loadRound(): void {
   unprobedTests = new Set(plan?.unprobed)
   replayFiles = new Set([...(plan?.replay ?? []), ...Object.keys(plan?.probe ?? {})])
   probed = new Set(Object.values(plan?.probe ?? {}).flat())
+  solo = new Set(plan?.solo)
 }
 
 /**
@@ -1727,6 +1797,12 @@ function newRun(mode: TestRun['mode']): TestRun {
     sliceEnd: 0,
     chunkIndex: -1,
     mutant: -1,
+    alone: [],
+    held: [],
+    audited: new Set(),
+    groups: 0,
+    groupsPassed: 0,
+    membersPassed: 0,
     mutantTimedOut: false,
     startedAt: preciseNow(),
     startedCpu: cpuMs(),
@@ -2095,7 +2171,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // marked as one, immich `utils` went to started workers for good and
           // each one's stop for its memory took a round, a fifth of the run.
           const tried = triedBy(pid)
-          if (tried === -1) emit({ type: 'unhanded', file })
+          if (tried[0] === -1) emit({ type: 'unhanded', file })
           // However it ended, it may have done so in the middle of a message
           // to the main process, and no message of this process after that
           // would be read as one. The channel goes with this process, and the
@@ -2187,7 +2263,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (ended === 0 || ended === RECYCLED) cloner!.exit(0)
         if (ended === RELOAD) cloner!.exit(RECYCLED)
         const tried = triedBy(pid)
-        if (tried !== -1) trying(tried)
+        if (tried[0] !== -1) trying(tried)
         process.kill(process.pid, 'SIGKILL')
       }
     }
@@ -2305,7 +2381,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           if (this.waiting.length > 0) await this.standStill()
           // Loaded for its tries alone, the file is probed as it loads, as by a process that tries without copying itself:
           // what the probes find there is what the main process learns of the mutants whose code runs while it loads.
-          if (this.forRuns) runtime.a = NO_MUTANT
+          if (this.forRuns) turn(NO_MUTANT)
           // Node opens its end of the standard streams when they are first
           // used. A file that logs while it loads would look as if it had
           // opened a pipe; these exist in every copy either way.
@@ -2783,7 +2859,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // The process this one was copied from is told what it would have been told by the last copy.
         if (ended === 0 || ended === RECYCLED || ended === RELOAD) cloner!.exit(ended)
         const tried = triedBy(pid)
-        if (tried !== -1) trying(tried)
+        if (tried[0] !== -1) trying(tried)
         process.kill(process.pid, 'SIGKILL')
       }
       thaw()
@@ -2902,7 +2978,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeOutside = false
       this.wholeStartedAt = preciseNow()
       // A mutant that is only to be on for one test comes on at that test.
-      runtime.a = job.control || job.trial !== undefined ? NO_MUTANT : job.mutant
+      turn(job.control || job.trial !== undefined ? NO_MUTANT : job.mutant)
       runtime.d = 0
       // A module the file has not loaded yet makes the value as it loads, with the mutant on.
       if (!beforeLoad) for (const site of job.again ?? []) for (const remake of runtime.e[site] ?? []) remake()
@@ -3057,7 +3133,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (ahead.length > 0 || (!copied && plan && !plan.wholeOnly.includes(this.wholeFile!))) this.retakeRoom()
         if (this.hostsTries && ahead.length === 0 && !copied && !shares) await this.handTries()
         thaw()
-        runtime.a = -1
+        turn(-1)
         if (ahead.length > 0) {
           this.walk(ahead)
           return super.onCollected?.(files)
@@ -3300,7 +3376,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * had queued a million callbacks, which fast-check's tries ran for hours.
      */
     private async letTurn(run: TestRun): Promise<void> {
-      runtime.a = -1
+      turn(-1)
       heartbeat()
       // Whether the try was a cold first one stays as the try set it: a stop
       // here may be the rest of what that try loaded.
@@ -3337,7 +3413,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     /** The try that has just ended, of this test or of any, when it had a mutant on and is not settled, see `letTurn`. */
     private mutantTry(test?: TaskLike): TestRun | undefined {
       const run = this.active && (test === undefined || this.active.test === test) ? this.active.run : undefined
-      return run && !run.settled && run.mutant >= 0 && (run.attempt === 'mutant' || run.attempt === 'control') ? run : undefined
+      return run && !run.settled && (run.mutant >= 0 || run.group !== undefined) && (run.attempt === 'mutant' || run.attempt === 'control') ? run : undefined
     }
 
     /**
@@ -3366,7 +3442,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (this.whole.trial === test.id && this.whole.mutant >= 0) {
           runtime.n = 0
           runtime.t = false
-          runtime.a = this.whole.mutant
+          turn(this.whole.mutant)
           runtime.d = 0
           // A loop ends at the count of the try whose lead this checks, and a
           // stretch without a pause at its limit: held to the file's, yaml's
@@ -3402,7 +3478,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.attempts = 1
           run.startedAt = preciseNow()
           run.drawsBefore = draws()
-          if (run.unprobed) runtime.a = NO_MUTANT
+          if (run.unprobed) turn(NO_MUTANT)
           this.limitUnmutated(test)
           return super.onBeforeTryTask?.(test, options)
         }
@@ -3412,9 +3488,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
 
       if (run.attempt === 'mutant') {
-        const next = this.nextMutant(run)
-        run.mutant = next
-        const exhausted = next === -1
+        const next = this.nextTry(run)
+        run.group = next.length > 1 ? next : undefined
+        run.mutant = next.length > 1 ? GROUPED : (next[0] ?? -1)
+        const exhausted = next.length === 0
         if (!exhausted && heldAtFirstTry?.pid !== process.pid) heldAtFirstTry = { pid: process.pid, heap: process.memoryUsage().heapUsed, rss: process.memoryUsage.rss() }
         const recycle =
           this.tainted || (!exhausted && run.attempts > 0 && run.attempts % 8 === 0 && memoryExceeded())
@@ -3426,9 +3503,13 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           const copiable = this.tainted && plan ? plan.copiedTries.indexOf(test.file.filepath) : -1
           if (copiable !== -1) claim(`stopped.${copiable}`)
           if (recycle && !exhausted && run.mode === 'planned') {
-            // Hands the rest of the chunk back, from the mutant just drawn, so
-            // another worker still running this file can pick it up this round.
-            handBack(test.id, run.chunkIndex, run.next - 1)
+            // Hands the rest of the chunk back, from the first mutant not tried,
+            // so another worker still running this file can pick it up this
+            // round. With groups that may lie before the one just drawn: a
+            // member passed over for a group, or one waiting to be tried alone.
+            const start = run.chunkIndex * run.planned!.chunk
+            const untried = [...next, ...run.held, ...run.alone].map((mutant) => run.queue.indexOf(mutant, start)).filter((at) => at !== -1)
+            handBack(test.id, run.chunkIndex, Math.min(run.next, ...untried))
             run.next = run.sliceEnd
           }
           this.finishActive()
@@ -3464,7 +3545,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         run.startedAt = preciseNow()
         run.drawsBefore = draws()
         run.reached = undefined
-        runtime.a = NO_MUTANT
+        turn(NO_MUTANT)
         this.limitUnmutated(test)
       }
       // The run without the mutant that follows a failure with it can meet
@@ -3475,7 +3556,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (run.attempt === 'control') {
         // What the probes see here is thrown away, and with them on the
         // test ran out of its time.
-        if (run.unprobed) runtime.a = NO_MUTANT
+        if (run.unprobed) turn(NO_MUTANT)
+        if (run.group) trying(run.group)
         heartbeat()
         beatMutant[0] = run.mutant
         beatMutant[1] = 0
@@ -3493,30 +3575,86 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // may take before it calls it a timeout.
         limitStretch(limitMs(run))
         runtime.l = run.baselineLoops * config.loopFactor + config.loopSlack
-        runtime.r = 0
-        trying(run.mutant)
-        runtime.a = run.mutant
+        trying(run.group ?? run.mutant)
+        turn(run.group ? NO_MUTANT : run.mutant, run.group)
+        if (run.group) run.groups++
         this.attempted = true
       }
       return result
     }
 
-    /** The next pending mutant this worker may try for the test, or -1. */
-    private nextMutant(run: TestRun): number {
-      if (run.nonRepeatable || run.needsReplay || run.baselineRetry) return -1
+    /**
+     * The pending mutants this worker is to try next for the test: one, or
+     * with `tryGroup` a group of up to that many, or none.
+     */
+    private nextTry(run: TestRun): number[] {
+      if (run.nonRepeatable || run.needsReplay || run.baselineRetry) return []
       // Checked per mutant: one test with many slow mutants would otherwise
       // keep its worker for as long as they take.
-      if (!plan && this.trialMs + preciseNow() - run.startedAt - run.baselineMs > TRIAL_BUDGET_MS) return -1
+      if (!plan && this.trialMs + preciseNow() - run.startedAt - run.baselineMs > TRIAL_BUDGET_MS) return []
+      const testId = this.active!.test.id
+      const open = (mutant: number) => readState(mutant) === MUTANT_PENDING && !fs.existsSync(taintedMark(testId, mutant))
+      while (run.alone.length > 0) {
+        const mutant = run.alone.shift()!
+        if (open(mutant)) return [mutant]
+      }
+      const first = this.nextMutant(run, open, true)
+      if (first === -1) return []
+      if (!this.groups(run) || this.solo(first)) return [first]
+      // Of the next few in the queue, those that fit: the queue is in turns
+      // by function, see `interleave`, and the rest wait for the next group.
+      const group = [first]
+      const sites = [mutantSite[first]]
+      const passed: number[] = []
+      for (let looked = 0; group.length < config.tryGroup && looked < config.tryGroup * 4; looked++) {
+        const next = this.nextMutant(run, open, false)
+        if (next === -1) break
+        if (!this.solo(next) && fits(tree, mutantSite[next], sites)) {
+          group.push(next)
+          sites.push(mutantSite[next])
+        } else passed.push(next)
+      }
+      run.held.unshift(...passed)
+      return group
+    }
+
+    /**
+     * The next pending mutant of the test's queue, those passed over for a
+     * group first, or -1; with `more`, from the test's next chunk once this
+     * one is through.
+     */
+    private nextMutant(run: TestRun, open: (mutant: number) => boolean, more: boolean): number {
+      while (run.held.length > 0) {
+        const mutant = run.held.shift()!
+        if (open(mutant)) return mutant
+      }
       for (;;) {
         while (run.next < run.sliceEnd) {
           const candidate = run.queue[run.next++]
-          if (readState(candidate) === MUTANT_PENDING && !fs.existsSync(taintedMark(this.active!.test.id, candidate))) return candidate
+          if (open(candidate)) return candidate
         }
-        if (run.mode !== 'planned') return -1
+        if (!more || run.mode !== 'planned') return -1
         const index = claimChunk(this.active!.test.id, run.planned!, run.chunkIndex + 1)
         if (index === -1) return -1
         this.enterChunk(this.active!.test.id, run, index)
       }
+    }
+
+    /**
+     * Whether the test's tries may have several mutants on: not in a round
+     * that settles failures, whose mutants are there for failing, nor for a
+     * test that draws from `Math.random`, which can pass by chance with a
+     * member on where it fails with it alone, nor for one `groupable` leaves
+     * out. A planned test has that from the plan.
+     */
+    private groups(run: TestRun): boolean {
+      if (config.tryGroup <= 1 || plan?.settling === true || run.drew === true) return false
+      return run.planned ? run.planned.single !== true : groupable({ sites: run.sites.length, loops: run.baselineLoops })
+    }
+
+    /** Whether the mutant is to be tried alone, see `ungroup`. */
+    private solo(mutant: number): boolean {
+      return solo.has(mutant) || fs.existsSync(soloMark(mutant))
     }
 
     async runTask(test: TaskLike): Promise<void> {
@@ -3623,7 +3761,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     // shared state.
     onTaskFinished(test: TaskLike): unknown {
       if (this.whole || this.walking) return super.onTaskFinished?.(test)
-      runtime.a = -1
+      turn(-1)
       limitStretch(0)
       // What only the cleanup hooks reach is not something a mutant run of
       // the test could reach either.
@@ -3681,7 +3819,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // error, as in a test trying a mutant, and not Vitest's limit.
         const failed = test.result?.state === 'fail' || runtime.t
         if (test.id === this.whole.trial) {
-          runtime.a = NO_MUTANT
+          turn(NO_MUTANT)
           const mutant = this.whole.mutant
           const overran = failed && !runtime.t && /^Test timed out in \d+ms/.test(firstError(test) ?? '')
           this.trialRanOut = runtime.t || overran
@@ -3913,7 +4051,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
             }
           }
         }
-        runtime.a = -1
+        turn(-1)
         limitStretch(0)
         wallDeadline[0] = 0
         wallDeadline[1] = 0
@@ -4023,7 +4161,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * by earlier repeats, a filled cache for one, and a fresh worker decides.
      */
     private passed(test: TaskLike, run: TestRun): void {
-      if (runtime.r !== 0) run.survived.push(run.mutant)
+      if (ranWith(run.mutant)) run.survived.push(run.mutant)
       // What reaches the code may be something the skipped tests before this
       // one left behind, a listener for one. Replaying them is cheaper than a
       // fresh worker per mutant.
@@ -4031,9 +4169,74 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       else run.unreached.push(run.mutant)
     }
 
+    /**
+     * After a try with a group on. A pass is each member's that ran, and a
+     * member that did not is tried alone, as one that ran is with
+     * `groupAudit`. A failure is checked as one mutant's is, without the
+     * group, and the members are then tried one at a time: every lead rests
+     * on a try of one. A try that ran out of Vitest's time spends the test's
+     * signal in this process, as one of a single mutant does, and says
+     * nothing of any member.
+     */
+    private settleGroup(run: TestRun, failed: boolean, error: string | undefined): void {
+      const group = run.group!
+      if (failed && /^Test timed out in \d+ms/.test(error ?? '') && !runtime.t) {
+        this.tainted = true
+        ungroup(group, 'overran')
+        run.group = undefined
+        run.mutant = -1
+      } else if (failed || runtime.t) {
+        run.attempt = 'control'
+      } else {
+        if (run.attempts > 1) run.repeated = true
+        run.groupsPassed++
+        for (const mutant of group) {
+          if (!ranWith(mutant)) {
+            run.alone.push(mutant)
+            continue
+          }
+          run.membersPassed++
+          if (config.groupAudit) {
+            run.audited.add(mutant)
+            run.alone.push(mutant)
+          } else run.survived.push(mutant)
+        }
+        run.group = undefined
+        run.mutant = -1
+      }
+    }
+
+    /**
+     * After the run without the mutants that follows a group's failure. No
+     * member is suspected, tainted or led by it: where the test passes, they
+     * are tried here one at a time. Where it fails, the worker is given up and
+     * they go back to be tried one at a time. That failure says nothing of
+     * the test either: after one mutant it is taken to say the test cannot
+     * run twice or needs the tests before it, but any member may have left
+     * the worker broken, and element-plus's table-column test, which runs
+     * twice, went to copies made before it, where a counter started there
+     * failed it with a mutant the suite passes with.
+     */
+    private checkGroup(run: TestRun, failed: boolean): void {
+      const group = run.group!
+      run.group = undefined
+      run.mutant = -1
+      run.attempt = 'mutant'
+      if (failed || runtime.t) this.tainted = true
+      if (!failed) run.repeated = true
+      if (this.tainted) ungroup(group, 'unfit')
+      else run.alone.push(...group)
+    }
+
+    /** With `groupAudit`, a member of a group that passed the test has failed it alone. */
+    private masked(test: TaskLike, run: TestRun, how: 'lead' | 'overran' | 'broken'): void {
+      if (!run.audited.delete(run.mutant)) return
+      emit({ type: 'masked', file: test.file.filepath, test: test.id, mutant: run.mutant, how })
+    }
+
     /** Records the outcome of the attempt that just ended and decides what the next one is. */
     private settle(test: TaskLike, run: TestRun): void {
-      runtime.a = -1
+      turn(-1)
       trying(-1)
       limitStretch(0)
       run.settled = true
@@ -4106,10 +4309,16 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // and trying on would make that one more time for every such
           // mutant. In svelte that was 50 copies one after another on a file
           // of 2,700 tests, twenty seconds each.
-          if (!measuring && !succeeding && run.baselineMs < config.cheapMs) run.queue = run.covered
+          if (!measuring && !succeeding && run.baselineMs < config.cheapMs) {
+            run.queue = this.groups(run) ? interleave(run.covered, (mutant) => tree.outer[mutantSite[mutant]]) : run.covered
+          }
           run.sliceEnd = run.queue.length
         }
         run.attempt = 'mutant'
+      } else if (run.attempt === 'mutant' && run.group) {
+        this.settleGroup(run, failed, error)
+      } else if (run.attempt === 'control' && run.group) {
+        this.checkGroup(run, failed)
       } else if (run.attempt === 'mutant') {
         // A tripped limit counts even if the test swallowed the error.
         // Vitest fails a test that took longer than its timeout even if it
@@ -4125,6 +4334,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.unverified.push(run.mutant)
           run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
+          this.masked(test, run, 'overran')
         } else if (failed || runtime.t) {
           // A failure only proves something if the test still passes without
           // the mutant, so the verdict waits for a control run.
@@ -4143,6 +4353,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // fails every one of them.
         const broken = failed || runtime.t
         if (broken) this.tainted = true
+        this.masked(test, run, failed ? 'broken' : 'lead')
         if (failed && run.repeated) {
           // The test did pass again in this worker before, so the mutant
           // broke something rather than the test being unable to re-run.
@@ -4209,7 +4420,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       const { test, run } = this.active
       this.active = undefined
       if (!plan && run.attempts > 1) this.trialMs += preciseNow() - run.startedAt - run.baselineMs
-      runtime.a = -1
+      turn(-1)
       limitStretch(0)
       // Vitest 3 leaves the test for good in that case, without the hooks that
       // follow an attempt and without the tests after it in its suite.
@@ -4217,7 +4428,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (cut) {
         this.tainted = true
         this.dropped = true
-        run.unverified.push(run.mutant)
+        if (run.group) ungroup(run.group, 'unfit')
+        else run.unverified.push(run.mutant)
       }
       // A test that skips itself part-way through its unmutated run may get
       // further with a mutant on; what it had reached by then is left to
@@ -4263,6 +4475,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         suspected: run.suspected,
         unreached: run.unreached,
         unverified: run.unverified,
+        ...(run.groups > 0 ? { groups: run.groups, groupsPassed: run.groupsPassed, membersPassed: run.membersPassed } : {}),
       })
     }
   }

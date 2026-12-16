@@ -4,6 +4,7 @@ import { watchedBindings } from '../src/mutate/bindings.ts'
 import { instrument, RUNTIME_GLOBAL } from '../src/mutate/instrument.ts'
 import { placeReads, reexports, type WatchedModule } from '../src/mutate/reads.ts'
 import { createRuntime } from '../src/session.ts'
+import { turnOn } from './helpers/switch.ts'
 
 const watched = (source: string) => [...watchedBindings(parseSync('m.ts', source).program).keys()]
 
@@ -219,7 +220,7 @@ describe('making a binding again once the module has loaded', () => {
     const sites = result.siteCount + result.readSites
     const load = (active: number) => {
       const runtime = createRuntime(sites, 1000)
-      runtime.a = active
+      turnOn(runtime, result.mutants, active)
       const main = new Function(RUNTIME_GLOBAL, `${result.code}; return main`)(runtime) as () => string
       return { runtime, main }
     }
@@ -227,7 +228,7 @@ describe('making a binding again once the module has loaded', () => {
     expect(remade.length).toBeGreaterThan(5)
     for (const mutant of remade) {
       const later = load(-1)
-      later.runtime.a = mutant.id
+      turnOn(later.runtime, result.mutants, mutant.id)
       for (const site of mutant.again!) for (const remake of later.runtime.e[site]) remake()
       expect(later.main(), `${mutant.mutator} -> ${mutant.replacement}`).toBe(load(mutant.id).main())
     }
@@ -237,7 +238,7 @@ describe('making a binding again once the module has loaded', () => {
     const result = instrument('const A = "a"\nfunction main() { return A }', 'm.js', { siteBase: 0, mutantBase: 0 })!
     const runtime = createRuntime(result.siteCount + result.readSites, 1000)
     const mains = [0, 1].map(() => new Function(RUNTIME_GLOBAL, `${result.code}; return main`)(runtime) as () => string)
-    runtime.a = result.mutants[0].id
+    turnOn(runtime, result.mutants, result.mutants[0].id)
     for (const remake of runtime.e[result.mutants[0].again![0]]) remake()
     expect(mains.map((main) => main())).toEqual(['', ''])
   })

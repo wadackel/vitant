@@ -21,6 +21,12 @@ export interface Generated {
   mutants: (Mutant & { file: string })[]
   /** Id of the first mutant of each site, plus one trailing total. */
   siteMutants: Uint32Array
+  /**
+   * Per site, its outermost function, numbered over every file, and then
+   * per site the nearest site with mutants around it, -1 for none; -1 and
+   * -1 for a read site. See `SiteTree`.
+   */
+  siteTree: Int32Array
   /** Sites that record reads of a watched binding; they have no mutants. */
   readSites: Set<number>
   /** Per mutant, 1 when the unmutated run records whether it changes a value. */
@@ -93,6 +99,10 @@ export function generate(options: GenerateOptions): Generated {
   const firstMutants: number[] = []
   const skipped: SkippedFile[] = []
   const readSites = new Set<number>()
+  const outer: number[] = []
+  const parent: number[] = []
+  /** The number the code of the next file that is in no function takes, see `InstrumentResult.tree`. */
+  let functions = 0
   let unplaced = 0
 
   const sources = new Map<string, string>()
@@ -136,6 +146,11 @@ export function generate(options: GenerateOptions): Generated {
     }
     unplaced += result.unplaced
     if (result.mutants.length === 0) continue
+    for (const [index, local] of result.tree.outer.entries()) {
+      outer.push(functions + local)
+      parent.push(result.tree.parent[index])
+    }
+    functions += result.tree.outer.reduce((most, local) => Math.max(most, local), 0) + 1
     let site = -1
     for (const mutant of result.mutants) {
       if (mutant.site !== site) {
@@ -147,6 +162,8 @@ export function generate(options: GenerateOptions): Generated {
     for (let index = 0; index < result.readSites; index++) {
       readSites.add(firstMutants.length)
       firstMutants.push(mutants.length)
+      outer.push(-1)
+      parent.push(-1)
     }
     files.set(file, { file, source, code: result.code, mutants: result.mutants, bindings: result.bindings, exports: result.exports, checked: result.checked })
   }
@@ -156,6 +173,7 @@ export function generate(options: GenerateOptions): Generated {
     files,
     mutants,
     siteMutants: Uint32Array.from(firstMutants),
+    siteTree: Int32Array.from([...outer, ...parent]),
     readSites,
     tracked: Uint8Array.from(mutants, (mutant) => Number(mutant.tracked)),
     unplaced,

@@ -28,7 +28,7 @@ import { changedLines } from '../src/changed.ts'
 import { defaultExclude } from '../src/mutate/generate.ts'
 import { projectDir, targets, toolWorkers } from './targets.ts'
 import { assertStrykerRestored, prepareStrykerSandbox } from './sandbox.ts'
-import { runLimited, toolCheckout, vitantArgs, vitantTools } from './tools.ts'
+import { armEnv, runLimited, toolCheckout, vitantArgs, vitantTools } from './tools.ts'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -75,7 +75,7 @@ function time(tool: string, command: string, args: string[]): Timing {
     const startedAt = performance.now()
     const log = fs.openSync(path.join(outDir, `${tool}.log`), 'w')
     const limitMs = values.limit && tool !== 'stryker' ? Math.max(Number(values.limit), targets[targetName].limit ?? 0) * 60_000 : undefined
-    const result = runLimited({ command, args, dir, target: targets[targetName], log, limitMs, hang: path.join(outDir, `${tool}.hang.txt`) })
+    const result = runLimited({ command, args, dir, target: targets[targetName], log, limitMs, hang: path.join(outDir, `${tool}.hang.txt`), env: armEnv(tool) })
     fs.closeSync(log)
     if (tool === 'stryker') assertStrykerRestored(dir)
     // The next run writes over both, and the records kept after the last run
@@ -152,6 +152,7 @@ function writeSummary(running?: { tool: string; run: number; of: number; started
     commit: targets[targetName].commit,
     machine,
     timings: { ...previous.timings, ...Object.fromEntries(timings.map((t) => [t.tool, t])) },
+    ...(process.env.VITANT_ARM_ENV ? { armEnv: process.env.VITANT_ARM_ENV } : {}),
     reports: { ...previous.reports, ...reports },
     ...(skipped ? { notRun: { ...previous.notRun, stryker: skipped } } : {}),
     running,

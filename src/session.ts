@@ -11,6 +11,9 @@ export const MUTANT_TIMEOUT = 2
 /** A worker was killed for blocking its event loop under the mutant; a fresh run decides. */
 export const MUTANT_STALLED = 3
 
+/** The bit of `Runtime.q` a site's switch sets once the mutant on there runs; the bits below it say which mutant, from 1. */
+export const REACHED = 0x8000
+
 /**
  * How many copies of one kind, made for runs of one test file, may end by a
  * signal without a verdict before no more such copies are made for the file
@@ -45,6 +48,10 @@ export interface SessionConfig {
   loopSlack: number
   /** The process that started the workers; a worker ends once it is gone. */
   mainPid: number
+  /** How many mutants a try may turn on at once, see `src/groups.ts`; 1 for one. */
+  tryGroup: number
+  /** Every member of a group that passed is tried alone as well, and a failure there is written down as masked. */
+  groupAudit: boolean
   dangerouslyIgnoreUnhandledErrors?: boolean
 }
 
@@ -110,6 +117,8 @@ export interface RoundPlan {
   together?: string[]
   /** Test files that one worker has to itself in the round, as every file has in the first. */
   sole: string[]
+  /** Mutants that are tried one at a time: a group they were in was stopped, died, or left its worker unfit, see `src/groups.ts`. */
+  solo: number[]
   /**
    * Test files whose worker hands them to a copy of itself and stays as it
    * started. A file with a run to make in a worker started for it is none:
@@ -281,12 +290,23 @@ export interface PlannedTest {
   chunk: number
   baselineMs: number
   baselineLoops: number
+  /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
+  single?: boolean
 }
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */
 export interface Runtime {
-  /** Active mutant id, or -1. */
+  /**
+   * Negative while the probes are to watch the run, as in a test's run with
+   * no mutant on; any other value turns them off. Which mutants are on is `q`'s.
+   */
   a: number
+  /**
+   * Per site with mutants, 0 for none of them on, `i + 1` for its `i`-th,
+   * and bit 15 set by the switch once that mutant's code runs. Several sites
+   * can have one on at once, see `src/groups.ts`.
+   */
+  q: Uint16Array
   /** One byte per site, set when the site's original code is evaluated. */
   h: Uint8Array
   /** One byte per mutant, set when a probe saw the mutant would have changed a value. */
@@ -329,8 +349,6 @@ export interface Runtime {
    * `WholeJob.loading`.
    */
   m?: (first: number, end: number) => void
-  /** Set when the active mutant's code runs. */
-  r: number
   /**
    * Set when the active mutant's code made something the original would not
    * have, or may have: see `NodeMutation.differ`. A run with it unset ran
@@ -454,6 +472,7 @@ export function createRuntime(siteCount: number, mutantCount: number, realm: typ
   const { Object, Set, Math, Number, Array, Reflect } = realm
   const runtime: Runtime = {
     a: -1,
+    q: new Uint16Array(siteCount),
     h: new Uint8Array(siteCount),
     i: new Uint8Array(mutantCount),
     b: new Int32Array(siteCount),
@@ -464,7 +483,6 @@ export function createRuntime(siteCount: number, mutantCount: number, realm: typ
     B: Object,
     g: realm,
     s: null,
-    r: 0,
     d: 0,
     N: Set.prototype.has.bind(
       new Set<unknown>([
@@ -588,6 +606,8 @@ export function sessionPaths(dir: string) {
     sites: path.join(dir, 'sites.bin'),
     /** One byte per mutant, 1 when the unmutated run can tell whether it changes a value. */
     tracked: path.join(dir, 'tracked.bin'),
+    /** Int32 per site, its outermost function, and then per site the nearest site with mutants around it, see `SiteTree`. */
+    tree: path.join(dir, 'tree.bin'),
     /** One byte per mutant, written by whichever worker decides its fate. */
     state: path.join(dir, 'state.bin'),
     /** The `RoundPlan` of the current round; absent in the first. */
@@ -595,7 +615,7 @@ export function sessionPaths(dir: string) {
     results: path.join(dir, 'results'),
     /** One empty file per test, or chunk of a test's mutants, a worker took on in the current round. */
     claims: path.join(dir, 'claims'),
-    /** One file per worker, named by its process id: an Int32, the mutant it has on for a test, or -1. */
+    /** One file per worker, named by its process id: Int32s, the mutant it has on for a test, -1, or a group, see `tryingWords`. */
     trying: path.join(dir, 'trying'),
     /** One directory per test file a whole-file run of which is under way and must be the only one, see `WholeJob.exclusive`. */
     locks: path.join(dir, 'locks'),

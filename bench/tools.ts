@@ -13,6 +13,23 @@ export function toolCheckout(tool: string): string | undefined {
   return tool === 'vitant-base' || tool === 'vitant-no-clone-base' || tool === 'vitant-base-fast' ? process.env.VITANT_BASE : path.dirname(import.meta.dirname)
 }
 
+/**
+ * `VITANT_ARM_ENV`, variables as `NAME=value` separated by spaces, for the
+ * runs of this tool's own checkout and not of `VITANT_BASE`'s: settings a
+ * branch reads to measure something the commit it is held against has no
+ * notion of.
+ */
+export function armEnv(tool: string, given = process.env.VITANT_ARM_ENV ?? ''): Record<string, string> {
+  if (tool === 'stryker' || toolCheckout(tool) === process.env.VITANT_BASE) return {}
+  const env: Record<string, string> = {}
+  for (const pair of given.split(/\s+/).filter(Boolean)) {
+    const at = pair.indexOf('=')
+    if (at <= 0) throw new Error(`VITANT_ARM_ENV: ${pair} is not NAME=value`)
+    env[pair.slice(0, at)] = pair.slice(at + 1)
+  }
+  return env
+}
+
 /** The arguments to Node for a run of `tool` over the project in `dir`. */
 export function vitantArgs(tool: string, { checkout, dir, report, target, workers, shard, changed, mutate = [], incremental = false }: {
   checkout: string
@@ -43,7 +60,7 @@ export function vitantArgs(tool: string, { checkout, dir, report, target, worker
  * output to the open file `log`. `limitMs` ends a run that goes on for that
  * long, having first written down what its processes were doing to `hang`.
  */
-export function runLimited({ command, args, dir, target, log, limitMs, hang }: {
+export function runLimited({ command, args, dir, target, log, limitMs, hang, env = {} }: {
   command: string
   args: string[]
   dir: string
@@ -51,6 +68,8 @@ export function runLimited({ command, args, dir, target, log, limitMs, hang }: {
   log: number
   limitMs?: number
   hang: string
+  /** Variables set for this run alone, over the target's. */
+  env?: Record<string, string>
 }) {
   // A run that never ends says nothing of why once the job's own limit has
   // ended it: the processes are looked at while they are still there, by a
@@ -64,7 +83,7 @@ export function runLimited({ command, args, dir, target, log, limitMs, hang }: {
     timeout: limitMs === undefined ? undefined : limitMs + 120_000,
     killSignal: 'SIGKILL',
     // The log then says what each round was made of.
-    env: { ...targetEnv(target, { dir }), VITANT_DEBUG: '1' },
+    env: { ...targetEnv(target, { dir }), VITANT_DEBUG: '1', ...env },
   })
   if (watcher?.pid) {
     try {
