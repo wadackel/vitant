@@ -342,7 +342,10 @@ describe('whole-file runs that each hold memory no other process shares', () => 
   }, 120_000)
 
   // With `step--` the loop of `hoard.ts` keeps 192 MB until the copy's run
-  // of the file times out; other runs hold next to nothing.
+  // of the file times out; other runs hold next to nothing. A process that
+  // waits for room says what it waited for, which is no less than a worker
+  // held at the end of a test with no mutant on: 172 to 343 MB on the macOS
+  // x64 runners.
   it.skipIf(!addonTarget())('do not count what a copy held in a run that timed out toward the room the file needs', () => {
     const project = fixture('hoard')
     const report = reportPath('hoard')
@@ -353,11 +356,12 @@ describe('whole-file runs that each hold memory no other process shares', () => 
       .readdirSync(path.join(session, 'results'))
       .flatMap((name) => fs.readFileSync(path.join(session, 'results', name), 'utf8').split('\n'))
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; verdict?: string; by?: string; bytes?: number; need?: number })
+      .map((line) => JSON.parse(line) as { type: string; mode?: string; rss?: number; verdict?: string; by?: string; bytes?: number; need?: number })
     expect(records.filter((record) => record.type === 'whole' && record.verdict === 'timeout' && record.by?.startsWith('copied'))).toHaveLength(1)
     const most = 100 * 1024 * 1024
+    const worker = Math.max(0, ...records.filter((record) => record.type === 'test' && record.mode === 'probe').map((record) => record.rss ?? 0))
     expect(records.filter((record) => record.type === 'held').length).toBeGreaterThan(0)
-    expect(records.filter((record) => (record.type === 'held' && record.bytes! >= most) || (record.type === 'room' && record.need! >= most))).toEqual([])
+    expect(records.filter((record) => (record.type === 'held' && record.bytes! >= most) || (record.type === 'room' && record.need! >= most && record.need! > worker))).toEqual([])
     const kept = fs.readdirSync(path.join(session, 'held')).map((name) => Number(fs.readFileSync(path.join(session, 'held', name), 'utf8')))
     expect(kept.filter((bytes) => bytes >= most)).toEqual([])
     expect(statuses(JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult)).toEqual([
