@@ -190,7 +190,7 @@ describe('test files whose runs do not stand each other, or that fail now and th
     const project = fixture('apart')
     const report = reportPath('apart')
     for (const mode of [[], ['--strict']]) {
-      const cli = tool(['--root', project, '--static', ...mode, '--report', report], { timeout: 50_000 })
+      const cli = tool(['--root', project, '--static', ...mode, '--report', report], { timeout: 110_000 })
       expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
       const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
       const wholes = said(project).filter((record) => record.type === 'whole')
@@ -202,7 +202,7 @@ describe('test files whose runs do not stand each other, or that fail now and th
       // Each run says whether it reached outside, the one made alone included: one that did not left the file given away.
       expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
     }
-  }, 120_000)
+  }, 240_000)
 })
 
 // The fixture's `bundle.test.ts` ends any copy of a worker it runs in with

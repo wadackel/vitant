@@ -47,6 +47,11 @@ function run(name: string, args: string[], project = fixture('group')): { result
 it('blames no member of a group its process died with, was stopped with or ran out of time with, and tries each alone', () => {
   const exact = run('exact', ['--strict', '--timeout-ms', '500'])
   const grouped = run('grouped', ['--timeout-ms', '500'])
+  // With `--strict` no try has more than one mutant on.
+  const groupedTries = (records: Written[]) =>
+    records.filter((record) => (record.type === 'test' && (record.groups ?? 0) > 0) || record.type === 'ungroup' || record.mutant === GROUPED)
+  expect(groupedTries(exact.records)).toEqual([])
+  expect(groupedTries(grouped.records).length).toBeGreaterThan(0)
   const mutant = (file: string, line: number, replacement: string) =>
     grouped.result.mutants.find((m) => m.file === file && m.location.start.line === line && m.replacement === replacement)!.id
   const kills = mutant('src/die.ts', 4, 'true')
