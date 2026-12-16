@@ -77,7 +77,7 @@ it.each(versions)('keeps the hooks and assertions of each try to that try with %
     fs.copyFileSync(path.join(root, `fixtures/basic/test/${name}.test.ts`), path.join(project, `test/${name}.test.ts`))
   }
   const report = owner.reportPath(`tries-${version}`)
-  const cli = owner.tool(['--root', project, '--report', report])
+  const cli = owner.tool(['--root', project, '--strict', '--report', report])
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.vitestVersion).toBe(JSON.parse(fs.readFileSync(path.join(vitestPath, 'package.json'), 'utf8')).version)
@@ -113,7 +113,7 @@ it.each(versions)('puts the mutants into the projects written inline in the root
     fs.copyFileSync(path.join(root, `fixtures/basic/test/${name}.test.ts`), path.join(project, `test/${name}.test.ts`))
   }
   const report = owner.reportPath(`inline-${version}`)
-  const cli = owner.tool(['--root', project, '--report', report])
+  const cli = owner.tool(['--root', project, '--strict', '--report', report])
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.vitestVersion).toBe(JSON.parse(fs.readFileSync(path.join(vitestPath, 'package.json'), 'utf8')).version)
@@ -140,7 +140,7 @@ it.each(versions)('leaves a snapshot file of an inline project as it was, with %
   fs.writeFileSync(path.join(project, 'vitest.config.ts'), `import { defineConfig } from 'vitest/config'\n\nexport default defineConfig({ test: { ${inline} } })\n`)
   for (const file of ['src/copies.ts', 'test/copies.test.ts', snap]) fs.copyFileSync(path.join(root, 'fixtures/basic', file), path.join(project, file))
   const report = owner.reportPath(`snapshot-${version}`)
-  const cli = owner.tool(['--root', project, '--mutate', 'src/copies.ts', '--report', report], { timeout: 100_000 })
+  const cli = owner.tool(['--root', project, '--strict', '--mutate', 'src/copies.ts', '--report', report], { timeout: 100_000 })
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.vitestVersion).toBe(JSON.parse(fs.readFileSync(path.join(vitestPath, 'package.json'), 'utf8')).version)

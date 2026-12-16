@@ -4,6 +4,8 @@ What StrykerJS and vitant take on the same files of real projects at pinned comm
 
 The benchmark runs StrykerJS 10 and this tool over the same files of projects at pinned commits, and checks the verdicts against ground truth: each mutant put into the source for real and the plain suite run on the test files that reach it.
 
+The times and counts on this page were taken before the default took leads and stopped at the test file nearest to a mutant, but for [Unconfirmed mutants the suite detects](#unconfirmed-mutants-the-suite-detects): what they call this tool with no options is `--strict` but for its runs alone on the machine, and where they name `--fast`, that is the default. They are to be made again with the default.
+
 | Target | Vitest | Tests |
 |---|---|---|
 | [excalidraw](https://github.com/excalidraw/excalidraw) | 3.0.6 | jsdom, 141 files, a large application imported by most of them |
@@ -792,11 +794,74 @@ Copies pay on Linux as they do on macOS, except where the tests are heavy: in ex
 
 The first run of this workflow, with a third more workers than cores, reported one or two mutants of hono as killed that the suite passes with: tests that wait on the clock failed twice in a row on the overloaded runner. See [Limits](limits.md), tests that fail now and then.
 
+## Unconfirmed mutants the suite detects
+
+By default a mutant that has passed the test file nearest to it is not run against the farther files that reach it, and is reported as Unconfirmed, counted as survived in the score ([Limits](limits.md)). This is how many of those the suite detects, scope by scope, from bench run [49736098046](https://github.com/wadackel/vitant/actions/runs/49736098046) of 16 December 2026 on four-core Ubuntu 24.04 runners: its `vitant-base-fast` reports, `--fast` at [eb76655](https://github.com/wadackel/vitant/commit/eb76655), which the default is. Each report is held to the stored ground truth: judged are the mutants with an entry and a verdict, NoCoverage and Static left out, and the 93 entries with a note, whose verdicts differ from the suite's for the reasons the notes give, are not counted as detected by the suite. No mutant was reported as Survived, Killed, Timeout or Led against the suite. The table is to be made again from the benchmark's full run of the default.
+
+| Scope | Judged | Left undetected | Unconfirmed | Of those, the suite detects | Share of those left undetected |
+|---|---|---|---|---|---|
+| actual `server` | 268 | 168 | 74 | 18 | 10.7% |
+| coder `agents` | 2,327 | 395 | 58 | 0 | 0.0% |
+| comfyui `stores` | 853 | 220 | 42 | 7 | 3.2% |
+| commitlint `lint` | 195 | 41 | 0 | 0 | 0.0% |
+| cspell `distance` | 241 | 78 | 14 | 0 | 0.0% |
+| date-fns `dates` | 234 | 62 | 20 | 0 | 0.0% |
+| effect `data` | 213 | 146 | 62 | 0 | 0.0% |
+| element-plus `hooks` | 957 | 291 | 201 | 12 | 4.1% |
+| element-plus `table` | 1,487 | 1,280 | 240 | 0 | 0.0% |
+| es-toolkit `array` | 688 | 38 | 25 | 1 | 2.6% |
+| es-toolkit `pr` | 93 | 9 | 2 | 0 | 0.0% |
+| excalidraw `pr` | 52 | 8 | 4 | 0 | 0.0% |
+| fast-check `check` | 476 | 150 | 88 | 0 | 0.0% |
+| formbricks `utils` | 510 | 373 | 104 | 0 | 0.0% |
+| freelens `utils` | 325 | 72 | 53 | 1 | 1.4% |
+| h3 `utils` | 869 | 668 | 261 | 0 | 0.0% |
+| happy-dom `selectors` | 510 | 306 | 126 | 0 | 0.0% |
+| headlamp `api` | 584 | 154 | 68 | 5 | 3.2% |
+| homepage `utils` | 671 | 401 | 45 | 2 | 0.5% |
+| hono `router` | 739 | 57 | 21 | 0 | 0.0% |
+| hono `utils` | 354 | 287 | 140 | 0 | 0.0% |
+| i18next `translation` | 293 | 132 | 38 | 0 | 0.0% |
+| immer `all` | 1,287 | 190 | 100 | 2 | 1.1% |
+| immich `services` | 227 | 148 | 1 | 0 | 0.0% |
+| immich `utils` | 562 | 471 | 139 | 0 | 0.0% |
+| jotai `vanilla` | 1,026 | 216 | 95 | 0 | 0.0% |
+| koel `composables` | 844 | 576 | 305 | 0 | 0.0% |
+| lint-staged `lib` | 531 | 308 | 206 | 1 | 0.3% |
+| lobehub `topic` | 455 | 252 | 96 | 0 | 0.0% |
+| mikro-orm `core` | 528 | 217 | 175 | 2 | 0.9% |
+| n8n `proxy` | 1,160 | 302 | 103 | 0 | 0.0% |
+| pacer `timing` | 531 | 143 | 24 | 0 | 0.0% |
+| pinia `pinia` | 541 | 132 | 56 | 0 | 0.0% |
+| promptfoo `assertions` | 448 | 239 | 28 | 0 | 0.0% |
+| query `core` | 490 | 427 | 202 | 1 | 0.2% |
+| renovate `util` | 469 | 53 | 37 | 0 | 0.0% |
+| roo-code `utils` | 194 | 150 | 38 | 0 | 0.0% |
+| secretlint `messages` | 96 | 14 | 0 | 0 | 0.0% |
+| sentry `utils` | 583 | 303 | 135 | 0 | 0.0% |
+| shiki `transformers` | 871 | 184 | 99 | 2 | 1.1% |
+| shopify `node` | 536 | 339 | 7 | 0 | 0.0% |
+| solid `reactive` | 1,428 | 403 | 0 | 0 | 0.0% |
+| sveltekit `server` | 650 | 341 | 50 | 0 | 0.0% |
+| tailwindcss `parsers` | 748 | 83 | 45 | 4 | 4.8% |
+| ufo `all` | 747 | 65 | 9 | 0 | 0.0% |
+| umami `lib` | 1,350 | 1,297 | 251 | 4 | 0.3% |
+| valibot `schemas` | 3,053 | 165 | 33 | 0 | 0.0% |
+| vercel-ai-edge `edge` | 677 | 339 | 229 | 0 | 0.0% |
+| vercel-ai `node` | 676 | 339 | 229 | 0 | 0.0% |
+| vue `reactivity` | 1,567 | 185 | 185 | 4 | 2.2% |
+| xstate `core` | 1,085 | 137 | 114 | 1 | 0.7% |
+| yaml `lexer` | 436 | 108 | 59 | 0 | 0.0% |
+| zod `core` | 936 | 683 | 480 | 4 | 0.6% |
+| zustand `all` | 511 | 76 | 18 | 0 | 0.0% |
+| All 54 | 38,182 | 14,221 | 5,234 | 71 | 0.50% |
+
+
 ## Checking the verdicts
 
 `bench/truth.ts` writes each mutant of a report into the source, in parentheses where it stands for an expression and only where that parses to the same tree around it, runs Vitest, and compares. Inside an optional chain that goes on past the mutant it writes the text bare: `(a?.b.c)()` calls undefined where `a?.b.c()` stops at `a`, and one survivor of umami was taken for failing the suite until that was seen. Of the 190 entries stored before then that lie inside such a chain, none came out otherwise written bare. The template of a tagged template goes in bare as well: in parentheses the tag becomes a call, ```sql(``)``` for ``sql`...` ``, or at the start of a statement, with the semicolon, a statement of its own. lobehub's queries are the first scope with such mutants; none of the 293 entries with a template for their text stored before then is the template of a tagged template. A mutant counts as agreeing when the suite fails or hangs and the report says Killed or Timeout, or the suite passes and the report says anything else. Three things are checked with it:
 
-- **The fixture projects, on every platform in full CI.** `pnpm test:truth` runs the suites with each eligible mutant written into the source: basic in default and static modes, then stuck, clash and walk, and nest in default and static modes. Full CI runs on all seven environments for platform-sensitive or unclassified changes and on scheduled/manual full runs; standard CI uses the two representative environments for these detailed checks (see [Development workflow](development.md)). The first time the check ran it found two defects no assertion had been written for: mutants in code that only cleanup hooks reach were reported as not covered, and a mutant that ended the process left every mutant of its test file pending. Two reviews then named traps the fixture did not have, and the check confirmed six of them as defects, each now a fixture: code only `afterAll` or the teardown of a shared fixture reaches (reported as static), tests with `retry` or `repeats` and tests that skip themselves (not covered), a loop that a mutant makes long but not endless (timeout), a loop in `beforeAll` counted against the tests' share (timeout), and a file that never finishes loading with a mutant, where the tool itself did not end.
+- **The fixture projects, on every platform in full CI.** `pnpm test:truth` runs the suites with each eligible mutant written into the source: basic with `--strict`, with `--strict --static` and with no options against one truth, the run with no options expected to get wrong exactly the mutants `fixtures/basic/known-differences.json` names, then stuck, clash, walk and unforkable with `--strict` and with no options, and nest as basic. The reports made with `--strict` must agree on every mutant they judge, and those made with no options must have no wrong Killed, Timeout, Led or Survived. Full CI runs on all seven environments for platform-sensitive or unclassified changes and on scheduled/manual full runs; standard CI uses the two representative environments for these detailed checks (see [Development workflow](development.md)). The first time the check ran it found two defects no assertion had been written for: mutants in code that only cleanup hooks reach were reported as not covered, and a mutant that ended the process left every mutant of its test file pending. Two reviews then named traps the fixture did not have, and the check confirmed six of them as defects, each now a fixture: code only `afterAll` or the teardown of a shared fixture reaches (reported as static), tests with `retry` or `repeats` and tests that skip themselves (not covered), a loop that a mutant makes long but not endless (timeout), a loop in `beforeAll` counted against the tests' share (timeout), and a file that never finishes loading with a mutant, where the tool itself did not end.
 - **The benchmark scopes, in CI.** `bench/truth/` holds what the suites gave for 44,982 mutants of 65 scopes, and `bench/run.ts` fails when a report disagrees with it; `.github/workflows/bench.yml` runs that on Linux and macOS runners. A detection whose runs of whole files only timed out rests on a limit of the tool's, not on a failure: of the 1,296 that the Linux run of every target ([run](https://github.com/wadackel/vitant/actions/runs/45106948090)) reported in scopes with stored entries, each has one, and with each the suite fails (461) or runs out of its limit (835). 446 of those entries, in 17 scopes, were made for these mutants with the related test files, which in the five scopes whose other entries were made with the test files that reach each mutant include those files. es-toolkit `pr`, which had no stored entries, had one more. 34 `bench.yml` runs from 22 to 28 November ran on macOS ([first](https://github.com/wadackel/vitant/actions/runs/45010119499), [last](https://github.com/wadackel/vitant/actions/runs/46188966533)), 32 of them leaving reports. Each of the 55 scopes the workflow lists has a finished macOS report among them, one with no mutant left pending. The newest is from 26 to 28 November for 35 scopes, and from 25 November ([45521662246](https://github.com/wadackel/vitant/actions/runs/45521662246), [45521665652](https://github.com/wadackel/vitant/actions/runs/45521665652)) for the other 20: commitlint, cspell, date-fns, effect, both element-plus scopes, happy-dom, i18next, lint-staged, mikro-orm, pacer, query, Secretlint, shiki, SvelteKit, tailwindcss, valibot, both vercel/ai scopes and zod. Not counted as finished: one excalidraw `pr` report cut with 24 of its 99 mutants pending, and artifacts without a report: headlamp `api` (5) and immich `services` (2) in runs that failed, zod (1) in a run that was cancelled, and excalidraw `pr` (1) in a probe run that kept other files. The reports held 34 more such detections without an entry, in 10 scopes, 22 of them in the newest finished macOS report of their scope, 19 in those of the 35 scopes whose newest is from 26 to 28 November. Each was written into the source and run with the related test files on an Apple M6 Mac, and with each the suite fails (7) or runs out of its limit (27), fails/limit: es-toolkit `pr` 0/1, fast-check `check` 1/6, h3 `utils` 2/2, hono `utils` 0/2, jotai `vanilla` 0/1, promptfoo `assertions` 0/1, query `core` 1/4, roo-code `utils` 0/1, sentry `utils` 1/1, yaml `lexer` 2/8. For es-toolkit `pr`, whose mutants are all in one file, the entries cover every one of its 93. The macOS reports of the run of [every target at b8398d2](#every-target-at-b8398d2), with those of the seven `bench.yml` runs on macOS between it and the last above, held 21 more such detections without an entry, in 5 scopes, 19 of them in that run, where 1,350 of the 73,779 detections of its 56 finished reports (52 of the table's run, actual's of its own, and the second runs of Roo-Code, formbricks and tailwindcss; the runs ended by a limit left none) rested only on a time-out. Made the same way, the suite fails with 6 and runs out of its limit with 15, fails/limit: effect `data` 2/2, fast-check `check` 2/12, lint-staged `lib` 1/0, promptfoo `assertions` 0/1, query `core` 1/0. The older entries were made on macOS with the test files that reach each mutant; the ten that the first version of the check had written without parentheses, and so wrongly, were made again. One entry carries a note: the miss in hono described under [Limits](limits.md). pinia's own suite does not pass at the pinned commit, so seven of its entries that could not be made again were dropped. A run in which nothing failed but tests that fail with no mutant too counts as passing only if Vitest also had no error that nothing handled: it ends with an error for those while every test passes, its JSON report does not list them, and a reporter of the check's own asks for them. One mutant of solid, rightly reported as killed, was first taken for passing without that.
 - **Mutants reported as not covered,** which the earlier checks had left out: the suite passes with each of the 121 in ufo, zustand and immer.
 

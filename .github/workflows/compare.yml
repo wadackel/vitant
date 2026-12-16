@@ -17,12 +17,17 @@ on:
         description: Also run the set's macOS scopes
         type: boolean
         default: true
+      pair:
+        description: How the two commits run (bench/moves.ts --pair); default-to-strict for a change that moves the base's default under --strict
+        type: choice
+        options: [default, strict, default-to-strict]
+        default: default
 
 permissions:
   contents: read
 
 concurrency:
-  group: compare-${{ github.ref }}-${{ inputs.base }}-${{ inputs.scopes }}-${{ inputs.macos }}
+  group: compare-${{ github.ref }}-${{ inputs.base }}-${{ inputs.scopes }}-${{ inputs.macos }}-${{ inputs.pair }}
   cancel-in-progress: true
 
 jobs:
@@ -52,7 +57,8 @@ jobs:
         env:
           SCOPES: ${{ inputs.scopes }}
           MACOS: ${{ inputs.macos && '--macos' || '' }}
-        run: node bench/moves.ts plan --scopes "$SCOPES" $MACOS >> "$GITHUB_OUTPUT"
+          PAIR: ${{ inputs.pair }}
+        run: node bench/moves.ts plan --scopes "$SCOPES" --pair "$PAIR" $MACOS >> "$GITHUB_OUTPUT"
 
   run:
     name: ${{ matrix.job.name }}

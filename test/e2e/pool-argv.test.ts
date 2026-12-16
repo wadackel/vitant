@@ -78,7 +78,7 @@ it.each(versions.flatMap(([version, vitestPath]) => shapes.map((shape) => [versi
   const plain = spawnSync(process.execPath, [path.join(vitestPath, 'vitest.mjs'), 'run'], { cwd: project, encoding: 'utf8', env: { ...process.env, CI: 'true' } })
   expect(plain.status, plain.stdout + plain.stderr).toBe(0)
   const report = owner.reportPath(slug)
-  const cli = owner.tool(['--root', project, '--max-workers', '2', '--report', report])
+  const cli = owner.tool(['--root', project, '--strict', '--max-workers', '2', '--report', report])
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.vitestVersion).toBe(vitestVersion)

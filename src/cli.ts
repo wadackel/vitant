@@ -28,18 +28,16 @@ for each one whether the suite detects it.
   --report <file>         write the result as JSON
   --elements <file>       write it for mutation-testing-elements: a page for a name ending in .html, JSON otherwise
   --incremental           reuse the last run's results for test files nothing they load has changed in;
-                          with --changed and --fast, and a last run made at the ref, the first round also
-                          leaves out the test files whose tests reached no changed function in it
+                          with --changed, and a last run made at the ref without --strict, the first round
+                          also leaves out the test files whose tests reached no changed function in it
   --static                also run mutants in code that only runs while a module loads
   --confirm <n>           let a mutant go once it has passed the n test files nearest to it, and report it
-                          as unconfirmed, not as survived, where others reach it (default: all of them)
-  --led                   leave a mutant a test failed with while trying it at that, with no run of its
-                          test file to confirm it, and report it as led, not as killed
-  --fast                  --led and --confirm 1, where only a test that failed with its file to itself,
-                          and again in a copy of a worker that had tried nothing, leads, and led mutants
-                          count as detected in the score
-  --strict                make the runs that confirm a failure no lead vouches for one at a time on the
-                          whole machine, not one per test file beside other files' runs
+                          as unconfirmed, not as survived, where others reach it (default: 1)
+  --strict                hold every verdict to runs of whole test files: a mutant a test failed with is
+                          detected once a run of its file fails, not led by that test failing again in a
+                          copy of a worker that had tried nothing; a failure no lead vouches for is made
+                          again alone on the whole machine, not beside other files' runs; and a mutant
+                          survives once every test file that reaches it has passed; takes no --confirm
   --no-related            run every test file, not only those that import a mutated file
   --no-clone              start a worker for every whole-file run instead of copying one
   --max-workers <n>       workers at once (default: the number of processors)
@@ -142,8 +140,6 @@ const { values, positionals } = await (async () => {
         'no-clone': { type: 'boolean', default: false },
         static: { type: 'boolean', default: false },
         confirm: { type: 'string' },
-        led: { type: 'boolean', default: false },
-        fast: { type: 'boolean', default: false },
         strict: { type: 'boolean', default: false },
         report: { type: 'string' },
         elements: { type: 'string' },
@@ -184,7 +180,11 @@ const shard = await (async () => {
   return { index, count }
 })()
 
-const confirm = values.confirm === undefined ? (values.fast ? 1 : Infinity) : Number(values.confirm)
+if (values.strict && values.confirm !== undefined) {
+  console.error(`--strict runs every mutant that survives against every test file that reaches it: leave out --confirm, or --strict to keep the limit\n\n${usage}`)
+  await exit(2)
+}
+const confirm = values.strict ? Infinity : Number(values.confirm ?? 1)
 if (!(confirm === Infinity || (Number.isInteger(confirm) && confirm >= 1))) {
   console.error(`--confirm takes a whole number of files, 1 or more\n\n${usage}`)
   await exit(2)
@@ -222,8 +222,6 @@ const result = await run({
   incremental: values.incremental,
   clone: !values['no-clone'],
   static: values.static,
-  led: values.led,
-  fast: values.fast,
   strict: values.strict,
   confirm,
   // No more than there are processors: tests that wait on the clock fail on a machine that is behind.
@@ -232,10 +230,9 @@ const result = await run({
 })
 
 const { counts } = result
-// With `--fast` a led mutant counts as detected: that is what the option is for.
-const detected = counts.Killed + counts.Timeout + (values.fast ? counts.Led : 0)
+const detected = counts.Killed + counts.Timeout + counts.Led
 // Unconfirmed counts as survived: a score that is to be relied on must not rest on runs that were not made.
-const covered = detected + counts.Survived + counts.Unconfirmed + (values.fast ? 0 : counts.Led)
+const covered = detected + counts.Survived + counts.Unconfirmed
 const percent = (part: number, whole: number) =>
   whole === 0 ? 'n/a' : `${((part / whole) * 100).toFixed(2)}%`
 
@@ -262,7 +259,7 @@ const order: MutantStatus[] = [
   'Timeout',
   'Survived',
   ...(confirm === Infinity && counts.Unconfirmed === 0 ? [] : (['Unconfirmed'] as const)),
-  ...(values.led || values.fast ? (['Led'] as const) : []),
+  ...(values.strict ? [] : (['Led'] as const)),
   'NoCoverage',
   'Static',
   'Pending',
@@ -281,18 +278,8 @@ if (confirm !== Infinity) {
     )
   }
 }
-if (values.fast) {
-  console.log(`--fast: ${counts.Led} mutant(s) failed a test with its file to itself and again in a copy that had tried nothing, and no run of a whole file confirmed it; they count as detected in the score`)
-} else if (values.led) {
-  const sole = result.mutants.filter((mutant) => mutant.led?.sole).length
-  console.log(
-    `--led: ${counts.Led} mutant(s) failed a test while trying it and no run of a whole file confirmed it (${sole} with no other run of the test's file under way); ` +
-      `they count as survived in the score, which with every one of them detected would be ${percent(detected + counts.Led, covered + counts.NoCoverage)} at most`,
-  )
-  const beside = result.mutants.filter((mutant) => mutant.besideOnly).length
-  if (beside > 0) {
-    console.log(`--led: ${beside} mutant(s) failed a run of a test file next to other runs, or had it stopped for its memory, and no run made with nothing else running settled it; they are unconfirmed and count as survived in the score`)
-  }
+if (counts.Led > 0) {
+  console.log(`${counts.Led} mutant(s) failed a test with its file to itself and again in a copy that had tried nothing, and no run of a whole file confirmed it; they are led and count as detected in the score, and --strict runs their files`)
 }
 console.log(
   `score ${percent(detected, covered + counts.NoCoverage)} (covered ${percent(detected, covered)})  ` +
@@ -339,7 +326,7 @@ if (result.failedBaselines.length > 0) {
 if (result.neverPassedTests.length > 0) {
   const never = new Set(result.neverPassedTests)
   const only = result.mutants.filter(
-    (mutant) => mutant.status === 'Unconfirmed' && mutant.leftOut?.every((test) => never.has(test)) && !mutant.wavered && !mutant.doubted && !mutant.scattered && !mutant.confirmed && !mutant.besideOnly,
+    (mutant) => mutant.status === 'Unconfirmed' && mutant.leftOut?.every((test) => never.has(test)) && !mutant.wavered && !mutant.doubted && !mutant.scattered && !mutant.confirmed,
   ).length
   console.log(`${result.neverPassedTests.length} of them never passed, and ${only} mutant(s) in the sources their files load are unconfirmed for that alone:`)
   for (const test of result.neverPassedTests.slice(0, 10)) console.log(`  ${test}`)

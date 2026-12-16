@@ -18,7 +18,7 @@
     "test:e2e": "node node_modules/vitest/vitest.mjs run --project e2e",
     "check:quick": "pnpm typecheck && pnpm test:unit",
     "test:packed": "node bench/packed.ts",
-    "test:truth": "node bench/truth.ts make --root fixtures/basic --jobs 4 --also-tool=--static && node bench/truth.ts make --root fixtures/stuck && node bench/truth.ts make --root fixtures/clash && node bench/truth.ts make --root fixtures/walk && node bench/truth.ts make --root fixtures/unforkable && node bench/truth.ts make --root fixtures/nest --also-tool=--static",
+    "test:truth": "node bench/truth.ts make --root fixtures/basic --jobs 4 --tool=--strict --also-tool=--strict,--static --also-tool= --known=fixtures/basic/known-differences.json && node bench/truth.ts make --root fixtures/stuck --tool=--strict --also-tool= && node bench/truth.ts make --root fixtures/clash --tool=--strict --also-tool= && node bench/truth.ts make --root fixtures/walk --tool=--strict --also-tool= && node bench/truth.ts make --root fixtures/unforkable --tool=--strict --also-tool= && node bench/truth.ts make --root fixtures/nest --tool=--strict --also-tool=--strict,--static --also-tool=",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

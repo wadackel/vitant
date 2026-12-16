@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       tools:
-        description: Tools to run, as bench/run.ts takes them
+        description: Tools to run, as bench/run.ts takes them (vitant with no options, vitant-strict with --strict)
         default: stryker,vitant-no-clone,vitant
       runs:
         description: Times each tool is run; docs/benchmark.md takes the middle one of three

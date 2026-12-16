@@ -63,9 +63,16 @@ describe('the fingerprint of a run', () => {
       fs.writeFileSync(path.join(project, 'config/unit.config.ts'), `export default { test: { ${test} } }\n`)
       return project
     })
-    const [one, other] = roots.map((project) => fingerprint(project, '5.0.3', [4], path.join(project, 'config/unit.config.ts')))
+    const print = (root: string, config?: string) => fingerprint({ root, vitestVersion: '5.0.3', limits: [4], mode: 'default', config })
+    const [one, other] = roots.map((project) => print(project, path.join(project, 'config/unit.config.ts')))
     expect(one).not.toBe(other)
-    expect(fingerprint(roots[0], '5.0.3', [4])).toBe(fingerprint(roots[1], '5.0.3', [4]))
-    expect(fingerprint(roots[0], '5.0.3', [4])).not.toBe(one)
+    expect(print(roots[0])).toBe(print(roots[1]))
+    expect(print(roots[0])).not.toBe(one)
+  })
+
+  // What a lead or a run beside other files' runs settled is not what `--strict` takes.
+  it('changes with --strict', () => {
+    const print = (mode: 'default' | 'strict') => fingerprint({ root: dir, vitestVersion: '5.0.3', limits: [4], mode })
+    expect(print('strict')).not.toBe(print('default'))
   })
 })

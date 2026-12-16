@@ -3,7 +3,8 @@
 //
 //   node bench/truth.ts make (--root <project> | --target <name>) [--report <report.json>] [--out <truth.json>]
 //        [--related] [--jobs N] [--sample N] [--timeout seconds] [--statuses Killed,Survived,...] [--also-tool <arg>...]
-//   node bench/truth.ts check --report <report.json> --truth <truth.json>
+//        [--known <list.json>]
+//   node bench/truth.ts check --report <report.json> --truth <truth.json> [--known <list.json>]
 //   node bench/truth.ts probe (--root <project> | --target <name>) --report <report.json> --jobs N [--related]
 //   node bench/truth.ts merge --report <report.json> --out <truth.json> <part.json>...
 //   node bench/truth.ts diff <made.json> <stored.json>
@@ -25,11 +26,20 @@
 // exiting with 1 where one detects a mutant the other does not or they hold
 // different mutants.
 //
-// `make --also-tool` runs the tool a second time, with those arguments in
-// place of `--tool`'s, and checks that report against the same truth: what
-// the suite does with a mutant does not depend on how the tool ran, so
-// `--static` and the default need the suite run once for each mutant, not
-// twice. The truth is made for every mutant either report holds eligible.
+// `make --also-tool` runs the tool once more for each time it is given, with
+// that value's arguments, split on commas, in place of `--tool`'s (none for an
+// empty one), and checks each report against the same truth: what the suite
+// does with a mutant does not depend on how the tool ran, so `--strict`,
+// `--strict --static` and the default need the suite run once for each
+// mutant, not three times. The truth is made for every mutant any report
+// holds eligible.
+//
+// `--known` names the mutants that reports of one mode are known to get
+// wrong, each with the status it is reported as, as `fixtures/basic` lists
+// the default's (docs/limits.md, known differences). A report of that mode
+// is to get exactly those wrong: one of them reported otherwise, or missing
+// from the mutants checked, fails the check as any other wrong verdict does,
+// until the list says so too. Reports of other modes are held to every mutant.
 //
 // `--related` runs only the test files that import the mutated file
 // (`vitest related`) in place of the whole suite.
@@ -77,6 +87,15 @@ interface TruthEntry {
   note?: string
 }
 
+/** Mutants that reports of one mode are known to get wrong, see `--known`. */
+interface Known {
+  /** `RunResult.mode` of the reports the list holds for. */
+  mode: RunResult['mode']
+  mutants: (Omit<TruthEntry, 'suite' | 'note'> & { reported: MutantResult['status']; why: string })[]
+}
+
+/** Every status but Pending: a mutant left open is held to what the suite does too, for what the open ones would have been. */
+const defaultStatuses = 'Killed,Timeout,Led,Survived,Unconfirmed,NoCoverage,Static'
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -96,7 +115,8 @@ const { values, positionals } = parseArgs({
     // Arguments for the tool alone, where it is run here.
     tool: { type: 'string', multiple: true, default: [] },
     'also-tool': { type: 'string', multiple: true, default: [] },
-    statuses: { type: 'string', default: 'Killed,Timeout,Survived,NoCoverage,Static' },
+    statuses: { type: 'string', default: defaultStatuses },
+    known: { type: 'string' },
   },
 })
 const [mode, ...files] = positionals
@@ -108,7 +128,7 @@ const invalid = mode === 'make' ? !values.root && !values.target
 if (invalid || (mode !== 'make' && values['also-tool']!.length > 0)) {
   console.error(
     'usage: node bench/truth.ts make (--root <project> | --target <name>) --report <report.json> [--out <truth.json>] [--related] [--jobs N] [--also-tool <arg>...]\n' +
-      '       node bench/truth.ts check --report <report.json> --truth <truth.json>\n' +
+      '       node bench/truth.ts check --report <report.json> --truth <truth.json> [--known <list.json>]\n' +
       '       node bench/truth.ts probe (--root <project> | --target <name>) --report <report.json> --jobs N [--related]\n' +
       '       node bench/truth.ts merge --report <report.json> --out <truth.json> <part.json>...\n' +
       '       node bench/truth.ts diff <made.json> <stored.json>',
@@ -146,7 +166,7 @@ if (values.related && target?.filters?.length) {
 // mutant, and every share of a scope is given the same.
 if (values.shard) {
   partitionKeys([], values.shard)
-  if (mode !== 'make' || !values.out || values.sample || values.vitest!.length > 0 || values.statuses !== 'Killed,Timeout,Survived,NoCoverage,Static') {
+  if (mode !== 'make' || !values.out || values.sample || values.vitest!.length > 0 || values.statuses !== defaultStatuses) {
     throw new Error('--shard requires make --out with every eligible mutant and the default statuses, without --sample or --vitest')
   }
 }
@@ -167,17 +187,22 @@ function runTool(file: string, args: string[]) {
   }
 }
 const readReport = (file: string): RunResult => JSON.parse(fs.readFileSync(file, 'utf8'))
+const known: Known | undefined = values.known ? JSON.parse(fs.readFileSync(values.known, 'utf8')) : undefined
 const build = path.join(import.meta.dirname, '..', 'build')
-const also = values['also-tool']!.length > 0 ? path.join(build, `${path.basename(values.root!)}-also.json`) : undefined
+const also = values['also-tool']!.map((args, index) => ({
+  file: path.join(build, `${path.basename(values.root!)}-also-${index + 1}.json`),
+  // Not on spaces: bench/ci.ts runs this through a shell on Windows, which splits such a value.
+  args: args.split(',').filter(Boolean),
+}))
 // Before the run `--tool` makes, so that where there is one the session the project keeps is its own.
-if (also) runTool(also, values['also-tool']!)
+for (const { file, args } of also) runTool(file, args)
 if (!values.report) {
   values.report = path.join(build, `${path.basename(values.root!)}.json`)
   runTool(values.report, values.tool!)
 }
 const report = readReport(values.report)
 /** Every report checked against the truth: the first is the one `--report` names or `--tool` made. */
-const reports = [{ file: values.report, report }, ...(also ? [{ file: also, report: readReport(also) }] : [])]
+const reports = [{ file: values.report, report }, ...also.map(({ file }) => ({ file, report: readReport(file) }))]
 
 const describe = (mutant: MutantResult): Omit<TruthEntry, 'suite'> => ({
   file: mutant.file,
@@ -512,7 +537,7 @@ async function make(): Promise<Truth> {
     // disagree the suite is run once more, with nothing beside it.
     const reported = reports.map(({ report: run }) => new Map(run.mutants.map((mutant) => [keyOf(describe(mutant)), mutant.status])))
     const disagrees = (status: string | undefined, suite: Suite) =>
-      status !== undefined && status !== 'Static' && (status === 'Killed' || status === 'Timeout') !== (suite !== 'pass')
+      status !== undefined && status !== 'Static' && status !== 'Unconfirmed' && (status === 'Killed' || status === 'Timeout' || status === 'Led') !== (suite !== 'pass')
     const learned = new Set<string>()
     for (const entry of entries) {
       if (!reported.some((statuses) => disagrees(statuses.get(keyOf(entry)), entry.suite))) continue
@@ -556,31 +581,46 @@ async function make(): Promise<Truth> {
 
 function check(truth: Truth, report: RunResult, label?: string): boolean {
   const byKey = new Map(report.mutants.map((mutant) => [keyOf(describe(mutant)), mutant]))
-  const tally = { agree: 0, explained: 0, 'not judged': 0, 'not judged that fail the suite': 0, led: 0, 'led that pass the suite': 0, 'not in the report': 0 }
+  const tally = { agree: 0, led: 0, known: 0, explained: 0, 'not judged': 0, 'not judged that fail the suite': 0, 'not in the report': 0 }
   const wrong: string[] = []
+  const listed = new Map(known !== undefined && known.mode === report.mode ? known.mutants.map((entry) => [keyOf(entry), entry]) : [])
+  // Against every mutant the truth was made for, of which a share checks its own.
+  const universe = new Set(truth.partition?.universe ?? truth.mutants.map(keyOf))
+  for (const entry of listed.values()) {
+    if (!universe.has(keyOf(entry))) wrong.push(`${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement}: listed in ${values.known}, and no mutant of the truth`)
+  }
   for (const entry of truth.mutants) {
     const mutant = byKey.get(keyOf(entry))
+    const expected = listed.get(keyOf(entry))
+    if (expected) {
+      const detected = mutant?.status === 'Killed' || mutant?.status === 'Timeout' || mutant?.status === 'Led'
+      if (mutant?.status === expected.reported && detected === (entry.suite === 'pass')) tally.known++
+      else {
+        wrong.push(
+          `${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement.slice(0, 60)}: listed in ${values.known} as reported ${expected.reported}, ` +
+            `now suite ${entry.suite}, reported ${mutant?.status ?? 'nothing'}`,
+        )
+      }
+      continue
+    }
     if (!mutant) {
       tally['not in the report']++
       continue
     }
     // A mutant that only runs while a file loads is reported as such, without
-    // a verdict, and so is one that a test left out of the runs reaches.
+    // a verdict, and so is one that a test left out of the runs reaches or
+    // that `--confirm` left to a file it did not run.
     if (mutant.status === 'Static' || mutant.status === 'Unconfirmed') {
       tally[entry.suite === 'pass' ? 'not judged' : 'not judged that fail the suite']++
-      continue
-    }
-    // With `--led`, a lead taken at its word; one the suite passes with is what the option costs.
-    if (mutant.status === 'Led') {
-      tally[entry.suite === 'pass' ? 'led that pass the suite' : 'led']++
       continue
     }
     if (mutant.status === 'Pending') {
       wrong.push(`${entry.file}:${entry.start.join(':')} ${entry.mutator}: left pending`)
       continue
     }
-    const detected = mutant.status === 'Killed' || mutant.status === 'Timeout'
-    if (detected === (entry.suite !== 'pass')) tally.agree++
+    // A lead counts as detected, and so is wrong where the suite passes.
+    const detected = mutant.status === 'Killed' || mutant.status === 'Timeout' || mutant.status === 'Led'
+    if (detected === (entry.suite !== 'pass')) tally[mutant.status === 'Led' ? 'led' : 'agree']++
     else if (entry.note) tally.explained++
     else {
       wrong.push(`${entry.file}:${entry.start.join(':')} ${entry.mutator} -> ${entry.replacement.slice(0, 60)}: suite ${entry.suite}, reported ${mutant.status}`)

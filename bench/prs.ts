@@ -4,7 +4,7 @@
 // compare the variants of this tool over many real diffs rather than the
 // one commit a `pr` scope holds.
 //
-//   node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]
+//   node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-strict,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]
 //
 // The commits are the first `--count` (10) on the first-parent line back from
 // the pinned commit, itself included, that change a file the scope mutates
@@ -17,11 +17,11 @@
 // VITANT_BASE names. `--truth` makes ground truth for the mutants of
 // `vitant`'s report of each commit, with `--related` where the scope's stored
 // ground truth was made with it, and holds every report against it.
-// `--warm` adds `vitant-fast-warm`: before a commit's runs this tool runs
-// with `--fast --incremental` over the whole scope at the commit's parent,
+// `--warm` adds `vitant-warm`: before a commit's runs this tool runs
+// with `--incremental` over the whole scope at the commit's parent,
 // which fills the cache as a run on the branch a pull request is made
 // against would, and is timed apart from the runs compared; then
-// `vitant-fast-warm` is `vitant-fast` with `--incremental` over that cache.
+// `vitant-warm` is `vitant` with `--incremental` over that cache.
 //
 // Results land in bench/results/prs/<target>/: `<commit>/<tool>.json` and
 // `.log` for each run, `<commit>/truth.json`, and `summary.json` and
@@ -40,13 +40,13 @@ import { differences, holdAgainstTruth, inScope, quantile, shapesInstall, type T
 import { projectDir, targets, toolWorkers } from './targets.ts'
 import { runLimited, toolCheckout, vitantArgs, vitantTools } from './tools.ts'
 
-const usage = 'usage: node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-fast,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]'
+const usage = 'usage: node bench/prs.ts <target> [--scope <scope>] [--count N] [--tool vitant,vitant-strict,...] [--workers N] [--limit MINUTES] [--records] [--truth] [--warm]'
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     scope: { type: 'string' },
     count: { type: 'string', default: '10' },
-    tool: { type: 'string', default: 'vitant,vitant-fast' },
+    tool: { type: 'string', default: 'vitant,vitant-strict' },
     workers: { type: 'string' },
     limit: { type: 'string' },
     records: { type: 'boolean', default: false },
@@ -72,11 +72,11 @@ for (const tool of given) {
   if (!vitantTools.includes(tool)) fail(`${tool}: this replays the variants of this tool alone, ${vitantTools.join(', ')}`)
   if (!toolCheckout(tool)) fail(`${tool}: VITANT_BASE is to name the checkout of the tool to compare with`)
 }
-/** `vitant-fast` over the cache of a run at the commit's parent, see `--warm`. */
-const warmTool = 'vitant-fast-warm'
+/** `vitant` over the cache of a run at the commit's parent, see `--warm`. */
+const warmTool = 'vitant-warm'
 const tools = values.warm ? [...given, warmTool] : given
 const argsOf = (tool: string, options: Omit<Parameters<typeof vitantArgs>[1], 'checkout'>) =>
-  tool === warmTool ? vitantArgs('vitant-fast', { ...options, checkout: toolCheckout('vitant-fast')!, incremental: true }) : vitantArgs(tool, { ...options, checkout: toolCheckout(tool)! })
+  tool === warmTool ? vitantArgs('vitant', { ...options, checkout: toolCheckout('vitant')!, incremental: true }) : vitantArgs(tool, { ...options, checkout: toolCheckout(tool)! })
 if (values.truth && !tools.includes('vitant')) fail('--truth makes ground truth for the mutants of the report of vitant, which --tool leaves out')
 /** What every other tool's time is divided by. */
 const reference = tools.includes('vitant') ? 'vitant' : tools[0]
@@ -224,7 +224,7 @@ for (const [index, commit] of picked.entries()) {
   rows.push(row)
   if (values.warm) {
     git(['checkout', '-q', '--force', `${commit.sha}~1`])
-    const args = vitantArgs('vitant-fast', { checkout: toolCheckout('vitant-fast')!, dir, report: path.join(out, 'warmup.json'), target, workers, mutate: globs, incremental: true })
+    const args = vitantArgs('vitant', { checkout: toolCheckout('vitant')!, dir, report: path.join(out, 'warmup.json'), target, workers, mutate: globs, incremental: true })
     fs.rmSync(path.join(dir, 'node_modules/.vitant/compile-cache'), { recursive: true, force: true })
     const startedAt = performance.now()
     const log = fs.openSync(path.join(out, 'warmup.log'), 'w')

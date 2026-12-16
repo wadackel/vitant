@@ -31,7 +31,9 @@ it.each(versions.flatMap(([version, vitestPath]) => modes.map(([name, mode]) => 
   expect(result.vitestVersion).toBe(JSON.parse(fs.readFileSync(path.join(vitestPath, 'package.json'), 'utf8')).version)
   expect(result.abandonedFiles).toEqual([])
   expect(result.mutants).toHaveLength(10)
-  expect(result.mutants.filter((mutant) => mutant.status === 'Killed')).toHaveLength(2)
+  // By default a mutant whose test fails again in a copy is led, with no run of its file.
+  const detected = name === 'default' ? ['Killed', 'Led'] : ['Killed']
+  expect(result.mutants.filter((mutant) => detected.includes(mutant.status))).toHaveLength(2)
   expect(result.mutants.filter((mutant) => mutant.status === 'Survived')).toHaveLength(8)
   const copied = result.wholeRuns['copied before load'] + result.wholeRuns['copied while loading'] +
     result.wholeRuns['copied after load'] + result.wholeRuns['copied before a test']
@@ -91,6 +93,6 @@ it.each(versions.flatMap(([version, vitestPath]) => modes.map(([name, mode]) => 
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.abandonedFiles).toEqual([])
-  expect(result.mutants.find((mutant) => mutant.replacement === 'true')?.status).toBe('Timeout')
+  expect(name === 'default' ? ['Timeout', 'Led'] : ['Timeout']).toContain(result.mutants.find((mutant) => mutant.replacement === 'true')?.status)
   expect(result.mutants.find((mutant) => mutant.replacement === '{}')?.status).toBe('Survived')
 }, 60_000)

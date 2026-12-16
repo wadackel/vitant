@@ -78,7 +78,7 @@ export interface RoundPlan {
    * marks the mutant found, and the tests after pass it over, as a first run
    * of the file is then to decide. These files have been run with the mutant
    * and failed or were settled, and the main process would put the mutant back
-   * to pending at the round's end all the same. Empty with `--led` and `--fast`,
+   * to pending at the round's end all the same. Empty without `--strict`,
    * where a lead is what is asked for.
    */
   tryOn: Record<number, string[]>

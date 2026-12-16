@@ -17,7 +17,7 @@ beforeAll(() => {
 describe('running the fixture project', () => {
   it('gives every mutant the same verdict with a worker started per whole-file run', () => {
     const report = reportPath('no-clone')
-    const cli = tool(['--root', fixture('basic'), '--no-clone', '--report', report])
+    const cli = tool(['--root', fixture('basic'), '--strict', '--no-clone', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     const plain: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     // A mutant whose failing test also passed with it (`wavered`) or fails by
@@ -42,7 +42,7 @@ describe('running the fixture project', () => {
 describe('with mutants in code that only runs while a module loads run too', () => {
   it('judges them, and every other mutant as before', () => {
     const report = reportPath('static')
-    const cli = tool(['--root', fixture('basic'), '--static', '--report', report])
+    const cli = tool(['--root', fixture('basic'), '--strict', '--static', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     const judged: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     expect(judged.counts.Static).toBe(0)

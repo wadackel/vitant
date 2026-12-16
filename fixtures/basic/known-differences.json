@@ -1,0 +1,11 @@
+{
+  "mode": "default",
+  "mutants": [
+    { "file": "src/fill.ts", "start": [5, 17], "end": [5, 24], "mutator": "EqualityOperator", "replacement": "n <= CAP", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/fill.ts", "start": [5, 17], "end": [5, 24], "mutator": "ConditionalExpression", "replacement": "true", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/scan.ts", "start": [3, 18], "end": [3, 46], "mutator": "LogicalOperator", "replacement": "i < values.length || i < cap", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/scan.ts", "start": [3, 39], "end": [3, 46], "mutator": "ConditionalExpression", "replacement": "true", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/vm-deadline.ts", "start": [2, 15], "end": [4, 3], "mutator": "BlockStatement", "replacement": "{}", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/span.ts", "start": [3, 33], "end": [3, 52], "mutator": "ArithmeticOperator", "replacement": "Number(amount) / 60", "reported": "Led", "why": "a lead for a mutant its file ran as it loaded" }
+  ]
+}

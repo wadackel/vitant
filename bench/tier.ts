@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { parseArgs } from 'node:util'
 
 // Each is here for a way of running tests the others do not have, see bench/targets.ts.
 const quick = ['ufo:all', 'pinia:pinia', 'zustand:all', 'es-toolkit:array', 'hono:router', 'immer:all']
@@ -20,19 +21,21 @@ const slow = ['h3:session', 'excalidraw:angle', 'effect:option', 'solid:schedule
 // A file or two each of the application scopes, which load a framework before the code under test: a few minutes.
 const apps = ['umami:constants', 'formbricks:validate', 'immich:album']
 
-const scopes = process.argv[2] === 'slow' ? slow : process.argv[2] === 'apps' ? apps : process.argv.length > 2 ? process.argv.slice(2) : quick
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { tool: { type: 'string', default: 'vitant' } } })
+const tool = values.tool
+const scopes = positionals[0] === 'slow' ? slow : positionals[0] === 'apps' ? apps : positionals.length > 0 ? positionals : quick
 const rows: string[][] = [['scope', 's', 'whole runs', 'whole s pass/det', 'trials', 'trial cpu s', 'workers', 'quiet', 'rounds', 'changed', 'truth']]
 let wrong = false
 for (const name of scopes) {
   const [target, scope] = name.split(':')
   // A run that hangs is ended and its processes written down rather than waited for: a copy stuck at a lock took a night of pinia's.
-  const run = spawnSync(process.execPath, [path.join(import.meta.dirname, 'run.ts'), target, scope, '--tool', 'vitant', '--limit', '20'], {
+  const run = spawnSync(process.execPath, [path.join(import.meta.dirname, 'run.ts'), target, scope, '--tool', tool, '--limit', '20'], {
     encoding: 'utf8',
   })
   if (run.status !== 0) wrong = true
   const file = path.join(import.meta.dirname, 'results', `${target}-${scope}`, 'summary.json')
   const summary = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined
-  const report = summary?.reports?.vitant
+  const report = summary?.reports?.[tool]
   if (run.status === null || !report?.work) {
     wrong = true
     rows.push([name, 'no report'])
@@ -43,7 +46,7 @@ for (const name of scopes) {
   const seconds = (ms: number) => (ms / 1000).toFixed(0)
   rows.push([
     name,
-    String(summary.timings.vitant.seconds.at(-1)),
+    String(summary.timings[tool].seconds.at(-1)),
     String(Object.values<number>(report.wholeRuns).reduce((sum, count) => sum + count, 0)),
     `${seconds(report.work.wholeMs.passed)}/${seconds(report.work.wholeMs.detected)}`,
     String(report.work.trials),

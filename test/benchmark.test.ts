@@ -322,7 +322,7 @@ it('checks a second run of the tool against the same truth, and fails where eith
     'test/value.test.ts': "import { expect, it } from 'vitest'\nimport { value } from '../src/value.ts'\nit('is one', () => expect(value).toBe(1))\n",
     'test/sign.test.ts': "import { expect, it } from 'vitest'\nimport { positive } from '../src/sign.ts'\nit('tells', () => expect([positive(1), positive(0)]).toEqual([true, false]))\n",
   })
-  const also = path.join(import.meta.dirname, '../build', `${path.basename(project)}-also.json`)
+  const also = path.join(import.meta.dirname, '../build', `${path.basename(project)}-also-1.json`)
   try {
     const right = makeTruth(project, '--also-tool=--max-workers=1')
     expect(right.status, right.stdout + right.stderr).toBe(0)
@@ -347,6 +347,42 @@ it('checks a second run of the tool against the same truth, and fails where eith
   } finally {
     fs.rmSync(project, { recursive: true, force: true })
     fs.rmSync(also, { force: true })
+  }
+})
+
+it('counts a lead as detected, and holds a report of the mode a list of known differences names to exactly those', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'truth-known-'))
+  try {
+    const at = (line: number) => ({ file: 'src/a.ts', location: { start: { line, column: 1 }, end: { line, column: 2 } }, mutator: 'Flip', replacement: 'x' })
+    const entry = (line: number, suite: string) => ({ file: 'src/a.ts', start: [line, 1], end: [line, 2], mutator: 'Flip', replacement: 'x', suite })
+    fs.writeFileSync(path.join(dir, 'truth.json'), JSON.stringify({ command: 'run', mutants: [entry(1, 'fail'), entry(2, 'pass')] }))
+    const listed = { ...entry(2, 'pass'), suite: undefined, reported: 'Led', why: 'a lead from a try the loop guard ended' }
+    fs.writeFileSync(path.join(dir, 'known.json'), JSON.stringify({ mode: 'default', mutants: [listed] }))
+    const check = (mode: string, statuses: string[], known = true) => {
+      fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify({ mode, mutants: statuses.map((status, index) => ({ ...at(index + 1), status })) }))
+      const args = ['check', '--report', path.join(dir, 'report.json'), '--truth', path.join(dir, 'truth.json'), ...(known ? ['--known', path.join(dir, 'known.json')] : [])]
+      return spawnSync(process.execPath, [path.join(import.meta.dirname, '../bench/truth.ts'), ...args], { encoding: 'utf8' })
+    }
+    const right = check('default', ['Led', 'Led'])
+    expect(right.status, right.stdout + right.stderr).toBe(0)
+    expect(right.stdout).toContain('2 mutants checked against the suite: 1 led, 1 known')
+    // Without the list, the lead the suite passes with is wrong.
+    const unlisted = check('default', ['Led', 'Led'], false)
+    expect(unlisted.status).toBe(1)
+    expect(unlisted.stdout).toContain('src/a.ts:2:1 Flip -> x: suite pass, reported Led')
+    // A listed mutant reported right is a list to update.
+    const turned = check('default', ['Led', 'Survived'])
+    expect(turned.status).toBe(1)
+    expect(turned.stdout).toContain('src/a.ts:2:1 Flip -> x: listed in')
+    // Any other wrong verdict still fails.
+    expect(check('default', ['Survived', 'Led']).status).toBe(1)
+    // The list holds for its mode alone.
+    const strict = check('strict', ['Killed', 'Killed'])
+    expect(strict.status).toBe(1)
+    expect(strict.stdout).toContain('src/a.ts:2:1 Flip -> x: suite pass, reported Killed')
+    expect(check('strict', ['Killed', 'Survived']).status).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

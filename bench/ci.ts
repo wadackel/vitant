@@ -19,12 +19,14 @@ type Profile = 'docs' | 'standard' | 'full'
 type Identity = { sha: string; run: string }
 type Check = { target: string; suite: string }
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-// The suite does with a mutant what it does however the tool ran, so one truth of the basic fixture is checked against
-// both its default and its `--static` report: two cases of it made the same truth, each mutant's suite run twice.
+// The suite does with a mutant what it does however the tool ran, so one truth of a fixture is checked against its
+// report with `--strict`, with `--strict --static` and with no options: three cases of it would make the same truth,
+// each mutant's suite run three times. The default's report of basic is to get exactly the mutants its list names wrong.
+const strictAndDefault = ['--tool=--strict', '--also-tool=']
 const truthCases = [
-  { name: 'basic', root: 'basic', shards: 8, jobs: 4, args: ['--also-tool=--static'] },
-  ...['stuck', 'clash', 'walk', 'unforkable'].map((name) => ({ name, root: name, shards: 1, jobs: 1, args: [] as string[] })),
-  { name: 'nest', root: 'nest', shards: 1, jobs: 1, args: ['--also-tool=--static'] },
+  { name: 'basic', root: 'basic', shards: 8, jobs: 4, args: ['--tool=--strict', '--also-tool=--strict,--static', '--also-tool=', '--known=fixtures/basic/known-differences.json'] },
+  ...['stuck', 'clash', 'walk', 'unforkable'].map((name) => ({ name, root: name, shards: 1, jobs: 1, args: strictAndDefault })),
+  { name: 'nest', root: 'nest', shards: 1, jobs: 1, args: ['--tool=--strict', '--also-tool=--strict,--static', '--also-tool='] },
 ]
 const truthLanes = truthCases.flatMap((test) => Array.from({ length: test.shards }, (_, i) => ({
   ...test, suite: `truth-${test.name}-${i + 1}`, shard: `${i + 1}/${test.shards}`,

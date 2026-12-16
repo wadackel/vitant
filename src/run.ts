@@ -49,6 +49,9 @@ import {
 import { sweep } from './runtime/turns.ts'
 import { GROUP_SIZE, groupable, interleave, readTrying } from './groups.ts'
 
+/** How a run reaches its verdicts, see `RunOptions.strict`. */
+export type RunMode = 'default' | 'strict'
+
 export type MutantStatus =
   | 'Killed'
   | 'Survived'
@@ -94,15 +97,11 @@ export interface MutantResult {
    */
   scattered?: string[]
   /**
-   * For a led mutant, the tests that failed with it while trying it in a
-   * worker and passed again without it, and whether one of them did so with
-   * no other run of its file under way, and whether every one of them ran
-   * out of the time Vitest gives a test, the failure a busy machine hands out
-   * most freely, which without the option settles nothing by itself.
+   * For a led mutant, the tests that failed with it while trying it with
+   * their file to themselves, passed again without it, and failed again in a
+   * copy of a worker that had tried nothing.
    */
-  led?: { tests: string[]; sole: boolean }
-  /** With `--led`, for an unconfirmed mutant: the test file a run failed with it next to other runs, or was stopped for its memory in, which no run made with nothing else running was made to settle. */
-  besideOnly?: string
+  led?: { tests: string[] }
   /**
    * For a detected mutant, the runs of whole files that say so and the tests
    * that led to them: what to read when the suite disagrees with the verdict.
@@ -159,6 +158,8 @@ export interface StalledRound {
 }
 
 export interface RunResult {
+  /** `strict` for a run made with `--strict`, whose verdicts take no lead at its word and leave no mutant open for a limit. */
+  mode: RunMode
   mutants: MutantResult[]
   counts: Record<MutantStatus, number>
   /** `compareMs`: what telling the files the project's plugins compile otherwise once instrumented took, see `leaveDivergent`. */
@@ -295,15 +296,13 @@ export interface RunOptions extends GenerateOptions {
   static: boolean
   /** How many of the test files that reach a mutant it has to pass to be let go, the nearest first; all of them when infinite. */
   confirm: number
-  /** Leave a mutant a test failed with while trying it at that, reported as led, with no run of a whole file to confirm it. */
-  led: boolean
   /**
-   * With `led`: only a lead whose test failed with its file to itself counts,
-   * and a failure next to other runs that no lead vouches for is still made
-   * again with nothing else running.
+   * Take no lead at its word, and make the runs that are to be made with
+   * nothing else running one at a time on the machine, not only one per test
+   * file. Without it a mutant a test failed with, with its file to itself and
+   * again in a copy of a worker that had tried nothing, is reported as led
+   * with no run of a whole file to confirm it.
    */
-  fast: boolean
-  /** Make the runs that are to be made with nothing else running one at a time on the machine, not only one per test file. */
   strict: boolean
   log: (message: string) => void
 }
@@ -1126,9 +1125,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       tests.set(record.id, test)
     }
     for (const mutant of record.survived) test.judged.add(mutant)
-    // Without `--fast` a lead has no trial, and a test that fails by chance
+    // With `--strict` a lead has no trial, and a test that fails by chance
     // is found out by any lead of it whose file passed, a copy's pass or not.
-    if (fastLeads && record.copied) {
+    if (takeLeads && record.copied) {
       const said = (mutant: number, how: 'failed' | 'passed' | 'untold') => {
         const before = trialed.get(wholeKey(mutant, record.id))
         // A pass refutes the lead whatever another trial of it said.
@@ -1161,7 +1160,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     }
     // A copy that did not get to say what the test did left a record so that the test is not asked again, and no more.
     for (const mutant of record.copied ? [] : (record.suspected ?? [])) {
-      // `failedAgain`: what such a lead shows is how the mutant left the worker, which `--led` does not take at its word.
+      // `failedAgain`: what such a lead shows is how the mutant left the worker, which is no lead to take at its word.
       leads.push({ mutant, file: record.file, test: record.id, passedAgain: false, failedAgain: true })
     }
     for (const mutant of record.unverified) {
@@ -1391,11 +1390,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   for (const { mutant, file, test, failedAgain } of leads) {
     if (!failedAgain && passedWith.has(wholeKey(mutant, file)) && trialed.get(wholeKey(mutant, test)) !== 'passed') refuted.add(test)
   }
-  /** Per mutant, the tests whose failing with it, and passing again without it, a run made with `led` takes at its word. */
-  const led = new Map<number, { tests: Set<string>; sole: boolean }>()
-  /** With `--fast`, per mutant, the tests whose lead waits for their trial before it counts. */
+  /** Per mutant, the tests whose failing with it a run without `--strict` takes at its word. */
+  const led = new Map<number, Set<string>>()
+  /** Without `--strict`, per mutant, the tests whose lead waits for their trial before it counts. */
   const awaiting = new Map<number, Set<string>>()
-  // Where a test's trial cannot be made, its lead goes to a run of the file as without the option.
+  // Where a test's trial cannot be made, its lead goes to a run of the file as with `--strict`.
   // A file that leaves something open as it loads has it in a copy made before
   // it loads: sent to runs of the file instead, h3's leads made 3,569 such runs
   // where 741 had been, and 50 rounds where 17 had been.
@@ -1413,19 +1412,15 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     files.add(file)
     suspects.set(mutant, files)
     const trial = trialed.get(wholeKey(mutant, test))
-    // Eight of nine leads that `--led` took wrongly over 28 scopes had other
-    // runs of their file under way: a test that times itself failed by chance.
+    // Eight of nine leads taken wrongly over 28 scopes, every lead counting, had
+    // other runs of their file under way: a test that times itself failed by chance.
     // With its file to itself a test still fails on what the tries before it
     // left in the worker: solid's "swap backward edge" did with `reactive`
     // mutant 995, which it passes in a copy that tried nothing, and the suite
     // passes. So the lead counts once that copy fails too.
-    const taken = !failedAgain && !refuted.has(test) && (!fastLeads || (passedAgain && (copied || (trial === 'failed' && apart.get(test) === true))))
-    if (taken) {
-      const entry = led.get(mutant) ?? { tests: new Set(), sole: false }
-      entry.tests.add(test)
-      entry.sole ||= passedAgain
-      led.set(mutant, entry)
-    } else if (fastLeads && !failedAgain && !refuted.has(test) && passedAgain && !copied && trial === undefined && triable(test)) {
+    const taken = takeLeads && !failedAgain && !refuted.has(test) && passedAgain && (copied || (trial === 'failed' && apart.get(test) === true))
+    if (taken) led.set(mutant, (led.get(mutant) ?? new Set()).add(test))
+    else if (takeLeads && !failedAgain && !refuted.has(test) && passedAgain && !copied && trial === undefined && triable(test)) {
       awaiting.set(mutant, (awaiting.get(mutant) ?? new Set()).add(test))
     }
     // Nor does a lead its trial refuted vouch for a failure of the file.
@@ -1594,32 +1589,27 @@ let strictQuiet = false
 /** Per such mutant, the same sites where its bindings can be made again, see `Mutant.again`. */
 let watchedAgain: readonly (number[] | undefined)[] = []
 /**
- * Whether a mutant a test failed with while trying it, and passed again
- * without, is left at that: no run of a whole file confirms it, and it is
- * reported as led, never as killed.
+ * Whether a mutant a test failed with while trying it, with its file to
+ * itself and again in a copy of a worker that had tried nothing, is left at
+ * that: no run of a whole file confirms it, and it is reported as led, never
+ * as killed. Everything but `--strict`.
  */
 let takeLeads = false
-/** See `RunOptions.fast`. */
-let fastLeads = false
 /**
- * With `--fast`, how many mutants a try may have on at once, and per mutant
- * its outermost function, see `src/groups.ts`.
+ * Without `--strict`, how many mutants a try may have on at once, and per
+ * mutant its outermost function, see `src/groups.ts`.
  */
 let grouping: { size: number; outerOf: ArrayLike<number> } | undefined
 export function planGroups(given: typeof grouping): void {
   grouping = given
 }
 /** What the planning of a run's rounds takes from its options and from whether its workers can be copied. */
-export function planLeads(mode: { led: boolean; fast: boolean; cloning: boolean; confirm?: number }): void {
-  takeLeads = mode.led || mode.fast
-  confirmFiles = mode.confirm ?? Infinity
-  fastLeads = mode.fast
+export function planLeads(mode: { leads: boolean; cloning: boolean; confirm?: number }): void {
+  takeLeads = mode.leads
   cloning = mode.cloning
   confirmFiles = mode.confirm ?? Infinity
 }
 const unconfirmed = new Map<number, { passed: number; open: number }>()
-/** With `--led`, the mutants whose failure next to other runs was left at that, with the file. */
-const besideOnly = new Map<number, string>()
 /** Without such a limit, each mutant's files in the order a limit would take them. */
 const nearestFiles = new Map<number, string[]>()
 
@@ -1653,7 +1643,7 @@ const SAMPLE_MOST = 8
  * in which the most other load-time mutants of its source failed, as one
  * wide file tends to fail on all of a module's constants. Put first instead,
  * that file took the place of a nearest file that detected 28 mutants it
- * passed with, over the 32 scopes of a `--fast` run. And where state flows
+ * passed with, over the 32 scopes of a run by default. And where state flows
  * from test to test, a mutant whose every try passed can fail the run of a
  * file other than the nearest: see `drawSamples`. Which mutants go further
  * depends on the runs' verdicts and the mutants' order, never on how long
@@ -1712,7 +1702,7 @@ export function beyondLimit(
  * eight, up to eight. A sampled mutant is run against every file, and once
  * one fails a file beyond the limit every mutant of its source is (see
  * `escalate`). The first eight of every source file instead, replayed over
- * the 32 scopes of a `--fast` run, took over three times the time in runs
+ * the 32 scopes of a run by default, took over three times the time in runs
  * of whole files for one more mutant the suite detects.
  */
 export function drawSamples(state: Widening): number[] {
@@ -1746,11 +1736,11 @@ const PASS_MS = 5000
 const TRIAL_COPY_MS = 10
 
 /**
- * With `--fast`, the tests that failed or looped with a mutant next to other
- * runs of their file and can still try it with the file to themselves.
+ * Without `--strict`, the tests that failed or looped with a mutant next to
+ * other runs of their file and can still try it with the file to themselves.
  */
 export function besideLeft(status: ReturnType<typeof inspect>, mutant: number): string[] {
-  // A mutant a run of a whole file has failed is settled the way it is without the option.
+  // A mutant a run of a whole file has failed is settled the way it is with `--strict`.
   if (status.evidence.get(mutant)?.some((entry) => entry.kind !== 'lead')) return []
   // So is one a worker was stopped on or died with: kept pending for those
   // tries, it is tried in passing by any test that reaches it, as by a test
@@ -1763,7 +1753,7 @@ export function besideLeft(status: ReturnType<typeof inspect>, mutant: number): 
     return test !== undefined && !test.done && !test.failed && test.coverage !== undefined && !status.flaky.has(id) && !status.triedSole.get(mutant)?.has(id) && !status.missedSole.get(mutant)?.has(id)
   })
 }
-/** With `--fast`, the mutants pending until such a test has tried them alone. */
+/** Without `--strict`, the mutants pending until such a test has tried them alone. */
 const retryAlone = new Set<number>()
 
 type Planned = {
@@ -1780,12 +1770,7 @@ type Planned = {
  * the file with nothing else running.
  */
 export function planRound(...given: [ReturnType<typeof inspect>, Uint8Array, string[], Map<number, Set<string>>, ArrayLike<number>, ArrayLike<number>]): Planned {
-  besideOnly.clear()
   const usual = planPhase(...given, false)
-  // With `--led` what these rounds settle is left at that, unconfirmed: the
-  // tries made with a file to itself one after another were a quarter of a
-  // run of rea's `ExecFileOutput.ts`.
-  if (takeLeads && !fastLeads) return usual
   return usual.workByFile.size > 0 ? usual : planPhase(...given, true)
 }
 
@@ -1806,7 +1791,7 @@ function planPhase(
   // among the pending ones for one purpose: the tests that failed are to
   // try it. Given to every test that reaches it, one test a round, it would
   // take as many rounds as there are tests.
-  // A mutant whose tests have tried it alone, or can no longer, goes on as without `--fast`.
+  // A mutant whose tests have tried it alone, or can no longer, goes on as with `--strict`.
   for (const mutant of [...retryAlone]) if (status.led.has(mutant) || besideLeft(status, mutant).length === 0) retryAlone.delete(mutant)
   const only = new Map<number, Set<string>>()
   const alternatives: Planned['alternatives'] = []
@@ -1860,12 +1845,12 @@ function planPhase(
     }
     only.set(mutant, failed)
   }
-  // With `--fast` a test that failed or looped with the mutant next to other
-  // runs of its file tries it again with the file to itself before any run of
-  // the whole file: that run would be followed by the same retry to make the
-  // failure count (immich 4,080 such mutants on a 4-core runner), and a
+  // Without `--strict` a test that failed or looped with the mutant next to
+  // other runs of its file tries it again with the file to itself before any
+  // run of the whole file: that run would be followed by the same retry to make
+  // the failure count (immich 4,080 such mutants on a 4-core runner), and a
   // whole-file run of a loop waits out the test's limit.
-  if (fastLeads && settling) {
+  if (takeLeads && settling) {
     for (const mutant of retryAlone) {
       const left = besideLeft(status, mutant)
       if (only.has(mutant) || left.length === 0) continue
@@ -1895,7 +1880,7 @@ function planPhase(
   }
   // A limit on the files a mutant is run against may leave such a test's file
   // never run with a mutant it reaches, and the test, done once found unable to
-  // run twice, never tries it: so `--fast` left open 8 mutants mikro-orm's suite
+  // run twice, never tries it: so the default left open 8 mutants mikro-orm's suite
   // detects. Such a test runs once with each open mutant it has not tried and
   // its probes saw change a value. Not with every mutant it reaches: freelens's
   // 241 such tests drew from `Math.random`, and 4,207 such runs led 1 mutant.
@@ -2022,15 +2007,13 @@ function planPhase(
   // is to be run against that file whole all the same: every test there runs
   // with what the mutant did, which a try made once the file has loaded does
   // not show, and that run is made first. On element-plus `table` such tries
-  // took 1,299 s of 4,493 s with `--fast`. With `--led` alone a failed try
-  // ends the search, and they are made.
+  // took 1,299 s of 4,493 s by default.
   const wholeFirst = new Map<number, Set<string>>()
   const runsWhole = (mutant: number): Set<string> => {
     let files = wholeFirst.get(mutant)
     if (files) return files
     files = new Set()
     wholeFirst.set(mutant, files)
-    if (takeLeads && !fastLeads) return files
     const loads = (file: string) => runsAsLoads(file, mutant) && covering.get(mutant)?.has(file) === true
     if (confirmFiles === Infinity) {
       for (const file of covering.get(mutant) ?? []) if (loads(file)) files.add(file)
@@ -2061,7 +2044,7 @@ function planPhase(
   const tries = (id: string, mutant: number) =>
     only.has(mutant)
       ? settling && ((only.get(mutant)!.has(id) && !status.triedSole.get(mutant)?.has(id)) || again(id, mutant))
-      : !settling && !spent.has(mutant) && !(fastLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
+      : !settling && !spent.has(mutant) && !(takeLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
   // In a file that runs one process at a time tests do not try mutants
   // one by one: one worker would go through a file that takes seconds once
   // a round for as many rounds as it takes, where a run of the whole file
@@ -2110,7 +2093,7 @@ function planPhase(
   // few tries a round left over from workers a mutant had stopped, and five
   // rounds of 27 s to 92 s each went to them while every other mutant waited.
   let lists = remaining
-  // With `--led` nothing waits on the first tries at all: a mutant a test
+  // Without `--strict` nothing waits on the first tries at all: a mutant a test
   // kills is skipped by the others as they come to it, and what the first
   // tries were to spare is tries, where waiting cost rounds that each ended
   // on one slow try.
@@ -2131,7 +2114,7 @@ function planPhase(
   // A file already run with it has had that run: passed over, a mutant put
   // back after such runs went to one more test a round, and fast-check's
   // `NoRegression.spec.ts` took 84 rounds of 6.5 s for two mutants that loop
-  // in each of its tests. With `--led` the first lead is the answer.
+  // in each of its tests. Without `--strict` the first lead is the answer.
   const listed = new Set([...lists.values()].flat())
   const tryOn: RoundPlan['tryOn'] = {}
   if (!takeLeads) for (const [key, entry] of status.whole) {
@@ -2389,7 +2372,7 @@ function planPhase(
     // without settling anything is pending again, and the run that settles it
     // is what keeps it from being called survived.
     if (takeLeads && status.led.has(mutant) && (state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT)) return
-    if (fastLeads && retryAlone.has(mutant)) return
+    if (takeLeads && retryAlone.has(mutant)) return
     if (status.awaiting.has(mutant)) return
     const already = planned.get(wholeKey(mutant, file))
     if (already) {
@@ -2399,10 +2382,7 @@ function planPhase(
     // A run stopped for its memory is made again with the machine's memory
     // to hold, which only a run with nothing else running may have.
     if (!quiet && status.roomy.has(wholeKey(mutant, file))) {
-      // With `--led` no such run is made, as below: the mutant is to be left
-      // open, where with nothing found it was reported as survived.
-      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
-      else quietJobs.push([mutant, file])
+      quietJobs.push([mutant, file])
       return
     }
     const entry = status.whole.get(wholeKey(mutant, file))
@@ -2410,10 +2390,7 @@ function planPhase(
     const unknown =
       entry?.knowing === 0 && [...(status.witnesses.get(mutant) ?? [])].some((id) => status.tests.get(id)?.file === file)
     if (!quiet && !unknown && entry && entry.passed === 0 && entry.repeated === 0 && entry.failed + entry.timedOut + entry.died > 0) {
-      // With `--led` the run made with nothing else running is left out like the run a lead would get: in rea's
-      // `ReverseEngineeringService.ts` it was a round of its own for two mutants that a run had stopped hanging.
-      if (takeLeads && !fastLeads) besideOnly.set(mutant, file)
-      else quietJobs.push([mutant, file])
+      quietJobs.push([mutant, file])
       return
     }
     // The runs of a file that is run one process at a time stand in one
@@ -2666,8 +2643,8 @@ function planPhase(
       work.wholeMs = Math.max(work.wholeMs, walked ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testsMs.get(file) ?? 0))
     }
   }
-  // With `--fast` a test that failed or looped with a mutant next to other
-  // runs of its file tries it again with the file to itself, and a failure
+  // Without `--strict` a test that failed or looped with a mutant next to
+  // other runs of its file tries it again with the file to itself, and a failure
   // there waits a round for its trial: of the trials on CI, 4,170 of 5,144 on
   // immich `services` and 2,003 of 2,043 on element-plus `table` were such,
   // and their rounds took 247 s and 114 s. Where those tries are all the
@@ -2676,7 +2653,7 @@ function planPhase(
   // is the try with the file to itself and the trial at once. The file's
   // other tries wait for the next round: on immer one try of another mutant
   // sent 299 such tries of `base.js` to a round of their own.
-  if (fastLeads && settling && cloning) {
+  if (takeLeads && settling && cloning) {
     const retries = new Map<string, { mutant: number; test: string }[]>()
     const kept = new Set<string>()
     for (const [id, entry] of Object.entries(plan.tests)) {
@@ -3016,8 +2993,8 @@ function writeSession(
     loopFactor: options.loopFactor,
     loopSlack: options.loopSlack,
     mainPid: process.pid,
-    tryGroup: options.fast ? GROUP_SIZE : 1,
-    groupAudit: options.fast && process.env.VITANT_GROUP_AUDIT === '1',
+    tryGroup: options.strict ? 1 : GROUP_SIZE,
+    groupAudit: !options.strict && process.env.VITANT_GROUP_AUDIT === '1',
   }
   writeMutants(dir, generated, config)
   fs.writeFileSync(paths.preload, channelWatch)
@@ -3432,7 +3409,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
   watchedReads = []
   unconfirmed.clear()
   nearestFiles.clear()
-  besideOnly.clear()
   widening.why.clear()
   widening.passed.clear()
   widening.escalated.clear()
@@ -3476,7 +3452,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
 
   // Limits decide what counts as a timeout, so results from other limits do not carry over.
   const limits = [options.timeoutFactor, options.timeoutMs, options.loopFactor, options.loopSlack]
-  const print = fingerprint(options.root, vitestVersion, limits, options.config)
+  const print = fingerprint({ root: options.root, vitestVersion, limits, mode: options.strict ? 'strict' : 'default', config: options.config })
   let keys = options.incremental ? mutantKeys(generated, options.root) : []
   const cache = options.incremental ? loadCache(options.root, print) : undefined
   let hints = options.incremental ? hintKeys(generated, options.root) : []
@@ -3698,7 +3674,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const vitestStartedAt = performance.now()
   const addon = options.clone ? cloneAddon() : undefined
-  planLeads({ led: options.led, fast: options.fast, cloning: addon !== undefined, confirm: options.confirm })
+  planLeads({ leads: !options.strict, cloning: addon !== undefined, confirm: options.confirm })
   const outer = generated.siteTree.subarray(0, generated.siteMutants.length - 1)
   planGroups(config.tryGroup > 1 ? { size: config.tryGroup, outerOf: generated.mutants.map((mutant) => outer[mutant.site]) } : undefined)
   handing = cloning && major >= 4 && !reusesEnded
@@ -3879,8 +3855,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const left = Object.keys(leftOut.projects)
     if (left.length > 0) options.log(`not run for project(s): ${left.join(', ')}`)
     if (options.incremental && options.changed !== undefined) {
-      // Left to `--fast`: the selection trusts what the last run saw, and a test that reads a changed file without loading it is not seen.
-      if (!options.fast) selection = { reason: 'that is made with --fast alone' }
+      // Not with `--strict`: the selection trusts what the last run saw, and a test that reads a changed file without loading it is not seen.
+      if (options.strict) selection = { reason: 'that is not made with --strict' }
       else if (!cache) selection = { reason: 'no cache of a run with this config, these limits and this Vitest' }
       else {
         try {
@@ -4134,13 +4110,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
       // the failure, or the test that failed turned out to fail by chance,
       // in which case the run it ended never got to the tests after it.
       for (let mutant = 0; mutant < state.length; mutant++) {
-        // With `--led` a lead is all that is asked for, also one that came to
-        // count only after its mutant had gone back: a test's one run in a
-        // copy counts once a copy with no mutant has passed it, and five
+        // Without `--strict` a lead is all that is asked for, also one that
+        // came to count only after its mutant had gone back: a test's one run
+        // in a copy counts once a copy with no mutant has passed it, and five
         // mutants of rea's `ExecFileOutput.ts` led that way went on to be run
-        // whole, with nothing else running at the end. With `--fast` a lead
-        // waiting for its trial is kept from other tests' tries the same way,
-        // and reported as pending should the run end before the trial.
+        // whole, with nothing else running at the end. A lead waiting for its
+        // trial is kept from other tests' tries the same way, and reported as
+        // pending should the run end before the trial.
         if (takeLeads && (status.led.has(mutant) || status.awaiting.has(mutant)) && !status.detected.has(mutant)) {
           retryAlone.delete(mutant)
           if (state[mutant] === MUTANT_PENDING || state[mutant] === MUTANT_STALLED) {
@@ -4149,8 +4125,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
           }
           continue
         }
-        // With `--fast` a loop made next to other runs is tried again alone before anything else is made of the mutant.
-        if (fastLeads && !status.detected.has(mutant) && (retryAlone.has(mutant) || state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT) && besideLeft(status, mutant).length > 0) {
+        // Without `--strict` a loop made next to other runs is tried again alone before anything else is made of the mutant.
+        if (takeLeads && !status.detected.has(mutant) && (retryAlone.has(mutant) || state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT) && besideLeft(status, mutant).length > 0) {
           retryAlone.add(mutant)
           if (state[mutant] !== MUTANT_PENDING) {
             state[mutant] = MUTANT_PENDING
@@ -4301,9 +4277,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
         // of a round that had a handful of tries left in each of sixty files.
         const taints = status.taints.get(spec.moduleId) ?? 0
         const likely = (taints * (toTry.get(spec.moduleId) ?? 0)) / Math.max(1, tried.get(spec.moduleId) ?? 0)
-        // With `--led`, whose tries all come in one round, twice the file's share: a worker cannot move to
-        // another file, and rea's `ReverseEngineeringService.ts` went from 188 s to 149 s. Without the
-        // option the extra workers cost more than they spared, immer 75 s against 82 s.
+        // Without `--strict`, whose tries all come in one round, twice the file's share: a worker cannot move to
+        // another file, and rea's `ReverseEngineeringService.ts` went from 188 s to 149 s. With
+        // `--strict` the extra workers cost more than they spared, immer 75 s against 82 s.
         // A pass one worker makes is a chunk of its own, the rest the file's tries.
         let measured = next.plan.measure.includes(spec.moduleId) ? 1 : 0
         const chunks = work.chunks - measured
@@ -4698,7 +4674,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     else if (detected.has(mutant.id)) status = 'Timeout'
     else if (pending || retryAlone.has(mutant.id)) status = 'Pending'
     else if (takeLeads && (state[mutant.id] === MUTANT_KILLED || state[mutant.id] === MUTANT_TIMEOUT)) status = ledBy.has(mutant.id) ? 'Led' : 'Pending'
-    else if (coveredBy[mutant.id] > 0 || (isStatic && judgeStatic)) status = unconfirmed.has(mutant.id) || besideOnly.has(mutant.id) || scatteredIn.has(mutant.id) || leftOut.length + wavered.length + doubted.length > 0 ? 'Unconfirmed' : 'Survived'
+    else if (coveredBy[mutant.id] > 0 || (isStatic && judgeStatic)) status = unconfirmed.has(mutant.id) || scatteredIn.has(mutant.id) || leftOut.length + wavered.length + doubted.length > 0 ? 'Unconfirmed' : 'Survived'
     else status = isStatic ? 'Static' : 'NoCoverage'
     counts[status]++
     return {
@@ -4717,13 +4693,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
       wavered: status === 'Unconfirmed' && wavered.length > 0 ? wavered : undefined,
       doubted: status === 'Unconfirmed' && doubted.length > 0 ? doubted : undefined,
       scattered: status === 'Unconfirmed' && scattered.length > 0 ? scattered : undefined,
-      besideOnly: status === 'Unconfirmed' && besideOnly.has(mutant.id) ? relative(options.root, besideOnly.get(mutant.id)!) : undefined,
-      led: status === 'Led' ? { tests: [...ledBy.get(mutant.id)!.tests].map((id) => (known.get(id) ? label(known.get(id)!) : id)), sole: ledBy.get(mutant.id)!.sole } : undefined,
+      led: status === 'Led' ? { tests: [...ledBy.get(mutant.id)!].map((id) => (known.get(id) ? label(known.get(id)!) : id)) } : undefined,
       evidence: detected.has(mutant.id) ? proof(mutant.id) : undefined,
     }
   })
 
   return {
+    mode: options.strict ? 'strict' : 'default',
     mutants,
     counts,
     timings: { generateMs, compareMs, vitestMs, totalMs: performance.now() - startedAt },
