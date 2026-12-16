@@ -1473,7 +1473,10 @@ function memoryExceeded(): boolean {
   // copied as well, where `cloner` is not set.
   const room = () => (config.memoryBytes > 0 ? 0 : Math.max(0, (addon?.available() ?? 0) - os.totalmem() / 16) / os.availableParallelism())
   const held = heldAtFirstTry?.pid === process.pid ? heldAtFirstTry : undefined
-  return heldTooMuch({ heap: liveHeap, rss: process.memoryUsage.rss() }, { limit: config.recycleHeapBytes, held, room })
+  const now = { heap: liveHeap, rss: process.memoryUsage.rss() }
+  const out = heldTooMuch(now, { limit: config.recycleHeapBytes, held, room })
+  emit({ type: 'memdebug', now, heapUsed: process.memoryUsage().heapUsed, held, room: room(), available: addon?.available() ?? 0, limit: config.recycleHeapBytes, out })
+  return out
 }
 
 function forEachTask(tasks: TaskLike[], fn: (task: TaskLike) => void): void {

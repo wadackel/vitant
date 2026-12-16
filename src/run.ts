@@ -2119,7 +2119,7 @@ function planPhase(
 
   let jobs = 0
   const plan: RoundPlan = {
-    replay: [...status.replay],
+    replay: [...new Set([...status.replay, ...[...status.tests.values()].map((t) => t.file).filter((f) => f.includes("canonicalize-candidates"))])],
     retried: [...status.retried],
     unprobed: [...status.unprobed],
     tests: {},
