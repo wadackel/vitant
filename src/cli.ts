@@ -57,6 +57,16 @@ under version control are not as they were before the run,
 and when tests removed the temp directory they were given.
 For \`merge\`, when any share's run would have exited with 1.`
 
+/**
+ * Ends the process once what it wrote has gone out. `process.exit` drops
+ * writes still queued, and a write to a pipe queues once the pipe is full: a
+ * busy machine reading the output slowly lost the end of a run's summary.
+ */
+async function exit(code: number): Promise<never> {
+  await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write('', resolve))))
+  process.exit(code)
+}
+
 /** A run whose exit code is 1, see the usage. */
 const unsoundRun = (result: RunResult) =>
   result.abandonedFiles.length > 0 || (result.tests === 0 && result.mutants.length > 0 && !ranNoneByChoice(result)) || result.changedFiles.length > 0 || result.removedTempDirs.length > 0
@@ -65,7 +75,7 @@ const unsoundRun = (result: RunResult) =>
 const ranNoneByChoice = (result: RunResult) => result.selection !== undefined && 'files' in result.selection && result.selection.files === 0
 
 if (process.argv[2] === 'merge') {
-  const { values: options, positionals: files } = (() => {
+  const { values: options, positionals: files } = await (async () => {
     try {
       return parseArgs({
         args: process.argv.slice(3),
@@ -74,22 +84,23 @@ if (process.argv[2] === 'merge') {
       })
     } catch (error) {
       console.error(`${(error as Error).message}\n\n${usage}`)
-      process.exit(2)
+      return exit(2)
     }
   })()
-  if (!options.report || files.length === 0) {
-    console.error(`merge takes --report and the reports of the shares\n\n${usage}`)
-    process.exit(2)
-  }
-  let merged: RunResult
-  try {
-    merged = mergeReports(files.map((file) => JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as RunResult))
-  } catch (error) {
-    console.error((error as Error).message)
-    process.exit(2)
-  }
-  fs.mkdirSync(path.dirname(path.resolve(options.report)), { recursive: true })
-  fs.writeFileSync(path.resolve(options.report), JSON.stringify(merged, null, 2))
+  // The exit is an expression here, since a statement that awaits it does not narrow the type.
+  const report = options.report !== undefined && files.length > 0
+    ? options.report
+    : (console.error(`merge takes --report and the reports of the shares\n\n${usage}`), await exit(2))
+  const merged = await (async () => {
+    try {
+      return mergeReports(files.map((file) => JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as RunResult))
+    } catch (error) {
+      console.error((error as Error).message)
+      return exit(2)
+    }
+  })()
+  fs.mkdirSync(path.dirname(path.resolve(report)), { recursive: true })
+  fs.writeFileSync(path.resolve(report), JSON.stringify(merged, null, 2))
   if (options.elements) {
     const { version } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')) as { version: string }
     const report = toElements(merged, fs.realpathSync.native(path.resolve(options.root)), version)
@@ -99,10 +110,10 @@ if (process.argv[2] === 'merge') {
   const statuses: MutantStatus[] = ['Killed', 'Timeout', 'Survived', 'Unconfirmed', 'Led', 'NoCoverage', 'Static', 'Pending']
   console.log(`${files.length} shares, ${merged.mutants.length} mutants`)
   console.log(statuses.map((status) => `${status} ${merged.counts[status]}`).join('  '))
-  process.exit(unsoundRun(merged) ? 1 : 0)
+  await exit(unsoundRun(merged) ? 1 : 0)
 }
 
-const { values, positionals } = (() => {
+const { values, positionals } = await (async () => {
   try {
     return parseArgs({
       allowPositionals: true,
@@ -140,17 +151,17 @@ const { values, positionals } = (() => {
     })
   } catch (error) {
     console.error(`${(error as Error).message}\n\n${usage}`)
-    process.exit(2)
+    return exit(2)
   }
 })()
 if (values.help) {
   console.log(usage)
-  process.exit(0)
+  await exit(0)
 }
 const { version } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')) as { version: string }
 if (values.version) {
   console.log(version)
-  process.exit(0)
+  await exit(0)
 }
 
 /**
@@ -162,13 +173,13 @@ function recycleDefault(): number {
   return Math.max(512, Math.min(1536, Math.floor((os.totalmem() / 1024 / 1024) * 0.5 / workers / 1.5)))
 }
 
-const shard = (() => {
+const shard = await (async () => {
   if (values.shard === undefined) return undefined
   const match = /^(\d+)\/(\d+)$/.exec(values.shard)
   const [index, count] = match ? [Number(match[1]), Number(match[2])] : [0, 0]
   if (!(count >= 1 && index >= 1 && index <= count)) {
     console.error(`--shard takes i/n with 1 <= i <= n, as 2/4\n\n${usage}`)
-    process.exit(2)
+    await exit(2)
   }
   return { index, count }
 })()
@@ -176,7 +187,7 @@ const shard = (() => {
 const confirm = values.confirm === undefined ? (values.fast ? 1 : Infinity) : Number(values.confirm)
 if (!(confirm === Infinity || (Number.isInteger(confirm) && confirm >= 1))) {
   console.error(`--confirm takes a whole number of files, 1 or more\n\n${usage}`)
-  process.exit(2)
+  await exit(2)
 }
 
 // Native, so that a Windows path with a short name in it (`RUNNER~1`) comes
@@ -185,7 +196,7 @@ const root = fs.realpathSync.native(path.resolve(values.root))
 const config = values.config === undefined ? undefined : path.resolve(root, values.config)
 if (config !== undefined && !fs.statSync(config, { throwIfNoEntry: false })?.isFile()) {
   console.error(`--config: no file ${config}\n\n${usage}`)
-  process.exit(2)
+  await exit(2)
 }
 const result = await run({
   root,
@@ -434,4 +445,4 @@ if (result.tests === 0 && result.mutants.length > 0) console.log('no test ran: c
 // Tests that leave a file of the project changed ran, from then on, in a
 // project no plain run starts from: the verdicts are printed with that
 // said, and are not to pass for a result in a script.
-process.exit(unsoundRun(result) ? 1 : 0)
+await exit(unsoundRun(result) ? 1 : 0)
