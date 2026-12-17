@@ -2272,6 +2272,14 @@ function planPhase(
    */
   const settledBy = (file: string, test: string | undefined): boolean =>
     test !== undefined && status.sharing.has(file) && !status.sharingForGood.has(file) && (status.order.get(file)?.indexOf(test) ?? -1) > 0
+  /**
+   * Whether a trial of `test` with mutant `of` (-1 for none) is copied before
+   * the test by a process that ran the tests before it with no mutant on,
+   * see `WholeJob.before`: not where such a copy was refused for the file or
+   * the mutant, which the copy's `walk` record says.
+   */
+  const walkedTo = (of: number, file: string, test: string): boolean =>
+    cloning && !status.unwalked.has(file) && !status.unwalked.has(wholeKey(of, file)) && (!status.sharing.has(file) || settledBy(file, test))
   const trialJob = (of: number, file: string, test: string, checksLead: boolean, walked = false): WholeJob => ({
     id: jobs++,
     mutant: of,
@@ -2294,19 +2302,24 @@ function planPhase(
     plain: false,
   })
   /** First the run that shows the test passes in a copy at all, once per test. */
-  const showApart = (file: string, test: string, checksLead: boolean): boolean => {
+  const showApart = (file: string, test: string, checksLead: boolean, walked = false): boolean => {
     if (shown.has(test)) return false
     shown.add(test)
     if (status.apart.get(test) === undefined) {
-      ;(plan.whole[file] ??= []).push(trialJob(-1, file, test, checksLead))
+      ;(plan.whole[file] ??= []).push(trialJob(-1, file, test, checksLead, walked))
       addWork(file, 0, 0, 1)
     }
     return true
   }
+  // Each copy is made before the test by a process that runs the tests
+  // before it once, as for a lead's trial, and ends with the test, so the
+  // test runs once in it. Each copy going through those tests itself, 102
+  // trials of element-plus's `table.test.ts` took 308 s in one process,
+  // nearly all of it the 2 to 6 s of tests before theirs.
   for (const { mutant, file, test } of trials) {
-    const job = (of: number) => trialJob(of, file, test, false)
+    const job = (of: number) => trialJob(of, file, test, false, walkedTo(of, file, test))
     const list = (plan.whole[file] ??= [])
-    if (showApart(file, test, false)) {
+    if (showApart(file, test, false, walkedTo(-1, file, test))) {
       // Then mutants the file is known to pass with, which the test is to
       // pass with too. A test trying mutants in a worker meets such mutants
       // as a matter of course, and one that fails by chance is found out by
@@ -2321,7 +2334,8 @@ function planPhase(
     }
     list.push(job(mutant))
     addWork(file, 0, 0, 1)
-    workByFile.get(file)!.wholeMs = testsMs.get(file) ?? 0
+    const work = workByFile.get(file)!
+    work.wholeMs = Math.max(work.wholeMs, walkedTo(mutant, file, test) ? (status.tests.get(test)!.coverage?.baselineMs ?? 0) + TRIAL_COPY_MS : (testsMs.get(file) ?? 0))
   }
   /** Runs that are to be made with nothing else running, which is a round of their own. */
   const quietJobs: [number, string][] = []
@@ -2628,11 +2642,7 @@ function planPhase(
     if (status.detected.has(mutant)) continue
     for (const test of ids) {
       const file = status.tests.get(test)!.file
-      const walked =
-        cloning &&
-        !status.unwalked.has(file) &&
-        !status.unwalked.has(wholeKey(mutant, file)) &&
-        (!status.sharing.has(file) || settledBy(file, test))
+      const walked = walkedTo(mutant, file, test)
       if (!walked) showApart(file, test, true)
       ;(plan.whole[file] ??= []).push(trialJob(mutant, file, test, true, walked))
       addWork(file, 0, 0, 1)
