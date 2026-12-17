@@ -906,6 +906,11 @@ describe('with a limit on the files a mutant is run against, a mutant one test f
     expect(plan([{ type: 'whole', file: copy, mutant: 0, verdict: 'passed', by: 'copied after load', at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
   })
 
+  it('gives it no test once it has stopped or killed a worker, as it could stop one in each', () => {
+    expect(plan([{ type: 'stall', id: 'tried', mutant: 0, cold: false, whole: false, by: 'cpu', at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+    expect(plan([{ type: 'died', mutant: 0, at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+  })
+
   it('gives it no test without a limit, where every file that reaches it is run whole', () => {
     planLeads({ leads: false, cloning: true })
     expect(plan().tests.copy).toBeUndefined()

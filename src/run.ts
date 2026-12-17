@@ -1921,9 +1921,10 @@ function planPhase(
   // had tried it before the failure is timing, the first round's try budget for
   // one: hono's mutant 518 was led where the test that detects it came first,
   // and unconfirmed where one whose failure came to nothing did. Without a
-  // limit every file that reaches the mutant is run whole.
+  // limit every file that reaches the mutant is run whole. Not one that has
+  // stopped or killed a worker: each test given it could stop one more.
   const released = (id: string, mutant: number) =>
-    confirmFiles !== Infinity && spent.has(mutant) && !status.whole.has(wholeKey(mutant, status.tests.get(id)!.file))
+    confirmFiles !== Infinity && spent.has(mutant) && !status.stopped.has(mutant) && !status.whole.has(wholeKey(mutant, status.tests.get(id)!.file))
   const covering = new Map<number, Set<string>>()
   for (const test of status.tests.values()) {
     // What only the hooks after a test meet no test tried, and the file's run is all there is.
@@ -2102,9 +2103,9 @@ function planPhase(
   // rounds of 27 s to 92 s each went to them while every other mutant waited.
   let lists = remaining
   // Without `--strict` nothing waits on the first tries at all: a mutant a test
-  // kills is skipped by the others as they come to it, and what the first
-  // tries were to spare is tries, where waiting cost rounds that each ended
-  // on one slow try.
+  // kills is skipped by the others as they come to it, but by those it is
+  // released to, and what the first tries were to spare is tries, where
+  // waiting cost rounds that each ended on one slow try.
   if (picks.size > 0 && !settling && takeLeads) {
     lists = new Map(remaining)
     for (const [id, mutants] of picks) lists.set(id, [...new Set([...mutants, ...(remaining.get(id) ?? [])])])

@@ -3584,8 +3584,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     }
 
     /**
-     * The pending mutants this worker is to try next for the test: one, or
-     * with `tryGroup` a group of up to that many, or none.
+     * The mutants this worker is to try next for the test, pending or
+     * released to it (`PlannedTest.released`): one, or with `tryGroup` a
+     * group of up to that many, or none.
      */
     private nextTry(run: TestRun): number[] {
       if (run.nonRepeatable || run.needsReplay || run.baselineRetry) return []
@@ -3594,8 +3595,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (!plan && this.trialMs + preciseNow() - run.startedAt - run.baselineMs > TRIAL_BUDGET_MS) return []
       const testId = this.active!.test.id
       const released = run.planned?.released
-      const open = (mutant: number) =>
-        (readState(mutant) === MUTANT_PENDING || released?.includes(mutant) === true) && !fs.existsSync(taintedMark(testId, mutant))
+      // A released mutant another test stopped its worker on in this round is
+      // not tried again: it could stop this one too.
+      const open = (mutant: number) => {
+        const state = readState(mutant)
+        return (state === MUTANT_PENDING || (state !== MUTANT_STALLED && released?.includes(mutant) === true)) && !fs.existsSync(taintedMark(testId, mutant))
+      }
       while (run.alone.length > 0) {
         const mutant = run.alone.shift()!
         if (open(mutant)) return [mutant]
@@ -3621,8 +3626,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     }
 
     /**
-     * The next pending mutant of the test's queue, those passed over for a
-     * group first, or -1; with `more`, from the test's next chunk once this
+     * The next mutant of the test's queue that `open` lets through, those
+     * passed over for a group first, or -1; with `more`, from the test's next chunk once this
      * one is through.
      */
     private nextMutant(run: TestRun, open: (mutant: number) => boolean, more: boolean): number {
