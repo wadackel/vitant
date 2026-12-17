@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, planSamples, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
 import { COPIES_LOST_FOR_GOOD } from '../src/session.ts'
 
 const loading = '/project/loading.test.ts'
@@ -446,15 +446,75 @@ describe('without --strict, a mutant a worker was stopped on while a test tried 
   })
 })
 
+describe('with a limit on the files a mutant is run against, a sample held back by a mutant that may still pass the nearest file', () => {
+  // Mutants 1 to 8 passed `near`, the nearest file, and one of them is drawn
+  // to be run against `far` as well, unless mutant 0, first by key, may
+  // still come to pass `near` and be the one drawn.
+  const near = '/p/a.test.ts'
+  const far = '/p/b.test.ts'
+  const ids = [...Array(9).keys()]
+  const MUTANT_KILLED = 1
+  const records: SessionRecord[] = [
+    ...[near, far].map((file) => ({ type: 'file', file, tests: [file], staticSites: [], complete: true, at: 0 }) as SessionRecord),
+    ...[near, far].map((file) => probe(file, file, { sites: ids, covered: ids, at: 1 })),
+    probe(near, near, { mode: 'planned', survived: ids.slice(1), attempts: 8, at: 2 }),
+    probe(far, far, { mode: 'planned', survived: ids, attempts: 9, at: 2 }),
+    ...ids.slice(1).map((mutant) => ({ type: 'whole', file: near, mutant, verdict: 'passed', by: 'copied after load', at: 3 }) as SessionRecord),
+  ]
+  const restless = { type: 'calm', file: near, verdict: 'failed', tests: [], at: 4 } as SessionRecord
+  /** A lead of `near`'s test with mutant 0, its trial still to be made. */
+  const lead = [
+    probe(near, near, { mode: 'planned', killed: [0], attempts: 1, at: 2 }),
+    { type: 'apart', file: near, test: near, verdict: 'passed', at: 2 } as SessionRecord,
+  ]
+  const trial = probe(near, near, { mode: 'planned', baseline: 'skip', copied: true, sole: true, killed: [0], attempts: 1, at: 3 })
+  const tried = probe(near, near, { mode: 'planned', survived: [0], attempts: 1, at: 2 })
+  const drawn = (more: SessionRecord[], state = 0) => {
+    planSamples(ids.map((id) => String(id).padStart(2, '0')))
+    const { plan } = planRound(inspect([...records, ...more]), new Uint8Array([state, ...ids.slice(1).map(() => 0)]), [near, far], new Map(), ids, ids.map(() => 0))
+    return (plan.whole[far] ?? []).map((job) => job.mutant)
+  }
+  beforeEach(() => planLeads({ leads: true, cloning: true, confirm: 1 }))
+  afterEach(() => {
+    planLeads({ leads: false, cloning: false })
+    planSamples([])
+  })
+
+  it('waits while that mutant is pending a run of the nearest file', () => {
+    expect(drawn([tried])).toEqual([])
+  })
+
+  it('does not wait for one whose nearest file runs no more, failing with no mutant on', () => {
+    expect(drawn([tried, restless])).toEqual([1])
+  })
+
+  it('waits while a failure of that mutant is still to be settled, by its trial or a run of its file', () => {
+    expect(drawn(lead, MUTANT_KILLED)).toEqual([])
+  })
+
+  it('does not wait for a failure nothing is left to settle, the file of its lead running no more', () => {
+    expect(drawn([...lead, restless], MUTANT_KILLED)).toEqual([1])
+  })
+
+  it('does not wait for a mutant led', () => {
+    expect(drawn([...lead, trial], MUTANT_KILLED)).toEqual([1])
+  })
+})
+
 describe('with a limit on the files a mutant is run against, the files beyond it it is run against all the same', () => {
   const files = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts', '/p/e.test.ts']
   const mutant = (id: number, more: Partial<Parameters<typeof beyondLimit>[1]> = {}) =>
     ({ id, source: 0, loading: false, ranked: files, within: new Set(files.slice(0, 1)), passedWithin: true, ...more })
-  const failure = (inert = 0) => ({ failed: 1, timedOut: 0, died: 0, inert })
-  const pass = { failed: 0, timedOut: 0, died: 0, inert: 0 }
+  const failure = (inert = 0) => ({ failed: 1, timedOut: 0, died: 0, inert, passed: 0 })
+  const pass = { failed: 0, timedOut: 0, died: 0, inert: 0, passed: 1 }
+  const runs = (whole: [string, ReturnType<typeof failure>][], led: [number, string[]][] = []) =>
+    ({ whole: new Map(whole), led: new Map(led.map(([mutant, tests]) => [mutant, new Set(tests)])), fileOf: (test: string) => test.split(' > ')[0] })
+  /** Keys in the order of the ids. */
+  const inOrder = Array.from({ length: 2000 }, (_, id) => String(id).padStart(6, '0'))
+  const none = new Map<number, number[]>()
 
   it('are every file for a load-time mutant whose module three files or fewer load, before any has passed', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const few = files.slice(0, 3)
     expect(beyondLimit(state, mutant(0, { loading: true, ranked: few, passedWithin: false }))).toEqual(few.slice(1))
     expect(state.why.get(0)).toBe('few')
@@ -463,7 +523,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
   })
 
   it('are, for one more of them, the file the most others of its source failed in once the nearest passed, ties by path', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const failedLoading = new Map([[files[4], 2], [files[2], 3], [files[3], 3]])
     expect(beyondLimit(state, mutant(0, { loading: true, passedWithin: false, failedLoading }))).toEqual([])
     expect(beyondLimit(state, mutant(0, { loading: true, failedLoading }))).toEqual([files[2]])
@@ -472,11 +532,11 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     // A file within the limit is not one to add.
     expect(beyondLimit(state, mutant(1, { loading: true, within: new Set(files.slice(0, 3)), failedLoading }))).toEqual([files[3]])
     expect(beyondLimit(state, mutant(2, { loading: true }))).toEqual([])
-    expect(drawSamples(state)).toEqual([])
+    expect(drawSamples(state, none)).toEqual([])
   })
 
   it('are every file for the first of a source file\'s mutants that passed the nearest, one for every eight, up to eight', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const seen = (ids: number[], source = 0) => {
       for (const id of ids) {
         // A mutant still to pass the nearest is not counted, and one seen again in a later round counts once.
@@ -484,7 +544,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
         expect(beyondLimit(state, mutant(id, { source }))).toEqual([])
         beyondLimit(state, mutant(id, { source }))
       }
-      return drawSamples(state)
+      return drawSamples(state, none)
     }
     expect(seen([...Array(7).keys()])).toEqual([])
     expect(seen([7, 8, 9])).toEqual([0])
@@ -496,21 +556,60 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(state.why.get(3)).toBe('sampled')
   })
 
+  it('are the same mutants whichever order and rounds the mutants passed the nearest in', () => {
+    // Keys in the reverse order of the ids: mutant 15 comes first.
+    const keys = Array.from({ length: 16 }, (_, id) => String(15 - id).padStart(2, '0'))
+    const drawn = (rounds: number[][]) => {
+      const state = newWidening(keys)
+      return rounds.flatMap((round, index) => {
+        for (const id of round) beyondLimit(state, mutant(id))
+        return drawSamples(state, new Map([[0, rounds.slice(index + 1).flat()]]))
+      }).sort((a, b) => a - b)
+    }
+    const ids = [...Array(16).keys()]
+    expect(drawn([ids])).toEqual([14, 15])
+    // Two of sixteen, and one of the first eight, which may not be one of the two while 15 may still pass.
+    expect(drawn([ids.slice(0, 8), ids.slice(8)])).toEqual([14, 15])
+    expect(drawn([ids.slice(8), ids.slice(0, 8)])).toEqual([14, 15])
+    expect(drawn([ids.slice(4, 12), ids.slice(12), ids.slice(0, 4)])).toEqual([14, 15])
+    // A mutant that may still pass and then does not, detected, holds back no other.
+    const state = newWidening(keys)
+    for (const id of ids.slice(0, 15)) beyondLimit(state, mutant(id))
+    expect(drawSamples(state, new Map([[0, [15]]]))).toEqual([])
+    expect(drawSamples(state, none)).toEqual([14])
+    // One that passed and has a failure still to settle, given among those that may still pass as well, counts once.
+    const twice = newWidening(keys)
+    for (const id of ids) beyondLimit(twice, mutant(id))
+    expect(drawSamples(twice, new Map([[0, [15]]]))).toEqual([15, 14])
+  })
+
   it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
-    expect(drawSamples(state)).toEqual([0])
+    expect(drawSamples(state, none)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
     // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
-    escalate(state, new Map([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
+    escalate(state, runs([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
     expect(state.escalated.size).toBe(0)
     expect(beyondLimit(state, mutant(3))).toEqual([])
-    escalate(state, new Map([['0\n' + files[3], failure()]]), sourceOf)
+    escalate(state, runs([['0\n' + files[3], failure()]]), sourceOf)
     expect([...state.escalated]).toEqual([[0, 0]])
     expect(beyondLimit(state, mutant(3))).toEqual(files.slice(1))
     expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
     expect(state.why.get(20)).toBe('escalated')
     expect(beyondLimit(state, mutant(8, { source: 1 }))).toEqual([])
+  })
+
+  // Drawn after a test that cannot run twice led it, the mutant has no run of that file to fail.
+  it('are every file for every mutant of a source once a sampled one was led by a test of a file it has not passed', () => {
+    const state = newWidening(inOrder)
+    for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
+    expect(drawSamples(state, none)).toEqual([0])
+    const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0]
+    escalate(state, runs([['0\n' + files[0], pass]], [[0, [`${files[0]} > near`]], [3, [`${files[2]} > far`]]]), sourceOf)
+    expect(state.escalated.size).toBe(0)
+    escalate(state, runs([['0\n' + files[0], pass]], [[0, [`${files[0]} > near`, `${files[2]} > far`]]]), sourceOf)
+    expect([...state.escalated]).toEqual([[0, 0]])
   })
 })
 
@@ -886,5 +985,58 @@ describe('a run made to see whether a test can run twice, stopped by the watchdo
   it('takes a stop that marks it as one that cannot run twice, whatever order the records come in', () => {
     const status = inspect([stop('once', 0), ...doubted, stop('stumble', 0)])
     expect(status.tests.get(file)?.done).toBe(true)
+  })
+})
+
+describe('with a limit on the files a mutant is run against, a mutant one test failed with, where that failure came to nothing', () => {
+  // As hono's mutant 518 in `router`: the test that fails with it only after
+  // its own earlier runs came to it first, its trial and its file passed, and
+  // the test of a farther file that detects it had not tried it.
+  // `fixtures/basic/test/tokens.*.test.ts` keep it.
+  const wide = '/project/tokens.wide.test.ts'
+  const copy = '/project/tokens.copy.test.ts'
+  const records: SessionRecord[] = [
+    { type: 'file', file: wide, tests: ['wide'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'file', file: copy, tests: ['copy', 'tried', 'apart'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(wide, 'wide', { sites: [0, 1, 2], covered: [0], killed: [0], attempts: 1, at: 1 }),
+    // Passed over, or never reached in the round: no record says which.
+    probe(copy, 'copy', { sites: [0], covered: [0], at: 1 }),
+    probe(copy, 'tried', { sites: [0], covered: [0], survived: [0], attempts: 1, at: 1 }),
+    probe(copy, 'apart', { sites: [1], covered: [], at: 1 }),
+    { type: 'apart', file: wide, test: 'wide', verdict: 'passed', at: 2 } as SessionRecord,
+    probe(wide, 'wide', { mode: 'planned', baseline: 'skip', copied: true, sole: true, attempts: 1, survived: [0], at: 3 }),
+    { type: 'whole', file: wide, mutant: 0, verdict: 'passed', by: 'copied after load', at: 4 } as SessionRecord,
+  ]
+  const plan = (more: SessionRecord[] = []) =>
+    planRound(inspect([...records, ...more]), new Uint8Array([0]), [wide, copy], new Map(), [0], [0]).plan
+  beforeEach(() => planLeads({ leads: true, cloning: true, confirm: 1 }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
+
+  it('gives a test that reaches it and has not tried it its try, whatever another test finds with it in the round', () => {
+    expect(plan().tests.copy).toMatchObject({ mutants: [0], released: [0] })
+    expect(plan().tests.wide).toBeUndefined()
+  })
+
+  it('gives it no test that has tried it or does not reach it', () => {
+    expect(plan().tests.tried).toBeUndefined()
+    expect(plan().tests.apart).toBeUndefined()
+  })
+
+  it('gives it the test once', () => {
+    expect(plan([probe(copy, 'copy', { mode: 'planned', sole: true, survived: [0], attempts: 1, at: 5 })]).tests.copy).toBeUndefined()
+  })
+
+  it('gives it no test where its file has been run with the mutant', () => {
+    expect(plan([{ type: 'whole', file: copy, mutant: 0, verdict: 'passed', by: 'copied after load', at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+  })
+
+  it('gives it no test once it has stopped or killed a worker, as it could stop one in each', () => {
+    expect(plan([{ type: 'stall', id: 'tried', mutant: 0, cold: false, whole: false, by: 'cpu', at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+    expect(plan([{ type: 'died', mutant: 0, at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+  })
+
+  it('gives it no test without a limit, where every file that reaches it is run whole', () => {
+    planLeads({ leads: false, cloning: true })
+    expect(plan().tests.copy).toBeUndefined()
   })
 })

@@ -129,69 +129,67 @@ How each step was arrived at, what it costs, and what went wrong before it exist
 
 ## Benchmark
 
-StrykerJS 10.1.1 and vitant at [1136da8](https://github.com/wadackel/vitant/commit/1136da806ea0b690c96ca70271fc3e14f2300ce5), one after the other in each job, one run each, on 7 December 2026 on four-core Ubuntu 24.04 runners ([run](https://github.com/wadackel/vitant/actions/runs/47742585133)). The macOS columns are of vitant at [b8398d2](https://github.com/wadackel/vitant/commit/b8398d251aa2bfcf099673c67e9a95e2682b953b), from 1 to 2 December 2026 on three-core macOS 15 runners, an Apple M1 ([run](https://github.com/wadackel/vitant/actions/runs/46552357476)). Every report of vitant left no mutant pending and agreed with every stored ground-truth entry it judged; on headlamp `api` on macOS vitant did not finish within a job's six hours and left no report; run again in four shares of its files, a job each, to check its verdicts ([run](https://github.com/wadackel/vitant/actions/runs/46815792161)), it left no mutant pending and agreed with every entry it judged, and the shares' times are not a benchmark time. Only times from one job compare, and the processor of each Linux job is named. Why StrykerJS does not start where it does not, and what is known of why vitant is the slower where it is: [docs/benchmark.md](docs/benchmark.md#every-target-at-1136da8); which macOS rows ran in jobs of their own: [the run at b8398d2](docs/benchmark.md#every-target-at-b8398d2).
+StrykerJS 10.1.1 and vitant at [7370ec0](https://github.com/wadackel/vitant/commit/7370ec02ed52d1d40af718759d1a570fcaca018d), one after the other in each job, one run each, on 17 December 2026 on four-core Ubuntu 24.04 runners ([run](https://github.com/wadackel/vitant/actions/runs/49940342486)); vitant `--strict` in jobs of its own the same day ([run](https://github.com/wadackel/vitant/actions/runs/49940346689)). Every Linux report left no mutant pending and none had a verdict the suite disagrees with but as stored notes say. For the default, "agree" counts a Led mutant the suite fails with, and "not judged" counts mutants reported as Static or Unconfirmed: the suite detects 82 of the 14,232 the default reported undetected, all of them Unconfirmed ([per scope](docs/benchmark.md#unconfirmed-mutants-the-suite-detects)). The macOS columns are of vitant at [b8398d2](https://github.com/wadackel/vitant/commit/b8398d251aa2bfcf099673c67e9a95e2682b953b), from 1 to 2 December 2026 on three-core macOS 15 runners, an Apple M1 ([run](https://github.com/wadackel/vitant/actions/runs/46552357476)), whose default was what `--strict` is now but for its runs alone on the machine; they are to be made again with the default. There every report agreed with every stored ground-truth entry it judged; on headlamp `api` on macOS vitant did not finish within a job's six hours and left no report; run again in four shares of its files, a job each, to check its verdicts ([run](https://github.com/wadackel/vitant/actions/runs/46815792161)), it left no mutant pending and agreed with every entry it judged, and the shares' times are not a benchmark time. Only times from one job compare, and the processor of each Linux job is named. Why StrykerJS does not start where it does not, and what is known of why vitant is the slower where it is: [docs/benchmark.md](docs/benchmark.md#every-target-at-7370ec0); which macOS rows ran in jobs of their own: [the run at b8398d2](docs/benchmark.md#every-target-at-b8398d2).
 
-These times and verdicts were taken before the default took leads and stopped at the test file nearest to a mutant: what they call vitant is `--strict` but for its runs alone on the machine. They are to be made again with the default.
+| Target and scope | Linux processor | StrykerJS | vitant | Against the suite | `--strict` processor | vitant `--strict` | Against the suite | macOS at b8398d2, the old default: StrykerJS | vitant | Against the suite |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ufo `all` | Xeon 6975P-C | 63 s | 10 s | 738 agree, 9 not judged | EPYC 9V45 | 31 s | all 747 agree | 54 s | 45 s | all 747 agree |
+| zustand `all` | Xeon 6975P-C | 170 s | 33 s | 493 agree, 18 not judged | EPYC 7763 | 78 s | all 511 agree | 287 s | 78 s | all 511 agree |
+| es-toolkit `array` | EPYC 9V74 | 288 s | 63 s | 663 agree, 25 not judged | Xeon 6975P-C | 151 s | all 688 agree | 420 s | 278 s | all 688 agree |
+| es-toolkit `pr` | EPYC 9V45 | 23 s | 13 s | 91 agree, 2 not judged | Xeon 6975P-C | 42 s | all 93 agree | 37 s | 47 s | all 93 agree |
+| immer `all` | EPYC 7763 | 1,129 s | 316 s | 1,186 agree, 101 not judged | EPYC 7763 | 535 s | all 1,287 agree | 979 s | 450 s | all 1,287 agree |
+| pinia `pinia` | EPYC 9V74 | does not start | 39 s | 485 agree, 56 not judged | EPYC 9V74 | 60 s | all 541 agree | does not start | 116 s | all 541 agree |
+| jotai `vanilla` | EPYC 9V45 | 1,203 s | 133 s | 931 agree, 95 not judged | Xeon PLATINUM 8573C | 331 s | all 1,026 agree | 1,918 s | 479 s | all 1,026 agree |
+| query `core` | EPYC 9V45 | 1,199 s | 97 s | 288 agree, 202 not judged | EPYC 7763 | 267 s | all 490 agree | 1,729 s | 465 s | all 489 agree |
+| hono `router` | Xeon PLATINUM 8573C | 494 s | 104 s | 718 agree, 21 not judged | Xeon 6975P-C | 193 s | all 739 agree | 494 s | 281 s | all 739 agree |
+| hono `utils` | EPYC 9V74 | 494 s | 178 s | 213 agree, 1 as their notes say, 140 not judged | Xeon 6975P-C | 389 s | 353 agree, 1 as their notes say | 708 s | 492 s | 353 agree, 1 as their notes say |
+| excalidraw `pr` | EPYC 9V74 | 790 s | 517 s | 50 agree, 4 not judged | EPYC 9V45 | 688 s | all 54 agree | 925 s | 1,684 s | all 54 agree |
+| vue `reactivity` | EPYC 7763 | does not start | 604 s | 1,393 agree, 202 not judged | Xeon PLATINUM 8573C | 543 s | 1,400 agree, 195 not judged | does not start | 576 s | 1,400 agree, 195 not judged |
+| vue `pr` | EPYC 9V74 | does not start | 32 s | no stored entries | Xeon 6975P-C | 29 s | no stored entries | does not start | 54 s | no stored entries |
+| solid `reactive` | EPYC 7763 | does not start | 942 s | 1,211 agree, 243 not judged | EPYC 9V74 | 660 s | 1,450 agree, 4 not judged | does not start | 1,142 s | 1,450 agree, 4 not judged |
+| pacer `timing` | Xeon PLATINUM 8573C | 128 s | 20 s | 527 agree, 29 not judged | EPYC 9V45 | 36 s | 551 agree, 5 not judged | 138 s | 55 s | 551 agree, 5 not judged |
+| xstate `core` | EPYC 9V74 | 596 s | 161 s | 976 agree, 115 not judged | Xeon 6975P-C | 344 s | 1,090 agree, 1 not judged | 884 s | 604 s | 1,090 agree, 1 not judged |
+| valibot `schemas` | Xeon 6975P-C | 759 s | 87 s | 3,075 agree, 33 not judged | Xeon 6973P-C | 138 s | all 3,108 agree | 809 s | 234 s | all 3,108 agree |
+| shiki `transformers` | Xeon 6975P-C | does not start | 104 s | 785 agree, 102 not judged | EPYC 9V45 | 261 s | 884 agree, 3 not judged | does not start | 397 s | 884 agree, 3 not judged |
+| effect `data` | Xeon 6975P-C | does not start | 664 s | 153 agree, 62 not judged | Xeon 6975P-C | 3,175 s | 201 agree, 14 not judged | does not start | 2,679 s | 65 agree, 146 not judged |
+| h3 `utils` | Xeon 6975P-C | does not start | 402 s | 589 agree, 63 as their notes say, 223 not judged | EPYC 7763 | 1,197 s | 782 agree, 90 as their notes say, 3 not judged | does not start | 1,245 s | 783 agree, 90 as their notes say, 2 not judged |
+| i18next `translation` | EPYC 9V45 | 152 s | 55 s | 279 agree, 42 not judged | Xeon PLATINUM 8573C | 97 s | 317 agree, 4 not judged | 205 s | 105 s | 317 agree, 4 not judged |
+| yaml `lexer` | EPYC 9V74 | 722 s | 116 s | 379 agree, 62 not judged | EPYC 9V74 | 468 s | 438 agree, 3 not judged | 903 s | 598 s | 438 agree, 3 not judged |
+| date-fns `dates` | EPYC 9V45 | 58 s, not comparable | 19 s | 215 agree, 22 not judged | EPYC 9V74 | 23 s | 235 agree, 2 not judged | 53 s, not comparable | 17 s | 235 agree, 2 not judged |
+| Secretlint `messages` | Xeon PLATINUM 8573C | 11 s | 4 s | all 99 agree | EPYC 7763 | 4 s | all 99 agree | 11 s | 5 s | all 99 agree |
+| CSpell `distance` | EPYC 9V74 | 114 s | 38 s | 234 agree, 18 not judged | EPYC 9V74 | 68 s | 248 agree, 4 not judged | 96 s | 76 s | 248 agree, 4 not judged |
+| commitlint `lint` | Xeon 6975P-C | 23 s | 4 s | all 198 agree | EPYC 9V74 | 6 s | all 198 agree | 39 s | 9 s | all 198 agree |
+| umami `lib` | EPYC 7763 | 3,052 s | 725 s | 1,127 agree, 251 not judged | Xeon 6973P-C | 990 s | all 1,378 agree | 2,472 s | 1,384 s | all 1,378 agree |
+| formbricks `utils` | Xeon 6975P-C | 1,491 s | 718 s | 414 agree, 104 not judged | EPYC 9V74 | 1,086 s | all 518 agree | 2,338 s | 4,339 s | 516 agree, 2 not judged |
+| actual `server` | Xeon PLATINUM 8573C | 13,395 s | 4,577 s | 204 agree, 72 not judged | Xeon 6975P-C | 7,132 s | all 276 agree | 8,935 s | 5,701 s | all 276 agree |
+| immich `utils` | EPYC 9V74 | 2,968 s | 1,002 s | 459 agree, 126 not judged | EPYC 7763 | 2,283 s | all 585 agree | 4,818 s | 6,295 s | all 585 agree |
+| immich `services` | EPYC 9V74 | 7,263 s | 2,060 s | 282 agree, 1 not judged | Xeon PLATINUM 8573C | 2,452 s | all 283 agree | 7,989 s | 12,034 s | all 283 agree |
+| Roo-Code `utils` | EPYC 9V45 | does not start | 322 s | 167 agree, 38 not judged | EPYC 7763 | 1,418 s | all 205 agree | does not start | 2,791 s | all 205 agree |
+| koel `composables` | EPYC 7763 | does not start | 1,822 s | 815 agree, 305 not judged | EPYC 9V74 | 1,826 s | all 1,120 agree | does not start | 1,875 s | all 1,120 agree |
+| homepage `utils` | EPYC 9V45 | 498 s | 210 s | 681 agree, 45 not judged | Xeon PLATINUM 8573C | 875 s | all 726 agree | 672 s | 1,155 s | all 726 agree |
+| tailwindcss `parsers` | Xeon 6975P-C | 1,614 s | 490 s | 797 agree, 46 not judged | Xeon 6975P-C | 1,790 s | all 843 agree | 3,352 s | 5,914 s | 830 agree, 13 not judged |
+| sentry `utils` | Xeon PLATINUM 8573C | 558 s | 288 s | 750 agree, 135 not judged | Xeon 6975P-C | 420 s | all 885 agree | 586 s | 610 s | all 885 agree |
+| lobehub `topic` | Xeon PLATINUM 8573C | 2,820 s | 1,306 s | 406 agree, 96 not judged | EPYC 9V45 | 1,315 s | all 502 agree | 2,849 s | 4,225 s | all 502 agree |
+| Shopify CLI `node` | Xeon 6975P-C | does not start | 159 s | 668 agree, 7 not judged | Xeon 6975P-C | 173 s | all 675 agree | does not start | 898 s | all 675 agree |
+| promptfoo `assertions` | Xeon 6975P-C | does not start | 239 s | 454 agree, 28 not judged | Xeon PLATINUM 8573C | 524 s | all 482 agree | does not start | 1,118 s | all 481 agree |
+| ComfyUI_frontend `stores` | EPYC 9V45 | 1,336 s | 1,249 s | 999 agree, 42 not judged | Xeon 6975P-C | 2,448 s | all 1,041 agree | 3,074 s | 3,557 s | all 1,041 agree |
+| freelens `utils` | EPYC 7763 | not run (`strykerSkip`) | 7,072 s | 357 agree, 53 not judged | Xeon 6975P-C | 3,969 s | all 410 agree | not run (`strykerSkip`) | 12,533 s | all 410 agree |
+| n8n `proxy` | EPYC 9V45 | 952 s | 453 s | 1,247 agree, 104 not judged | EPYC 7763 | 1,238 s | 1,350 agree, 1 as their notes say | 1,302 s | 1,065 s | 1,350 agree, 1 as their notes say |
+| headlamp `api` | EPYC 7763 | 2,930 s | 3,521 s | 574 agree, 67 not judged | EPYC 9V45 | 5,598 s | 640 agree, 1 not judged | 4,461 s | not finished, ended at 19,923 s | 640 agree, 1 not judged, in four shards |
+| zod `core` | EPYC 9V74 | does not start | 447 s | 760 agree, 480 not judged | EPYC 9V74 | 2,026 s | all 1,240 agree | does not start | 2,703 s | all 1,240 agree |
+| vercel/ai `node` | EPYC 7763 | 2,202 s | 453 s | 527 agree, 229 not judged | EPYC 9V74 | 792 s | all 756 agree | 1,966 s | 986 s | all 756 agree |
+| vercel/ai `edge` | Xeon PLATINUM 8573C | 2,153 s | 529 s | 528 agree, 229 not judged | EPYC 7763 | 987 s | all 757 agree | 1,777 s | 922 s | all 757 agree |
+| SvelteKit `server` | Xeon 6973P-C | not run (`strykerSkip`) | 344 s | 992 agree, 17 as their notes say, 52 not judged | EPYC 7763 | 340 s | 1,044 agree, 17 as their notes say | not run (`strykerSkip`) | 608 s | 1,044 agree, 17 as their notes say |
+| renovate `util` | Xeon 6975P-C | does not start | 343 s | 434 agree, 37 not judged | Xeon 6973P-C | 471 s | 459 agree, 12 not judged | does not start | 874 s | 470 agree, 1 as their notes say |
+| lint-staged `lib` | EPYC 7763 | 5,981 s, not comparable | 2,140 s | 329 agree, 202 not judged | EPYC 9V74 | 3,414 s | all 531 agree | 7,959 s, not comparable | 7,219 s | all 530 agree |
+| happy-dom `selectors` | EPYC 7763 | does not start | 404 s | 588 agree, 114 not judged | Xeon 6975P-C | 652 s | all 702 agree | does not start | 443 s | all 702 agree |
+| mikro-orm `core` | Xeon 6973P-C | 1,873 s | 2,040 s | 492 agree, 124 not judged | EPYC 7763 | 2,882 s | all 616 agree | 2,656 s | 2,656 s | all 616 agree |
+| coder `agents` | EPYC 7763 | does not start | 393 s | 2,612 agree, 58 not judged | EPYC 9V45 | 455 s | all 2,670 agree | does not start | 924 s | all 2,670 agree |
+| element-plus `table` | EPYC 9V74 | 3,846 s | 4,035 s | 1,848 agree, 240 not judged | Xeon PLATINUM 8573C | 5,004 s | all 2,088 agree | 3,296 s | 5,292 s | all 2,088 agree |
+| element-plus `hooks` | EPYC 7763 | 343 s, not comparable | 2,528 s | 853 agree, 201 not judged | Xeon PLATINUM 8573C | 5,492 s | all 1,054 agree | 307 s, not comparable | 6,284 s | 1,050 agree, 4 not judged |
+| fast-check `check` | EPYC 9V74 | does not start | 3,021 s | 445 agree, 88 not judged | Xeon PLATINUM 8573C | 7,208 s | all 533 agree | does not start | 9,183 s | all 519 agree |
 
-| Target and scope | Linux processor | StrykerJS | vitant | Against the suite | macOS at b8398d2: StrykerJS | vitant | Against the suite |
-|---|---|---|---|---|---|---|---|
-| ufo `all` | Xeon 6975P-C | 66 s | 33 s | all 747 agree | 54 s | 45 s | all 747 agree |
-| zustand `all` | EPYC 9V45 | 161 s | 40 s | all 511 agree | 287 s | 78 s | all 511 agree |
-| es-toolkit `array` | EPYC 9V45 | 228 s | 148 s | all 688 agree | 420 s | 278 s | all 688 agree |
-| es-toolkit `pr` | Xeon 6975P-C | 27 s | 42 s | all 93 agree | 37 s | 47 s | all 93 agree |
-| immer `all` | EPYC 9V45 | 672 s | 277 s | all 1,287 agree | 979 s | 450 s | all 1,287 agree |
-| pinia `pinia` | Xeon 6975P-C | does not start | 48 s | all 541 agree | does not start | 116 s | all 541 agree |
-| jotai `vanilla` | Xeon 6975P-C | 1,330 s | 316 s | all 1,026 agree | 1,918 s | 479 s | all 1,026 agree |
-| query `core` | Xeon PLATINUM 8573C | 1,691 s | 452 s | all 490 agree | 1,729 s | 465 s | all 489 agree |
-| hono `router` | EPYC 9V74 | 406 s | 290 s | 738 agree, 1 not judged | 494 s | 281 s | all 739 agree |
-| hono `utils` | EPYC 9V45 | 461 s | 365 s | 353 agree, 1 as their notes say | 708 s | 492 s | 353 agree, 1 as their notes say |
-| excalidraw `pr` | EPYC 9V74 | 770 s | 770 s | all 54 agree | 925 s | 1,684 s | all 54 agree |
-| vue `reactivity` | EPYC 9V74 | does not start | 414 s | 1,400 agree, 195 not judged | does not start | 576 s | 1,400 agree, 195 not judged |
-| vue `pr` | EPYC 7763 | does not start | 42 s | no stored entries | does not start | 54 s | no stored entries |
-| solid `reactive` | Xeon 6975P-C | does not start | 1,050 s | 1,450 agree, 4 not judged | does not start | 1,142 s | 1,450 agree, 4 not judged |
-| pacer `timing` | Xeon 6975P-C | 111 s | 29 s | 551 agree, 5 not judged | 138 s | 55 s | 551 agree, 5 not judged |
-| xstate `core` | Xeon 6975P-C | 556 s | 344 s | 1,090 agree, 1 not judged | 884 s | 604 s | 1,090 agree, 1 not judged |
-| valibot `schemas` | EPYC 9V74 | 819 s | 153 s | all 3,108 agree | 809 s | 234 s | all 3,108 agree |
-| shiki `transformers` | EPYC 9V45 | does not start | 206 s | 884 agree, 3 not judged | does not start | 397 s | 884 agree, 3 not judged |
-| effect `data` | EPYC 9V74 | does not start | 2,078 s | 201 agree, 14 not judged | does not start | 2,679 s | 65 agree, 146 not judged |
-| h3 `utils` | Xeon 6973P-C | does not start | 652 s | 785 agree, 90 as their notes say | does not start | 1,245 s | 783 agree, 90 as their notes say, 2 not judged |
-| i18next `translation` | EPYC 7763 | 241 s | 97 s | 317 agree, 4 not judged | 205 s | 105 s | 317 agree, 4 not judged |
-| yaml `lexer` | EPYC 7763 | 984 s | 648 s | 438 agree, 3 not judged | 903 s | 598 s | 438 agree, 3 not judged |
-| date-fns `dates` | EPYC 7763 | 98 s, not comparable | 31 s | 235 agree, 2 not judged | 53 s, not comparable | 17 s | 235 agree, 2 not judged |
-| Secretlint `messages` | Xeon 6975P-C | 7 s | 3 s | all 99 agree | 11 s | 5 s | all 99 agree |
-| CSpell `distance` | Xeon 6975P-C | 94 s | 57 s | 248 agree, 4 not judged | 96 s | 76 s | 248 agree, 4 not judged |
-| commitlint `lint` | EPYC 7763 | 39 s | 8 s | all 198 agree | 39 s | 9 s | all 198 agree |
-| umami `lib` | EPYC 9V74 | 2,202 s | 875 s | all 1,378 agree | 2,472 s | 1,384 s | all 1,378 agree |
-| formbricks `utils` | Xeon 6975P-C | 1,485 s | 922 s | all 518 agree | 2,338 s | 4,339 s | 516 agree, 2 not judged |
-| actual `server` | Xeon 6975P-C | 10,071 s | 6,693 s | all 276 agree | 8,935 s | 5,701 s | all 276 agree |
-| immich `utils` | EPYC 9V74 | 3,038 s | 1,742 s | all 585 agree | 4,818 s | 6,295 s | all 585 agree |
-| immich `services` | Xeon 6975P-C | 4,909 s | 1,816 s | all 283 agree | 7,989 s | 12,034 s | all 283 agree |
-| Roo-Code `utils` | Xeon 6975P-C | does not start | 1,047 s | all 205 agree | does not start | 2,791 s | all 205 agree |
-| koel `composables` | Xeon 6975P-C | does not start | 1,602 s | all 1,120 agree | does not start | 1,875 s | all 1,120 agree |
-| homepage `utils` | EPYC 9V45 | 531 s | 666 s | all 726 agree | 672 s | 1,155 s | all 726 agree |
-| tailwindcss `parsers` | Xeon 6975P-C | 1,629 s | 1,565 s | all 843 agree | 3,352 s | 5,914 s | 830 agree, 13 not judged |
-| sentry `utils` | EPYC 7763 | 643 s | 509 s | all 885 agree | 586 s | 610 s | all 885 agree |
-| lobehub `topic` | EPYC 7763 | 3,174 s | 2,090 s | all 502 agree | 2,849 s | 4,225 s | all 502 agree |
-| Shopify CLI `node` | EPYC 7763 | does not start | 269 s | all 675 agree | does not start | 898 s | all 675 agree |
-| promptfoo `assertions` | Xeon 6975P-C | does not start | 396 s | all 482 agree | does not start | 1,118 s | all 481 agree |
-| ComfyUI_frontend `stores` | Xeon 6975P-C | 1,409 s | 2,130 s | all 1,041 agree | 3,074 s | 3,557 s | all 1,041 agree |
-| freelens `utils` | Xeon PLATINUM 8573C | not run (`strykerSkip`) | 6,014 s | all 410 agree | not run (`strykerSkip`) | 12,533 s | all 410 agree |
-| n8n `proxy` | Xeon 6975P-C | 982 s | 763 s | 1,350 agree, 1 as their notes say | 1,302 s | 1,065 s | 1,350 agree, 1 as their notes say |
-| headlamp `api` | EPYC 9V45 | 2,148 s | 6,687 s | 640 agree, 1 not judged | 4,461 s | not finished, ended at 19,923 s | 640 agree, 1 not judged, in four shards |
-| zod `core` | EPYC 9V45 | does not start | 1,443 s | all 1,240 agree | does not start | 2,703 s | all 1,240 agree |
-| vercel/ai `node` | EPYC 9V74 | 1,696 s | 783 s | all 756 agree | 1,966 s | 986 s | all 756 agree |
-| vercel/ai `edge` | EPYC 9V74 | 1,777 s | 783 s | all 757 agree | 1,777 s | 922 s | all 757 agree |
-| SvelteKit `server` | Xeon 6975P-C | not run (`strykerSkip`) | 426 s | 1,044 agree, 17 as their notes say | not run (`strykerSkip`) | 608 s | 1,044 agree, 17 as their notes say |
-| renovate `util` | EPYC 7763 | does not start | 583 s | all 471 agree | does not start | 874 s | 470 agree, 1 as their notes say |
-| lint-staged `lib` | Xeon PLATINUM 8573C | 4,877 s, not comparable | 3,105 s | all 531 agree | 7,959 s, not comparable | 7,219 s | all 530 agree |
-| happy-dom `selectors` | Xeon 6975P-C | does not start | 473 s | 701 agree, 1 not judged | does not start | 443 s | all 702 agree |
-| mikro-orm `core` | Xeon PLATINUM 8573C | 2,154 s | 2,586 s | all 616 agree | 2,656 s | 2,656 s | all 616 agree |
-| coder `agents` | EPYC 7763 | does not start | 875 s | all 2,670 agree | does not start | 924 s | all 2,670 agree |
-| element-plus `table` | EPYC 7763 | 5,161 s | 7,356 s | all 2,088 agree | 3,296 s | 5,292 s | all 2,088 agree |
-| element-plus `hooks` | Xeon 6975P-C | 223 s, not comparable | 4,103 s | 1,053 agree, 1 not judged | 307 s, not comparable | 6,284 s | 1,050 agree, 4 not judged |
-| fast-check `check` | EPYC 9V74 | does not start | 6,924 s | all 533 agree | does not start | 9,183 s | all 519 agree |
-
-On Linux vitant is the slower on es-toolkit `pr`, homepage `utils`, ComfyUI_frontend `stores`, mikro-orm `core`, headlamp `api` and element-plus `table`; excalidraw `pr` took 770 s with both, and tailwindcss `parsers` 1,565 s against StrykerJS's 1,629 s. On macOS, at b8398d2, it is the slower on es-toolkit `pr`, excalidraw `pr`, homepage `utils`, tailwindcss `parsers`, lobehub `topic`, ComfyUI_frontend `stores`, headlamp `api` and element-plus `table`, the two took the same time on mikro-orm `core`, and it is also the slower on immich `utils` and `services`, formbricks `utils` and sentry `utils`.
+On Linux vitant is the slower on headlamp `api`, mikro-orm `core` and element-plus `table`. On macOS, at b8398d2, it is the slower on es-toolkit `pr`, excalidraw `pr`, homepage `utils`, tailwindcss `parsers`, lobehub `topic`, ComfyUI_frontend `stores`, headlamp `api` and element-plus `table`, the two took the same time on mikro-orm `core`, and it is also the slower on immich `utils` and `services`, formbricks `utils` and sentry `utils`.
 
 ## Limits
 

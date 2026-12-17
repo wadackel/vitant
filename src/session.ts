@@ -319,6 +319,12 @@ export interface PlannedTest {
    * one more worker.
    */
   stumbled?: true
+  /**
+   * Of `mutants`, those another test's failure with them came to nothing for,
+   * which the test has not tried: it tries them whatever another test of the
+   * round finds with them.
+   */
+  released?: number[]
 }
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */

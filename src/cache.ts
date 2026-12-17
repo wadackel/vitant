@@ -18,7 +18,7 @@ import { relative } from './session.ts'
  * version of the tool, so results the instrumenter got wrong before a fix
  * would be reused.
  */
-const FORMAT = 20
+const FORMAT = 21
 
 export interface CachedTest {
   name: string
