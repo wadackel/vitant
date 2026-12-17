@@ -281,6 +281,37 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
+// `ward.test.ts`: the admitting test is in doubt after the first round, and
+// with one worker the process that tries the cleaning test's mutants in the
+// second comes to it next, after one that passed and left the ward closed to
+// patients. `--strict` tries them one at a time in order, where the default's
+// come in another, and a later one lets patients in again; `--cheap-ms` keeps
+// the cleaning test slow and the admitting one quick on a busy machine too.
+it('keeps a test in doubt that fails its first run after another test\'s mutant passed', () => {
+  const report = reportPath('ward')
+  const cli = tool(['--root', fixture('basic'), '--mutate', 'src/ward.ts', '--strict', '--max-workers', '1', '--cheap-ms', '50', '--report', report, 'test/ward.test.ts'], { timeout: 110_000 })
+  expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+  const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+  const mutant = (line: number, replacement: string) => result.mutants.find((m) => m.location.start.line === line && m.replacement === replacement)!
+  const closing = mutant(39, 'true')
+  expect(closing.status).toBe('Killed')
+  expect(mutant(37, 'false').status).toBe('Survived')
+  expect(result.nonRepeatableTests).toEqual([])
+  const admitting = 'admits a patient and discharges them'
+  const records = path.join(fixture('basic'), 'node_modules/.vitant/session/results')
+  const byProcess = fs.readdirSync(records).map((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')
+    .filter((line) => line.includes('"type":"test"')).map((line) => JSON.parse(line) as Said & { twice?: boolean }))
+  // The case was met: in one process the admitting test ran once, and failed, right after the cleaning test passed with the mutant.
+  const met = byProcess.some((tests) => {
+    const after = tests.findIndex((record) => record.survived?.includes(closing.id))
+    const next = after === -1 ? undefined : tests.slice(after + 1).find((record) => record.name === admitting)
+    return next?.attempts === 1 && next.stop === 'tainted'
+  })
+  expect(met).toBe(true)
+  // And a later process passed it twice with no mutant on.
+  expect(byProcess.flat().some((record) => record.name === admitting && record.twice)).toBe(true)
+}, 120_000)
+
 type Said = {
   type: string
   round?: number

@@ -139,7 +139,8 @@ function trackMocksWeakly(mocks: Set<object>): () => void {
  * more without it. The control tells a test the mutant failed from one that
  * broke for good. Passing it makes a lead and no more; a run of the whole
  * file decides. `repeat` runs the test with no mutant on before it tries
- * anything, until it has passed twice in the process, see `TestRun.doubted`.
+ * anything, in a process that ran the tests before it, until it has passed
+ * twice there, see `TestRun.doubted`.
  */
 type Attempt = 'baseline' | 'repeat' | 'mutant' | 'control'
 
@@ -186,7 +187,11 @@ interface TestRun {
   timeoutCauses: string[]
   /** Why the worker stopped running the test's mutants, for diagnosis. */
   stop?: string
-  /** Whether the test has passed in this worker on a run after its first, or passed twice with no mutant on in a process of the run, see `PlannedTest.twice`. */
+  /**
+   * Whether the test has passed in this worker on a run after its first, or,
+   * where the tests before it ran here, passed twice with no mutant on in a
+   * process of the run that ran them too, see `PlannedTest.twice`.
+   */
   repeated?: boolean
   /** The test passed twice here with no mutant on, see `repeat`. */
   twice?: boolean
@@ -250,9 +255,14 @@ interface TestRun {
    * running their code.
    */
   unverified: number[]
-  /** A run with no mutant on made to see whether the test can run twice here failed, with the tests before it replayed, see `repeat`. */
+  /**
+   * The test cannot run twice in one process: its second run with no mutant
+   * on failed here, where the tests before it ran and no mutant had been on,
+   * see `repeat`; or a process of the round found that and the run without
+   * the mutant after a try failed here.
+   */
   nonRepeatable: boolean
-  /** Same, in a worker that skipped the tests before it; the file has to be replayed to tell. */
+  /** The run without the mutant after a try failed in a worker that skipped the tests before the test; the file has to be replayed to tell why. */
   needsReplay: boolean
   /** Outcome of the last attempt, when the Vitest version reports it after `afterEach`. */
   failed?: boolean
@@ -1753,14 +1763,22 @@ function claimed(name: string): boolean {
   return fs.existsSync(path.join(paths.claims, name))
 }
 
-/** Whether a process of the run has seen the test pass twice with no mutant on, see `PlannedTest.twice`. */
-function seenTwice(testId: string): boolean {
-  return plan?.tests[testId]?.twice === true || claimed(`twice.${testId}`)
+/**
+ * Whether a process of the run has seen the test pass twice with no mutant on,
+ * see `PlannedTest.twice`. Only a process that runs the tests before it, as
+ * that one did, takes it as given.
+ */
+function seenTwice(test: TaskLike): boolean {
+  return replays(test.file.filepath) && (plan?.tests[test.id]?.twice === true || claimed(`twice.${test.id}`))
 }
 
-/** Whether the test is to pass twice with no mutant on before it tries anything here, see `TestRun.doubted`. */
-function inDoubt(testId: string): boolean {
-  return (plan?.tests[testId]?.doubted === true || claimed(`doubt.${testId}`)) && !seenTwice(testId) && !claimed(`once.${testId}`)
+/**
+ * Whether the test is to pass twice with no mutant on before it tries anything
+ * here, see `TestRun.doubted`. A process that skipped the tests before it has
+ * nothing to settle: a failure after a try there marks nothing (`needsReplay`).
+ */
+function inDoubt(test: TaskLike): boolean {
+  return replays(test.file.filepath) && (plan?.tests[test.id]?.doubted === true || claimed(`doubt.${test.id}`)) && !seenTwice(test) && !claimed(`once.${test.id}`)
 }
 
 /**
@@ -3377,8 +3395,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       run.queue = planned.mutants
       run.baselineMs = planned.baselineMs
       run.baselineLoops = planned.baselineLoops
-      run.repeated = seenTwice(test.id)
-      if (!run.repeated && inDoubt(test.id)) run.attempt = 'repeat'
+      run.repeated = seenTwice(test)
+      if (!run.repeated && inDoubt(test)) run.attempt = 'repeat'
       this.enterChunk(test.id, run, index)
       return run
     }
@@ -4342,18 +4360,22 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           }
           run.sliceEnd = run.queue.length
           run.passedClean = 1
-          run.repeated = seenTwice(test.id)
+          run.repeated = seenTwice(test)
         }
-        run.attempt = run.sliceEnd > 0 && !run.repeated && !failed && inDoubt(test.id) ? 'repeat' : 'mutant'
+        run.attempt = run.sliceEnd > 0 && !run.repeated && !failed && inDoubt(test) ? 'repeat' : 'mutant'
       } else if (run.attempt === 'repeat') {
         if (failed || runtime.t) {
-          // No mutant has been on in the test here: the failure is its own.
           this.tainted = true
-          if (replayed) {
+          // Only a second run, where no mutant has been on and no test failed
+          // with none, says the test cannot run twice: a first says nothing of a
+          // second, and a mutant another test tried here can break what the test
+          // runs on, as one does for `fixtures/basic/test/ward.test.ts`. Otherwise
+          // the doubt stays for the next process. A mark has the round's later
+          // processes copy themselves before the test, see `anchor`.
+          if (run.passedClean >= 1 && !this.attempted && !this.upset) {
             run.nonRepeatable = true
-            // The processes of the round that come to the test after this one copy themselves before it, see `anchor`.
             claim(`once.${test.id}`)
-          } else run.needsReplay = true
+          }
           run.attempt = 'mutant'
         } else if (++run.passedClean >= 2) {
           run.repeated = true
@@ -4401,8 +4423,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         if (broken) this.tainted = true
         this.masked(test, run, failed ? 'broken' : 'lead')
         if (failed && run.repeated) {
-          // The test did pass again in this worker before, so the mutant
-          // broke something rather than the test being unable to re-run.
+          // The test did pass again in this worker before, or twice in a
+          // process that ran the tests before it as this one did, so the
+          // mutant broke something rather than the test being unable to re-run.
           run.unverified.push(run.mutant)
           run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
@@ -4410,9 +4433,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         } else if (failed && replayed) {
           // Taken for a test that cannot run twice before a run with no mutant on
           // found that in the round, this marked 865 tests of the benchmark scopes
-          // in a run with `--fast`, 688 of which another process saw pass twice,
-          // and the one run in a copy such a test is then given led a mutant the
-          // suite passes with (`fixtures/basic/test/badge.desk.test.ts`).
+          // in a run with `--fast`, 71 of which a process passed with no mutant on
+          // after a failed try, and the one run in a copy such a test is then given
+          // led a mutant the suite passes with (`fixtures/basic/test/badge.desk.test.ts`).
           if (claimed(`once.${test.id}`)) run.nonRepeatable = true
           else {
             run.doubted = true

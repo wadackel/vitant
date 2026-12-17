@@ -211,7 +211,9 @@ describe('running the fixture project', () => {
   })
 
   it('does not take a test for one that cannot run twice because it failed the run after a mutant\'s try', () => {
-    // fixtures/basic/test/badge.desk.test.ts: one run in a copy, made after the staff's test, fails with the mutant.
+    // fixtures/basic/test/badge.desk.test.ts: taken for one, the test had one run in a copy, made after the
+    // staff's test, which fails with the mutant.
+    expect(result.nonRepeatableTests).not.toContain('test/badge.desk.test.ts > lends a visitor two badges and takes them back')
     expect(['Survived', 'Unconfirmed']).toContain(statusOf('src/badge.ts', 12, 'next - 1'))
   })
 
@@ -563,16 +565,12 @@ describe('running the fixture project', () => {
   })
 
   it('settles what only a test that cannot be re-run sees by running the whole file', () => {
-    // A mutant of the pool leaves its count below zero, where the hook does not bring it
-    // back; which of the two tests there meets that first differs from run to run. So
-    // it is with the test a mutant leaves a level off, and with the one that passes only
-    // once the module's timer has turned `early` off: a second run in place finds it
-    // done, and on a slow runner so does the first. The latch's tests, its own and
-    // echo's first, are taken for ones where a mutant left it held in a worker that
-    // had run the tests before them.
-    const elsewhere = result.nonRepeatableTests.filter(
-      (name) => !/^test\/(pool|depth|warm|latch)\.test\.ts/.test(name) && name !== 'test/echo.test.ts > shares out while it holds the latch',
-    )
+    // The test that passes only once the module's timer has turned `early` off
+    // may be found or not: a second run in place finds it done, and on a slow
+    // runner so does the first. The tests a mutant leaves broken for their next
+    // run, the pool's, the one left a level off, the latch's, echo's first and
+    // the ward's, pass twice with no mutant on, and are only ever in doubt.
+    const elsewhere = result.nonRepeatableTests.filter((name) => !name.startsWith('test/warm.test.ts'))
     expect(elsewhere.sort()).toEqual([
       'test/banner.test.ts > prints the banner once',
       'test/sequence.test.ts > starts at one',

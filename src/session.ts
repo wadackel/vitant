@@ -293,17 +293,19 @@ export interface PlannedTest {
   /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
   single?: boolean
   /**
-   * A process passed the test twice with no mutant on, as one does a test in
-   * `doubted`: a failure of the run without a mutant after a try is then that
+   * A process that ran the tests before it passed the test twice with no
+   * mutant on, as one does a test in `doubted`: in a process that runs them
+   * too, a failure of the run without a mutant after a try is then that
    * mutant's doing. A pass with a mutant on says nothing of this, as the
    * mutant can be what lets the test run again.
    */
   twice?: true
   /**
    * A try failed and the run without the mutant after it failed too, in a
-   * process that had not seen the test pass twice. It runs twice with no
-   * mutant on before it tries anything, and only a failure there makes it a
-   * test that cannot run twice.
+   * process that ran the tests before it and had not seen it pass twice. A
+   * process that runs them too runs it twice with no mutant on before it tries
+   * anything, and only a failure of the second run, where no mutant has been
+   * on, makes it a test that cannot run twice.
    */
   doubted?: true
 }
