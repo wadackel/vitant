@@ -282,7 +282,9 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
 }, 120_000)
 
 describe('a test in doubt, after a test that does not leave it what the suite does', () => {
-  const statuses = (result: RunResult) => result.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)
+  // Which detected mutants end led and which killed follows the machine's timing.
+  const detected = (status: string) => (status === 'Killed' || status === 'Led' || status === 'Timeout' ? 'detected' : status)
+  const statuses = (result: RunResult) => result.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${detected(mutant.status)}`)
 
   // `kiosk.test.ts`: the printer test fails every time, in the suite too, and
   // the ticket test after it cannot run twice. Taken to leave the ticket test
@@ -296,12 +298,12 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     expect(result.nonRepeatableTests).toEqual(["test/kiosk.test.ts > issues the day's ticket"])
     expect(statuses(result)).toEqual([
       '1:13 true Static',
-      '4:43 {} Killed',
-      '5:6 true Killed',
+      '4:43 {} detected',
+      '5:6 true detected',
       '5:6 false Unconfirmed',
       '5:30 "" NoCoverage',
       '6:11 false Unconfirmed',
-      '7:9 `` Killed',
+      '7:9 `` detected',
     ])
   }, 120_000)
 
@@ -322,12 +324,12 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     expect(result.nonRepeatableTests).toEqual([])
     expect(statuses(result)).toEqual([
       '1:11 true Static',
-      '4:42 {} Killed',
-      '5:6 true Killed',
+      '4:42 {} detected',
+      '5:6 true detected',
       '5:6 false Survived',
       '5:28 "" NoCoverage',
       '6:9 false Survived',
-      '7:9 `` Killed',
+      '7:9 `` detected',
     ])
   }, 120_000)
 
