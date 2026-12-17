@@ -368,8 +368,6 @@ interface TestRecord {
   suspected?: number[]
   /** Mutants the test passed with although their code never ran, the tests before it having been skipped. */
   unreached?: number[]
-  /** Mutants the test came to after another test of the round had failed or looped with them, and so did not try. */
-  passedOver?: number[]
   unverified: number[]
 }
 
@@ -824,8 +822,6 @@ interface TestState {
   pristine: boolean
   /** Mutants this test already ran to a verdict. */
   judged: Set<number>
-  /** Mutants the test passed over for another test's failure with them, see `PlannedTest.released`. */
-  passedOver: Set<number>
   /** Mutants the test did not pass under, or never ran them, so it cannot be said to have survived them. */
   unverified: Set<number>
   /** Whether the test still needs an unmutated run to be planned. */
@@ -1120,7 +1116,6 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         file: record.file,
         name: record.name,
         judged: new Set(),
-        passedOver: new Set(),
         unverified: new Set(),
         retry: false,
         done: false,
@@ -1174,7 +1169,6 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     }
     if (record.nonRepeatable) test.done = true
     for (const mutant of record.unreached ?? []) test.judged.add(mutant)
-    for (const mutant of record.passedOver ?? []) test.passedOver.add(mutant)
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)
     if (record.mode !== 'probe') continue
@@ -1922,15 +1916,14 @@ function planPhase(
   for (const [mutant, entries] of status.evidence) {
     if (entries.some((entry) => entry.kind === 'lead' && wholeVerdict(status.whole.get(wholeKey(mutant, entry.file))) === 'passed')) spent.add(mutant)
   }
-  // Except to a test that passed it over for such a failure: under a limit its
-  // file may never be run with the mutant. hono's mutant 518 was led where the
-  // test that detects it came first, and unconfirmed where one whose failure
-  // came to nothing did. Without a limit every file that reaches the mutant is
-  // run whole, a try of each of its tests.
-  const released = (id: string, mutant: number) => {
-    const test = status.tests.get(id)!
-    return confirmFiles !== Infinity && spent.has(mutant) && test.passedOver.has(mutant) && !status.whole.has(wholeKey(mutant, test.file))
-  }
+  // Except, once, to each test that reaches it, has not tried it and whose file
+  // has not been run with it: under a limit that file may never be. Which tests
+  // had tried it before the failure is timing, the first round's try budget for
+  // one: hono's mutant 518 was led where the test that detects it came first,
+  // and unconfirmed where one whose failure came to nothing did. Without a
+  // limit every file that reaches the mutant is run whole.
+  const released = (id: string, mutant: number) =>
+    confirmFiles !== Infinity && spent.has(mutant) && !status.whole.has(wholeKey(mutant, status.tests.get(id)!.file))
   const covering = new Map<number, Set<string>>()
   for (const test of status.tests.values()) {
     // What only the hooks after a test meet no test tried, and the file's run is all there is.

@@ -101,40 +101,68 @@ describe('by default', () => {
 describe('with a mutant one test fails with only where it has run before in the process, and another in every run', () => {
   const spurious = 'splits a text into words'
   const genuine = 'hands every caller a copy of its own'
+  const second = 'hands a second caller a copy of its own'
   const kept = (run: RunResult) => run.mutants.find((m) => m.file === 'src/tokens.ts' && m.location.start.line === 6 && m.mutator === 'ArrayDeclaration')!
-  // Which of the two comes to the mutant first is a matter of timing: each run holds one back.
-  const holdBack = (late: 'wide' | 'copy') => {
-    const project = path.join(owner.directory, `tokens-${late}-late`)
+  type Record = { type: string; mode?: string; name?: string; at: number; baseline?: string; killed?: number[] }
+  // Which of the two comes to the mutant first is a matter of timing. With one
+  // worker the first round takes the files biggest first, so padding one puts it first.
+  const tokens = (name: string, options: { first: 'wide' | 'copy'; strict?: boolean; twice?: boolean }) => {
+    const project = path.join(owner.directory, `tokens-${name}`)
     for (const file of ['package.json', 'vitest.config.ts', 'src/tokens.ts', 'test/tokens.wide.test.ts', 'test/tokens.copy.test.ts']) {
       fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true })
       fs.copyFileSync(path.join(fixture('basic'), file), path.join(project, file))
     }
-    const held = path.join(project, `test/tokens.${late}.test.ts`)
-    fs.writeFileSync(held, `import { beforeAll } from 'vitest'\nbeforeAll(() => new Promise((resolve) => setTimeout(resolve, 3000)))\n${fs.readFileSync(held, 'utf8')}`)
-    const report = reportPath(`tokens-${late}-late`)
-    const cli = tool(['--root', project, '--report', report])
+    fs.appendFileSync(path.join(project, `test/tokens.${options.first}.test.ts`), `\n// ${'-'.repeat(2000)}\n`)
+    if (options.twice) {
+      fs.appendFileSync(
+        path.join(project, 'test/tokens.copy.test.ts'),
+        `\nit('${second}', () => {\n  tokens('c d').pop()\n  expect(tokens('c d')).toEqual(['c', 'd'])\n})\n`,
+      )
+    }
+    const report = reportPath(`tokens-${name}`)
+    const cli = tool(['--root', project, '--max-workers', '1', ...(options.strict ? ['--strict'] : []), '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
-    const records = path.join(project, 'node_modules/.vitant/session/results')
-    const probes = fs.readdirSync(records)
-      .flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
+    const results = path.join(project, 'node_modules/.vitant/session/results')
+    const records = fs.readdirSync(results)
+      .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; mode?: string; name?: string; at: number; killed?: number[]; passedOver?: number[] })
-      .filter((record) => record.type === 'test' && record.mode === 'probe')
+      .map((line) => JSON.parse(line) as Record)
+      .filter((record) => record.type === 'test')
       .sort((a, b) => a.at - b.at)
-    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, probe: (name: string) => probes.find((record) => record.name === name)! }
+    const of = (mode: string, name: string) => records.filter((record) => record.mode === mode && record.name === name)
+    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, probe: (name: string) => of('probe', name)[0], planned: (name: string) => of('planned', name) }
   }
 
   it.skipIf(!addonTarget())('is led by the test that detects it whichever of them comes to it first, as the suite detects it', () => {
     expect(result.mutants[kept(result).id].status).toBe('Killed')
-    for (const [late, first, second] of [['copy', spurious, genuine], ['wide', genuine, spurious]] as const) {
-      const { run, probe } = holdBack(late)
+    for (const [first, failing, after] of [['wide', spurious, genuine], ['copy', genuine, spurious]] as const) {
+      const { run, probe, planned } = tokens(`${first}-first`, { first })
       const mutant = kept(run)
-      expect(probe(first).killed).toContain(mutant.id)
-      expect(probe(second).killed).not.toContain(mutant.id)
-      expect(`${late} late: ${mutant.status}`).toBe(`${late} late: Led`)
+      expect(probe(failing).killed).toContain(mutant.id)
+      expect(probe(after).killed).not.toContain(mutant.id)
+      expect(`${first} first: ${mutant.status}`).toBe(`${first} first: Led`)
       expect(mutant.led).toEqual({ tests: [`test/tokens.copy.test.ts > ${genuine}`] })
-      expect(probe(second).passedOver).toContain(mutant.id)
+      if (first === 'wide') expect(planned(genuine).some((record) => record.baseline !== 'skip' && record.killed?.includes(mutant.id))).toBe(true)
     }
+  }, 240_000)
+
+  it.skipIf(!addonTarget())('is killed with --strict whichever of them comes to it first', () => {
+    for (const first of ['wide', 'copy'] as const) {
+      const mutant = kept(tokens(`${first}-first-strict`, { first, strict: true }).run)
+      expect(`${first} first: ${mutant.status}`).toBe(`${first} first: Killed`)
+    }
+  }, 240_000)
+
+  // The first of them to fail with it in that round would have the other pass it over, for one more round each.
+  it.skipIf(!addonTarget())('is tried by each test that detects it once the first failure came to nothing, the later one too', () => {
+    const { run, planned } = tokens('wide-first-twice', { first: 'wide', twice: true })
+    const mutant = kept(run)
+    // A trial runs the test in a copy with its baseline skipped.
+    const tried = (name: string) => planned(name).filter((record) => record.baseline !== 'skip' && record.killed?.includes(mutant.id))
+    expect(tried(genuine)).toHaveLength(1)
+    expect(tried(second)).toHaveLength(1)
+    expect(tried(second)[0].at).toBeGreaterThan(tried(genuine)[0].at)
+    expect(mutant.status).toBe('Led')
   }, 240_000)
 })
 

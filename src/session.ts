@@ -293,8 +293,9 @@ export interface PlannedTest {
   /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
   single?: boolean
   /**
-   * Of `mutants`, those the test passed over for another test's failure that
-   * came to nothing: it tries them whatever another test of the round finds.
+   * Of `mutants`, those another test's failure with them came to nothing for,
+   * which the test has not tried: it tries them whatever another test of the
+   * round finds with them.
    */
   released?: number[]
 }
