@@ -78,15 +78,23 @@ describe('what the runs of whole files settle', () => {
   it('takes a test that tried the mutant on its one run in a copy for a witness once it passed in a copy with none', () => {
     const copied = { ...lead(0, 't1'), copied: true } as SessionRecord
     const apart = (verdict: 'failed' | 'passed') => ({ type: 'apart', file, test: 't1', verdict, at: at++ }) as SessionRecord
-    const runs = [whole(0, 'failed', { test: 't1' }), whole(0, 'failed', { test: 't1' })]
+    const runs = [whole(0, 'failed', { test: 't1', by: 'started' }), whole(0, 'failed', { test: 't1' })]
     expect(inspect([...runs, copied]).detected.has(0)).toBe(false)
+    // Nothing that failed ran outside a copy: a lead made in one and runs of the file made in them are not a failure seen twice.
+    const copies = [whole(0, 'failed', { test: 't1' }), whole(0, 'failed', { test: 't1', by: 'copied before load' })]
+    expect(inspect([...copies, copied, apart('passed')]).detected.has(0)).toBe(false)
     expect(inspect([...runs, copied, apart('passed')]).detected.get(0)).toBe(MUTANT_KILLED)
     // What a copy does to the test is not the mutant's doing.
     expect(inspect([...runs, copied, apart('failed')]).detected.has(0)).toBe(false)
     expect(inspect([...runs, copied, apart('passed'), apart('failed')]).detected.has(0)).toBe(false)
-    // And such a test is found out like any other: by a mutant it fails with that its file passes with.
+    // And such a test is found out like any other: by a mutant it fails with in a worker that its file passes with.
+    expect(inspect([...runs, copied, apart('passed'), lead(1, 't1'), whole(1, 'passed')]).detected.has(0)).toBe(false)
+    // Not by one it fails with in a copy only: that is what a test does that fails in copies and nowhere else, and it says nothing of the other mutants.
     const harmless = { ...lead(1, 't1'), copied: true } as SessionRecord
-    expect(inspect([...runs, copied, apart('passed'), harmless, whole(1, 'passed')]).detected.has(0)).toBe(false)
+    const passes = [whole(1, 'failed', { test: 't1', by: 'copied before load', alone: true }), whole(1, 'passed', { by: 'started', alone: true })]
+    // The runs of the mutant it kills are made alone, as the run of a file that fails in one place and passes in another is asked for.
+    const alone = [whole(0, 'failed', { test: 't1', by: 'started', alone: true, quiet: true }), whole(0, 'failed', { test: 't1', alone: true })]
+    expect(inspect([...alone, copied, apart('passed'), harmless, ...passes]).detected.get(0)).toBe(MUTANT_KILLED)
     // A copy that did not get to say what the test did left word that it was asked, and no more.
     const untold = { ...lead(1, 't1'), copied: true, killed: [], suspected: [1] } as unknown as SessionRecord
     const told = inspect([...runs, copied, apart('passed'), untold, whole(1, 'passed')])

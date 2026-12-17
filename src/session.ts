@@ -292,6 +292,12 @@ export interface PlannedTest {
   baselineLoops: number
   /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
   single?: boolean
+  /**
+   * Of `mutants`, those another test's failure with them came to nothing for,
+   * which the test has not tried: it tries them whatever another test of the
+   * round finds with them.
+   */
+  released?: number[]
 }
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */
