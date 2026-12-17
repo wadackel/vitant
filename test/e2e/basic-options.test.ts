@@ -135,7 +135,7 @@ describe('with a mutant one test fails with only where it has run before in the 
       .filter((record) => record.type === 'test')
       .sort((a, b) => a.at - b.at)
     const of = (mode: string, name: string) => records.filter((record) => record.mode === mode && record.name === name)
-    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, probe: (name: string) => of('probe', name)[0], planned: (name: string) => of('planned', name) }
+    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, records, probe: (name: string) => of('probe', name)[0], planned: (name: string) => of('planned', name) }
   }
 
   it.skipIf(!addonTarget())('is led by the test that detects it whichever of them comes to it first, as the suite detects it', () => {
@@ -160,13 +160,14 @@ describe('with a mutant one test fails with only where it has run before in the 
 
   // The first of them to fail with it in that round would have the other pass it over, for one more round each.
   it.skipIf(!addonTarget())('is tried by each test that detects it once the first failure came to nothing, the later one too', () => {
-    const { run, planned } = tokens('wide-first-twice', { first: 'wide', twice: true })
+    const { run, records, planned } = tokens('wide-first-twice', { first: 'wide', twice: true })
     const mutant = kept(run)
     // A trial runs the test in a copy with its baseline skipped.
     const tried = (name: string) => planned(name).filter((record) => record.baseline !== 'skip' && record.killed?.includes(mutant.id))
     expect(tried(genuine)).toHaveLength(1)
     expect(tried(second)).toHaveLength(1)
-    expect(tried(second)[0].at).toBeGreaterThan(tried(genuine)[0].at)
+    // One process can write both in one millisecond: the sort keeps its order.
+    expect(records.indexOf(tried(second)[0])).toBeGreaterThan(records.indexOf(tried(genuine)[0]))
     expect(mutant.status).toBe('Led')
   }, 240_000)
 })
