@@ -261,6 +261,15 @@ const realClearTimeout = clearTimeout
 const realSetImmediate = setImmediate
 const preciseNow = performance.now.bind(performance)
 const resourceCpuUsage = process.cpuUsage.bind(process)
+const ownResourceUsage = process.resourceUsage.bind(process)
+/**
+ * Set once code in a copy has read the processor time of its own process,
+ * see `noteOwnTimeReads`. Shared with the watchdog, which then gives a run of
+ * a whole file it stops no verdict.
+ */
+const ownTimeRead = new Int32Array(new SharedArrayBuffer(4))
+/** How many times code in this process has read its processor time, see `noteOwnTimeReads`. */
+let ownTimeReads = 0
 const maximum = Math.max
 const finiteNumber = Number.isFinite
 const HookStorage = AsyncLocalStorage
@@ -363,7 +372,8 @@ function writeState(mutant: number, value: number): void {
 const failedMark = (mutant: number): string => path.join(paths.claims, `failed.${mutant}`)
 
 function markFailed(mutant: number): void {
-  if (mutant < 0) return
+  // A failure the main process takes no word of spares no run.
+  if (mutant < 0 || ownTimeRead[0] === 1) return
   try {
     fs.closeSync(fs.openSync(failedMark(mutant), 'w'))
   } catch {
@@ -417,7 +427,8 @@ function triedBy(pid: number): Int32Array {
 let resultsFd: number | undefined
 function emit(record: unknown): void {
   resultsFd ??= fs.openSync(path.join(paths.results, `${process.pid}.jsonl`), 'a')
-  fs.writeSync(resultsFd, `${JSON.stringify({ ...(record as object), at: realNow(), pid: process.pid })}\n`)
+  const read = ownTimeRead[0] === 1 ? { readCpu: true } : {}
+  fs.writeSync(resultsFd, `${JSON.stringify({ ...(record as object), ...read, at: realNow(), pid: process.pid })}\n`)
 }
 
 emit({ type: 'worker' })
@@ -454,6 +465,7 @@ const mutant = new Int32Array(workerData.shared, 16, 2)
 const testId = new Uint8Array(workerData.shared, 24, 256)
 const deadline = new Float64Array(workerData.deadline)
 const resident = new Float64Array(workerData.resident)
+const ownTimeRead = new Int32Array(workerData.ownTimeRead)
 const sleeper = new Int32Array(new SharedArrayBuffer(4))
 const fd = fs.openSync(workerData.statePath, 'r+')
 const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000 }
@@ -503,7 +515,9 @@ for (;;) {
     // A run with no mutant on that what a try left made endless is stopped as such.
     const cold = mutant[1] === 2
     const by = clock ? 'clock' : memory ? 'memory' : 'cpu'
-    fs.appendFileSync(workerData.resultsPath, JSON.stringify({ type: 'stall', id, mutant: stalled, cold, whole: mutant[1] === 1, by, at: Date.now(), pid: process.pid }) + String.fromCharCode(10))
+    // A copy that read its own processor time may have run on where the suite's run ended, see \`noteOwnTimeReads\`.
+    const read = ownTimeRead[0] === 1
+    fs.appendFileSync(workerData.resultsPath, JSON.stringify({ type: 'stall', id, mutant: stalled, cold, whole: mutant[1] === 1, by, ...(read ? { readCpu: true } : {}), at: Date.now(), pid: process.pid }) + String.fromCharCode(10))
     // In a whole-file run the stall is the verdict. Either way it must not
     // replace what another worker has already found out.
     const current = new Uint8Array(1)
@@ -511,14 +525,16 @@ for (;;) {
     if (stalled >= 0) fs.readSync(fd, current, 0, 1, stalled)
     // A run of a whole file stopped for its memory is no verdict: the suite
     // sets no such limit. The main process makes it again, alone, from the record.
-    const verdictless = by === 'memory' && mutant[1] === 1
+    const verdictless = (by === 'memory' && mutant[1] === 1) || read
     if (stalled >= 0 && !cold && !verdictless && (current[0] === ${MUTANT_PENDING} || current[0] === ${MUTANT_STALLED})) {
       fs.writeSync(fd, new Uint8Array([mutant[1] ? ${MUTANT_TIMEOUT} : ${MUTANT_STALLED}]), 0, 1, stalled)
     }
     // A worker that is gone with a mutant on is taken to have died of it.
     // One stopped cold names no mutant, and says it was stopped: a worker
     // started for the file meets the same, and the copy is not at fault.
+    // One that read its processor time names none either, and is at fault.
     if (cold) fs.writeFileSync(workerData.tryingPath, new Uint8Array(new Int32Array([${STOPPED_COLD}]).buffer))
+    else if (read) fs.writeFileSync(workerData.tryingPath, new Uint8Array(new Int32Array([-1]).buffer))
     process.kill(process.pid, 'SIGKILL')
   }
 }
@@ -568,6 +584,35 @@ let handedAs = 0
 let triesCopied = false
 /** What Vitest put in the place of `process.exit` when the worker started; it takes it back after the first file. */
 let exitGuard: typeof process.exit | undefined
+
+/**
+ * Notes in `ownTimeRead` that code in a copy read the processor time of its
+ * own process. From then on every record of the copy says so, and the main
+ * process takes no word of it: the file's runs go to workers started for it.
+ * In another process the file's record says so, and the file gets no copies.
+ * A copy's time counts from its making, a millisecond or two before a test
+ * where a worker started for the file has used tens, and Linux charges it
+ * tick by tick to user or system code by where the tick finds the process: a
+ * copy that has done little but take its pages from its parent has nothing
+ * charged to user code for a while. No numbers of the tool's making are given
+ * instead: nothing says what a worker started for the file would have read.
+ * The functions keep their names, lengths, values and errors.
+ */
+function noteOwnTimeReads(): void {
+  const owner = process as unknown as Record<string, unknown>
+  for (const name of ['cpuUsage', 'resourceUsage', 'threadCpuUsage']) {
+    const read = owner[name]
+    if (typeof read !== 'function') continue
+    const noted = function (this: unknown, ...args: unknown[]): unknown {
+      ownTimeReads++
+      if (hosted || cloned || triesCopied) ownTimeRead[0] = 1
+      return Reflect.apply(read, this, args)
+    }
+    Object.defineProperties(noted, { name: { value: read.name }, length: { value: read.length } })
+    owner[name] = noted
+  }
+}
+noteOwnTimeReads()
 /**
  * Started with the first file rather than with the process: a process that
  * is going to be copied must not have the thread, which a copy would be
@@ -589,6 +634,7 @@ function watch(): void {
       deadline: wallDeadline.buffer,
       stretch: stretch.buffer,
       resident: residentLimit.buffer,
+      ownTimeRead: ownTimeRead.buffer,
       statePath: paths.state,
       resultsPath: path.join(paths.results, `${process.pid}.jsonl`),
       tryingPath: path.join(paths.trying, String(process.pid)),
@@ -2013,6 +2059,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private wholeBodies = 0
     /** When this process took its file on, before loading it. */
     private fileStart = 0
+    /** `ownTimeReads` as the file began. */
+    private timeReadsBefore = 0
     /** Whether a test stopped passing unmutated in this worker, which ends the worker. */
     private tainted = false
     /** Whether a mutant has been on in this worker. */
@@ -2312,6 +2360,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
 
     async onBeforeCollect(paths: (string | { filepath: string })[]): Promise<unknown> {
       this.fileStart = realNow()
+      this.timeReadsBefore = ownTimeReads
       loadRound()
       const file = typeof paths[0] === 'string' ? paths[0] : paths[0]?.filepath
       if (cloner && !hosted && !cloned && !watching && plan?.handed.includes(file)) {
@@ -3959,7 +4008,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (this.wholeFailure && !this.inert()) markFailed(this.whole!.mutant)
       // A copy starts its counts at nought, so these are what the run itself
       // cost, the pages it wrote of those it shares with its parent included.
-      const usage = cloned ? process.resourceUsage() : undefined
+      const usage = cloned ? ownResourceUsage() : undefined
       emit({
         type: 'whole',
         file: this.wholeFile,
@@ -4136,6 +4185,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           needsReplay,
           complete,
           wallMs: realNow() - this.fileStart,
+          timed: ownTimeReads > this.timeReadsBefore || undefined,
           // What the file loaded decides whether its results can be reused later.
           modules: complete ? loadedModules(this.workerState) : undefined,
         })

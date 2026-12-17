@@ -411,6 +411,34 @@ describe('copies of a file that adds and removes a listener of a signal', () => 
   }, 120_000)
 })
 
+describe('copies of a file whose test reads the processor time of its process', () => {
+  // A copy counts its processor time from its making: a millisecond or two
+  // where a worker started for the file has used tens loading Node and Vitest.
+  // Two mutants of the fixture's limit make it ten, which a copy is under and
+  // the suite's worker over, on Linux and macOS alike.
+  it.skipIf(!addonTarget())('leave their verdicts to workers started for the file', () => {
+    const project = fixture('cputime')
+    const report = reportPath('cputime')
+    const cli = tool(['--root', project, '--report', report])
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const results = path.join(project, 'node_modules/.vitant/session/results')
+    const records = fs
+      .readdirSync(results)
+      .flatMap((name) => fs.readFileSync(path.join(results, name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; by?: string; readCpu?: boolean; timed?: boolean })
+    // Told by a copy or by another process, whichever ran the test first.
+    expect(records.filter((record) => record.readCpu || (record.type === 'file' && record.timed)).length).toBeGreaterThan(0)
+    expect(records.filter((record) => record.type === 'whole' && record.by?.startsWith('copied') && !record.readCpu)).toEqual([])
+    const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
+    expect(run.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)).toEqual([
+      '2:51 {} Killed',
+      '3:9 seconds * 1000 / 1000 Killed',
+      '3:9 seconds / 1000 Killed',
+    ])
+  }, 120_000)
+})
+
 describe('copies whose test calls the main process where the stack runs out', () => {
   // A send that throws there has sent nothing. Counted as a call awaiting its
   // answer, it kept each such copy waiting until its clock ran out, 588 s for

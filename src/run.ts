@@ -374,6 +374,8 @@ interface TestRecord {
 interface FileRecord {
   type: 'file'
   file: string
+  /** Code in the file's run read the processor time of its own process, see `noteOwnTimeReads` in `src/runtime/runner.ts`. */
+  timed?: true
   /** Ids of every runnable test in the file. */
   tests: string[]
   staticSites: number[]
@@ -754,6 +756,13 @@ export type SessionRecord = (
    * failed. None of them is taken to have done it, see `src/groups.ts`.
    */
   | { type: 'ungroup'; mutants: number[]; why: 'died' | 'overran' | 'unfit' }
+  /**
+   * What `recordReader` keeps of a record a copy made once code in it had
+   * read the processor time of its own process, see `noteOwnTimeReads` in
+   * `src/runtime/runner.ts`: the file, whose runs go to workers started for
+   * it from then on, and the record itself (`was`) only for the work it counts.
+   */
+  | { type: 'unheeded'; file?: string; was: SessionRecord }
   /** With `VITANT_GROUP_AUDIT=1`, a mutant the test passed with in a group failed it alone. */
   | { type: 'masked'; file: string; test: string; mutant: number; how: 'lead' | 'overran' | 'broken' }
   /**
@@ -964,6 +973,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const pollingCopies = new Map<string, number>()
   /** Files that workers are started for: a copy made to go through one ended over something no mutant did. */
   const unhanded = new Set<string>()
+  /** Files whose code read the processor time of its own process: in a copy, see the `unheeded` record, or in another process. */
+  const ownTimed = new Set<string>()
   /**
    * Per kind of copy and file, how the file went in such a copy unmutated.
    * One failure may be a test failing by chance, and running a file in
@@ -1005,6 +1016,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       staticSites.set(record.file, set)
     }
     if (record.type === 'unhanded') unhanded.add(record.file)
+    const timed = record.type === 'unheeded' ? record.file : record.type === 'file' && record.timed ? record.file : undefined
+    if (timed !== undefined) {
+      ownTimed.add(timed)
+      unhanded.add(timed)
+    }
     if (record.type === 'held') copyHeld.set(record.file, Math.max(copyHeld.get(record.file) ?? 0, record.bytes))
     const pid = (record as { pid?: number }).pid
     if (record.type === 'worker' && pid !== undefined) workerStart.set(pid, record.at)
@@ -1228,7 +1244,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const file = tests.get(test)?.file
     if (file) replay.add(file)
   }
-  const uncopied = new Set<string>()
+  /** Files whose copies are not taken at their word: one's run with no mutant on failed, or code of the file read the processor time of its process. */
+  const uncopied = new Set<string>(ownTimed)
   for (const [key, verdict] of controls) if (verdict === 'failed') uncopied.add(key.split('\n')[1])
   /** Per kind of copy and file, those no more copies are made for, see `COPIES_LOST_FOR_GOOD`. */
   const lostForGood = new Set([...signalled].filter(([, count]) => count >= COPIES_LOST_FOR_GOOD).map(([key]) => key))
@@ -2927,7 +2944,10 @@ function recordReader(dir: string): () => SessionRecord[] {
       // A worker killed mid-write leaves a line without its end; it is not counted as read.
       const end = chunk.lastIndexOf(10) + 1
       for (const line of chunk.subarray(0, end).toString('utf8').split('\n')) {
-        if (line) records.push(JSON.parse(line))
+        if (!line) continue
+        const record = JSON.parse(line) as SessionRecord & { readCpu?: boolean; file?: string }
+        // Kept apart here, so that nothing that reads the records can take such a copy's word.
+        records.push(record.readCpu ? { type: 'unheeded', file: record.file, was: record, at: record.at } : record)
       }
       read.set(name, from + end)
     }
@@ -4552,7 +4572,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const wholeRuns: WholeRuns = { started: 0, 'copied before load': 0, 'copied while loading': 0, 'copied after load': 0, 'copied before a test': 0, lost: 0 }
   const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0 }
-  for (const record of records) {
+  for (const read of records) {
+    // Made all the same.
+    const record = read.type === 'unheeded' ? read.was : read
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
       work.wholeMs[record.verdict === 'passed' ? 'passed' : 'detected'] += record.ms ?? 0
