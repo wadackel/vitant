@@ -614,62 +614,21 @@ function wholeVerdict(state: WholeState | undefined): WholeRecord['verdict'] | '
   return state.failures.some((failure) => failure.how !== 'timed out') ? 'failed' : 'timeout'
 }
 
-/** The runs of the file failed with the mutant and none repeated a failure its tests had shown: the next run is made with nothing else running. */
-function wantsRunAlone(entry: WholeState | undefined): entry is WholeState {
-  return entry !== undefined && entry.passed === 0 && entry.repeated === 0 && entry.failed + entry.timedOut + entry.died > 0
-}
-
-/** Per file, the tests a run of it leaves out: they failed with no mutant on, or fail by chance. */
-function failingTests(status: Pick<ReturnType<typeof inspect>, 'tests' | 'flaky'>): Map<string, string[]> {
-  const failing = new Map<string, string[]>()
-  for (const [id, test] of status.tests) if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
-  return failing
-}
-
-/** A test of the file gave a lead for the mutant that no run of the file so far knew of: a run that goes on to it comes before one made alone. */
-function leadUnknown(status: Pick<ReturnType<typeof inspect>, 'witnesses' | 'tests'>, mutant: number, file: string, entry: WholeState | undefined): boolean {
-  return entry?.knowing === 0 && [...(status.witnesses.get(mutant) ?? [])].some((id) => status.tests.get(id)?.file === file)
-}
-
 /**
- * Of the runs made alone in a round, those to be made once more before the
- * round ends: the run failed and settled nothing, so the round after would
- * be planned for that one run, see `quietJobs`. Made in this round instead,
- * it comes before the run with no mutant on that ends the file's runs, which
- * then vouches for both, where a round of its own would end on one more: on
- * headlamp a third run of `storybook.test.tsx` and that control took a round
- * of 181 s. Only where the next round would plan the very run: a failed
- * control, or another file the mutant is to be run alone in, leaves it to it.
+ * Of the files whose last run with no mutant on in a round made alone is
+ * held back, those whose runs the next round makes alone again, as alone
+ * as these: that round's own last such run ends them and vouches for both
+ * rounds' runs, as the one at the end of a single round does. On headlamp a
+ * third run of `storybook.test.tsx`, for a mutant whose two runs made
+ * alone had failed in two tests, came in the round after the second, and
+ * each of the two rounds ended on such a run of 104 s. Not a file one of
+ * whose such runs failed in the round.
  */
-export function againInRound(
-  status: ReturnType<typeof inspect>,
-  state: ArrayLike<number>,
-  made: readonly { mutant: number; file: string; quiet: boolean; had: number }[],
-  calmFailed: ReadonlySet<string>,
-): { mutant: number; file: string }[] {
-  const again: { mutant: number; file: string }[] = []
-  for (const run of made) {
-    if (!run.quiet || run.mutant < 0) continue
-    const key = wholeKey(run.mutant, run.file)
-    const entry = status.whole.get(key)
-    // Its run said nothing, or the watchdog ended it and says so only once the round is through.
-    if ((entry?.runs ?? 0) !== run.had + 1) continue
-    if (state[run.mutant] !== MUTANT_PENDING && state[run.mutant] !== MUTANT_STALLED) continue
-    if (calmFailed.has(run.file) || status.restless.has(run.file)) continue
-    if (wholeVerdict(entry) !== undefined || !wantsRunAlone(entry) || leadUnknown(status, run.mutant, run.file, entry)) continue
-    const elsewhere = [...status.whole].some(
-      ([other, runs]) => other !== key && other.startsWith(`${run.mutant}\n`) && wholeVerdict(runs) === undefined && wantsRunAlone(runs),
-    )
-    if (!elsewhere) again.push({ mutant: run.mutant, file: run.file })
-  }
-  return again
-}
-
-/** The run `againInRound` names, as the round after would plan it: with what the run that failed showed of the file. */
-export function againJob(made: WholeJob, status: ReturnType<typeof inspect>, file: string, id: number): WholeJob {
-  const entry = status.whole.get(wholeKey(made.mutant, file))!
-  const hung = entry.timedOut + entry.died > 0
-  return { ...made, id, ignore: failingTests(status).get(file) ?? [], stalled: made.stalled || hung, roomy: made.roomy || hung || undefined }
+export function sharedCalms(next: RoundPlan, held: readonly { file: string; together: boolean }[], failed: ReadonlySet<string>): string[] {
+  if (!next.quiet) return []
+  return held
+    .filter(({ file, together }) => !failed.has(file) && (next.whole[file] ?? []).some((job) => !job.control) && (next.together ?? []).includes(file) === together)
+    .map(({ file }) => file)
 }
 
 /** A run of the file is still to say what the mutant does there: none has been made, or none so far has failed or settled it. */
@@ -2288,12 +2247,13 @@ function planPhase(
       addWork(test.file, PASS_MS, 1)
     }
   }
-  const failing = failingTests(status)
+  const failing = new Map<string, string[]>()
   const fileLoops = new Map<string, number>()
   const fileRss = new Map<string, number>()
-  for (const test of status.tests.values()) {
+  for (const [id, test] of status.tests) {
     fileLoops.set(test.file, (fileLoops.get(test.file) ?? 0) + (test.coverage?.baselineLoops ?? 0))
     fileRss.set(test.file, Math.max(fileRss.get(test.file) ?? 0, test.coverage?.rss ?? 0))
+    if (test.failed || status.flaky.has(id)) failing.set(test.file, [...(failing.get(test.file) ?? []), id])
   }
   for (const [file, rss] of fileRss) if (rss > 0) plan.rss[file] = rss
   // Where memory holds a file's runs back, as a copy's wait for room says or a
@@ -2443,7 +2403,10 @@ function planPhase(
       return
     }
     const entry = status.whole.get(wholeKey(mutant, file))
-    if (!quiet && !leadUnknown(status, mutant, file, entry) && wantsRunAlone(entry)) {
+    // Unless a test of the file has given a lead that no run so far knew of: a run that goes on to it comes first.
+    const unknown =
+      entry?.knowing === 0 && [...(status.witnesses.get(mutant) ?? [])].some((id) => status.tests.get(id)?.file === file)
+    if (!quiet && !unknown && entry && entry.passed === 0 && entry.repeated === 0 && entry.failed + entry.timedOut + entry.died > 0) {
       quietJobs.push([mutant, file])
       return
     }
@@ -3956,19 +3919,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
     let leading = 0
     /** The whole-file runs of the round in flight, with how many records each pair had before it. */
     let planned: { id: number; mutant: number; file: string; had: number; plain: boolean; roomy: boolean; alone: boolean; quiet: boolean; knew: boolean }[] = []
-    const plannedRun = (file: string, { id, mutant, plain, roomy, exclusive, quiet, witnesses }: WholeJob, had: number) => ({
-      id,
-      mutant,
-      file,
-      plain,
-      roomy: roomy === true,
-      alone: exclusive === true || quiet === true,
-      quiet: quiet === true,
-      knew: (witnesses?.length ?? 0) > 0,
-      had,
-    })
-    /** The plan of the round in flight, as its workers read it. */
-    let roundPlan: RoundPlan | undefined
     let plannedAt = 0
     let stalled = 0
     /** The plans of the last rounds, for saying what a file given up on had been given to do. */
@@ -3976,36 +3926,76 @@ export async function run(options: RunOptions): Promise<RunResult> {
     // Round one runs every test once, unmutated, and lets only fast tests try
     // their mutants. Later rounds follow a plan: first each mutant in the one
     // test most likely to kill it, then in every test that may still see it.
+    const launch = async (part: typeof plan) => {
+      if (part.length === 0) return
+      const hands = part.every((spec) => handed.has(spec.moduleId))
+      // Only workers that are to be copied need V8 to keep to one thread,
+      // which slows down the tests they run themselves: those of the
+      // first round, a worker to every file, are not. They keep the
+      // channel watch, whose watch of the event loop ends their tries
+      // that nothing can settle (`endHung`). Before Vitest 4 the pool
+      // takes its arguments once, for all rounds.
+      if (cloning && major >= 4) {
+        for (const project of new Set(part.map((spec) => spec.project))) {
+          const config = project.config as { execArgv?: string[]; isolate?: boolean }
+          const own = (config.execArgv ?? []).filter((argument) => !workerArgv.includes(argument))
+          config.execArgv = copying ? [...own, ...workerArgv] : [...own, ...workerArgv.filter((argument) => argument !== '--single-threaded')]
+          // A worker that hands each file to a copy stays as it started;
+          // any other has to be started for its file.
+          config.isolate = !hands || reusesEnded
+        }
+      }
+      await vitest.runTestSpecifications(part, true)
+      // A worker that hands its files to copies tells Vitest nothing of
+      // them, and Vitest forgets what it knew of a file when the file is
+      // run again: what failed outside the tests is read while it is there.
+      if (!hands) for (const file of vitest.state.getFiles()) collectSuiteErrors(file, options.root, suiteErrors)
+    }
+    const failedCalms = () => readRecords().filter((record) => record.type === 'calm' && record.verdict !== 'passed').length
+    /**
+     * Per file, the run with no mutant on that is to end its runs made alone
+     * so far, held back from the round's end until the next round is
+     * planned, see `sharedCalms`: the job, made from a plan of its own if
+     * it is made, and since when it is owed.
+     */
+    const owed = new Map<string, { together: boolean; job: WholeJob; spec: (typeof plan)[number]; since: number }>()
+    /** Makes the runs owed by the files given; says whether every one of them passed. */
+    const payCalms = async (files: string[]): Promise<boolean> => {
+      if (files.length === 0) return true
+      const debts = files.map((file) => [file, owed.get(file)!] as const)
+      for (const file of files) owed.delete(file)
+      // The round's own claims have been read by now; ids of jobs of several rounds may meet.
+      fs.rmSync(paths.claims, { recursive: true, force: true })
+      fs.mkdirSync(paths.claims)
+      fs.writeFileSync(
+        paths.plan,
+        JSON.stringify({
+          ...lastPlans.at(-1)!.plan,
+          whole: Object.fromEntries(debts.map(([file, debt], id) => [file, [{ ...debt.job, id }]])),
+          together: debts.flatMap(([file, debt]) => (debt.together ? [file] : [])),
+        }),
+      )
+      const passed = failedCalms()
+      const sweeping = setInterval(() => sweep(paths.locks), 100)
+      try {
+        const beside = debts.flatMap(([, debt]) => (debt.together ? [debt.spec] : []))
+        if (beside.length > 0) await launch(beside)
+        const before = failedCalms()
+        for (const [, debt] of debts) {
+          if (debt.together) continue
+          await launch([debt.spec])
+          if (failedCalms() > before) break
+        }
+      } finally {
+        clearInterval(sweeping)
+      }
+      return failedCalms() === passed
+    }
     for (;;) {
       if (plan.length > 0) {
         fs.rmSync(paths.claims, { recursive: true, force: true })
         fs.mkdirSync(paths.claims)
         const roundStartedAt = performance.now()
-        const launch = async (part: typeof plan) => {
-          if (part.length === 0) return
-          const hands = part.every((spec) => handed.has(spec.moduleId))
-          // Only workers that are to be copied need V8 to keep to one thread,
-          // which slows down the tests they run themselves: those of the
-          // first round, a worker to every file, are not. They keep the
-          // channel watch, whose watch of the event loop ends their tries
-          // that nothing can settle (`endHung`). Before Vitest 4 the pool
-          // takes its arguments once, for all rounds.
-          if (cloning && major >= 4) {
-            for (const project of new Set(part.map((spec) => spec.project))) {
-              const config = project.config as { execArgv?: string[]; isolate?: boolean }
-              const own = (config.execArgv ?? []).filter((argument) => !workerArgv.includes(argument))
-              config.execArgv = copying ? [...own, ...workerArgv] : [...own, ...workerArgv.filter((argument) => argument !== '--single-threaded')]
-              // A worker that hands each file to a copy stays as it started;
-              // any other has to be started for its file.
-              config.isolate = !hands || reusesEnded
-            }
-          }
-          await vitest.runTestSpecifications(part, true)
-          // A worker that hands its files to copies tells Vitest nothing of
-          // them, and Vitest forgets what it knew of a file when the file is
-          // run again: what failed outside the tests is read while it is there.
-          if (!hands) for (const file of vitest.state.getFiles()) collectSuiteErrors(file, options.root, suiteErrors)
-        }
         // A worker stopped while it held a lock would keep the others waiting for good.
         const sweeping = setInterval(() => sweep(paths.locks), 100)
         try {
@@ -4015,51 +4005,31 @@ export async function run(options: RunOptions): Promise<RunResult> {
           // cores was long enough for a test that checks the clock to fail
           // in the first of them.
           if (oneAtATime) {
-            const failedCalms = () => readRecords().filter((record): record is CalmRecord & { at: number } => record.type === 'calm' && record.verdict !== 'passed')
-            // The run with no mutant on that ends a file's runs, its last, waits
-            // until the main process has read the others: a run that failed and
-            // settled nothing is made once more before it, see `againInRound`.
-            const ending = new Map<string, (typeof plan)[number]>()
-            for (const spec of plan) ending.set(spec.moduleId, spec)
-            const first = [...plan]
-            for (const spec of ending.values()) first.splice(first.lastIndexOf(spec), 1)
-            const rest = (files: string[]): typeof plan => {
-              if (!roundPlan || !planned.some((run) => run.quiet && files.includes(run.file))) return files.map((file) => ending.get(file)!)
-              const status = inspect(readRecords(), siteOf)
-              const calmFailed = new Set(failedCalms().flatMap((record) => (record.at >= plannedAt ? [record.file] : [])))
-              const made = planned.filter((run) => files.includes(run.file))
-              let id = Math.max(...Object.values(roundPlan.whole).flat().map((job) => job.id)) + 1
-              const added = new Map<string, number>()
-              for (const { mutant, file } of againInRound(status, fs.readFileSync(paths.state), made, calmFailed)) {
-                const list = roundPlan.whole[file]!
-                const parent = list.find((job) => job.mutant === mutant && job.quiet && !job.control)
-                // A file given away to the machine to itself since goes with the round after, as it would have.
-                if (!parent || (parent.exclusive === true) !== status.exclusive.has(file)) continue
-                const job = againJob(parent, status, file, id++)
-                list.splice(list.length - 1, 0, job)
-                planned.push(plannedRun(file, job, status.whole.get(wholeKey(mutant, file))!.runs))
-                added.set(file, (added.get(file) ?? 0) + 1)
-              }
-              if (added.size > 0) {
-                fs.writeFileSync(paths.plan, JSON.stringify(roundPlan))
-                options.log(`  ${[...added.values()].reduce((sum, count) => sum + count, 0)} run(s) made alone once more before the round ends`)
-              }
-              return files.flatMap((file) => Array.from({ length: 1 + (added.get(file) ?? 0) }, () => ending.get(file)!))
-            }
-            const besideFiles = [...ending.keys()].filter((file) => together.has(file))
-            const beside = first.filter((spec) => together.has(spec.moduleId))
+            // Each file's last run, with no mutant on, waits for the next round's plan, see `sharedCalms`.
+            const lastAt = new Map<string, number>()
+            plan.forEach((spec, index) => lastAt.set(spec.moduleId, index))
+            const last = new Set(lastAt.values())
+            const reached = [...lastAt.keys()].filter((file) => together.has(file))
+            const beside = plan.filter((spec, index) => together.has(spec.moduleId) && !last.has(index))
             if (beside.length > 0) await launch(beside)
-            if (besideFiles.length > 0) await launch(rest(besideFiles))
-            const before = failedCalms().length
-            const alone = async (specs: typeof plan): Promise<boolean> => {
-              for (const spec of specs) {
-                await launch([spec])
-                // A test found to fail by itself is left out of what follows, which is planned anew.
-                if (failedCalms().length > before) return false
+            const before = failedCalms()
+            for (const [index, spec] of plan.entries()) {
+              if (together.has(spec.moduleId)) continue
+              if (last.has(index)) {
+                reached.push(spec.moduleId)
+                continue
               }
-              return true
+              await launch([spec])
+              // A test found to fail by itself is left out of what follows, which is planned anew.
+              if (failedCalms() > before) break
             }
-            if (await alone(first.filter((spec) => !together.has(spec.moduleId)))) await alone(rest([...ending.keys()].filter((file) => !together.has(file))))
+            const was = lastPlans.at(-1)!.plan
+            for (const file of reached) {
+              const job = was.whole[file]?.at(-1)
+              // A file with more workers than runs made it in the round.
+              if (!job?.calm || fs.existsSync(path.join(paths.claims, `whole.${job.id}`))) continue
+              owed.set(file, { together: together.has(file), job, spec: plan[lastAt.get(file)!]!, since: Date.now() })
+            }
           }
           else if (reusesEnded || handed.size === 0) {
             // Where both parts take the same config they go in one call, the
@@ -4265,6 +4235,20 @@ export async function run(options: RunOptions): Promise<RunResult> {
         }
       }
       const next = planRound(status, state, files, killers, siteOf, sourceOf)
+      if (owed.size > 0) {
+        const records = readRecords()
+        // A run of the file with no mutant on made since, as in a round cut short, ends what it owed.
+        for (const [file, debt] of owed) if (records.some((record) => record.type === 'calm' && record.file === file && record.at >= debt.since)) owed.delete(file)
+        const failed = new Set(records.flatMap((record) => (record.type === 'calm' && record.verdict !== 'passed' && record.at >= plannedAt ? [record.file] : [])))
+        const shared = sharedCalms(next.plan, [...owed].map(([file, { together }]) => ({ file, together })), failed)
+        if (shared.length > 0) options.log(`  ${shared.length} file(s) made alone again end the runs of both rounds with one run with no mutant on`)
+        // One that fails leaves a test or the file out of what follows, which is planned anew.
+        if (!(await payCalms([...owed.keys()].filter((file) => !shared.includes(file))))) {
+          plan = []
+          planned = []
+          continue
+        }
+      }
       const pairing = Object.entries(next.plan.whole).filter(([, jobs]) => jobs.some((job) => job.pair))
       if (pairing.length > 0) {
         const lines = pairing.map(([file]) => JSON.stringify({ type: 'pairing', file, at: Date.now() }))
@@ -4272,13 +4256,25 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
       plannedAt = Date.now()
       planned = Object.entries(next.plan.whole).flatMap(([file, jobs]) =>
-        jobs.filter((job) => !job.control && job.trial === undefined).map((job) => plannedRun(file, job, total(status.whole.get(wholeKey(job.mutant, file))))),
+        jobs.filter((job) => !job.control && job.trial === undefined).map(({ id, mutant, plain, roomy, exclusive, quiet, witnesses }) => ({
+          id,
+          mutant,
+          file,
+          plain,
+          roomy: roomy === true,
+          alone: exclusive === true || quiet === true,
+          quiet: quiet === true,
+          knew: (witnesses?.length ?? 0) > 0,
+          had: total(status.whole.get(wholeKey(mutant, file))),
+        })),
       )
       const judged = headway(status, state)
       if (next.workByFile.size === 0) break
       stalled = judged.work === progress?.work && judged.marked === progress?.marked ? stalled + 1 : 0
       progress = judged
       if (stalled >= 3 || rounds >= options.maxRounds) {
+        // The round after is not made, nor the run with no mutant on it was to end on.
+        await payCalms([...owed.keys()])
         const records = readRecords()
         const ran = lastPlans.slice(-stalled).map((entry, index, all) => ({ ...entry, to: all[index + 1]?.from ?? Infinity }))
         for (const file of next.workByFile.keys()) {
@@ -4455,7 +4451,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
       next.plan.wholeOnly = [...unitsOf.keys()].filter((file) => !(file in next.plan.driven) && !(file in next.plan.probe))
       fs.writeFileSync(paths.plan, JSON.stringify(next.plan))
-      roundPlan = next.plan
       lastPlans.push({ plan: next.plan, round: rounds + 1, from: plannedAt })
       if (lastPlans.length > 3) lastPlans.shift()
       const totalWork = units.reduce((sum, unit) => sum + unit.workMs, 0)
