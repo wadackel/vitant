@@ -1,9 +1,9 @@
-import { expect, it } from 'vitest'
+import { it } from 'vitest'
 import { check, half } from '../src/slow'
-import { spin } from '../src/spin'
 
+// Nothing check or half returns is asserted: a group with the slow mutant in
+// ends by Vitest's time, and not by a failure of another member.
 it('checks, then halves', { timeout: 50 }, () => {
-  spin()
-  expect(check(`${'a'.repeat(23)}!`, false)).toBe(false)
-  expect(half(4)).toBe(2)
+  check('aaa!', false)
+  half(4)
 })

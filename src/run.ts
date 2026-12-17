@@ -1276,6 +1276,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const distrusted = (record: WholeRecord) =>
     record.by !== undefined && record.by !== 'started' && (uncopied.has(record.file) || lostForGood.has(`${record.by}\n${record.file}`))
   const counted = wholeRecords.filter((record) => !distrusted(record))
+  // A copy runs V8 on one thread from its template's heap and has a process id of its own, so a test can fail in every copy
+  // and in no run of the suite: that is not a test that fails by chance, see `refuted`.
+  const inCopy = (record: WholeRecord) => record.by !== undefined && record.by !== 'started'
   // A test that failed a file's run with a mutant and did not fail another
   // run of the same file with the same mutant fails for reasons of its own.
   // The first suspect is the tool: it runs one test file in many processes
@@ -1415,6 +1418,16 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // as to the try: what such a witness fails is seen again with nothing else
   // running, as with a witness that failed and passed a run of its file.
   const overrun = new Map<number, Set<string>>()
+  /**
+   * Of `witnesses`, those whose lead was made in a worker and not in a copy
+   * of one. A copy runs V8 on one thread from its template's heap, which a
+   * test that waits for frames can fail in every copy and in no run of the
+   * suite: a failure of a run in a copy, and the lead of a once-trial in
+   * another, were all that popconfirm's Escape test gave three mutants of
+   * element-plus's `use-popper`, and they were reported killed. A failure
+   * counts as seen twice only where one of the runs behind it was not a copy.
+   */
+  const witnessedOutsideCopies = new Set<string>()
   const passedWith = new Set<string>()
   for (const record of settled) if (record.verdict === 'passed') passedWith.add(wholeKey(record.mutant, record.file))
   const refuted = new Set<string>()
@@ -1427,8 +1440,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // fails twice in a row, and is found out by those leads.
   // A lead its trial refuted came to nothing for what that try left behind,
   // which says nothing of the test's other leads: each has a trial of its own.
-  for (const { mutant, file, test, failedAgain } of leads) {
-    if (!failedAgain && passedWith.has(wholeKey(mutant, file)) && trialed.get(wholeKey(mutant, test)) !== 'passed') refuted.add(test)
+  // Not a lead made in a copy, for the same reason: a file passing with the mutant is what a test that fails only in copies does.
+  for (const { mutant, file, test, failedAgain, copied } of leads) {
+    if (!copied && !failedAgain && passedWith.has(wholeKey(mutant, file)) && trialed.get(wholeKey(mutant, test)) !== 'passed') refuted.add(test)
   }
   /** Per mutant, the tests whose failing with it a run without `--strict` takes at its word. */
   const led = new Map<number, Set<string>>()
@@ -1457,7 +1471,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     // With its file to itself a test still fails on what the tries before it
     // left in the worker: solid's "swap backward edge" did with `reactive`
     // mutant 995, which it passes in a copy that tried nothing, and the suite
-    // passes. So the lead counts once that copy fails too.
+    // passes. So the lead counts once that copy fails too. A lead made in a
+    // copy is a lead all the same: Led is the one verdict that rests on what a
+    // single run said, and it is not a kill, which wants a failure outside copies.
     const taken = takeLeads && !failedAgain && !refuted.has(test) && passedAgain && (copied || (trial === 'failed' && apart.get(test) === true))
     if (taken) led.set(mutant, (led.get(mutant) ?? new Set()).add(test))
     else if (takeLeads && !failedAgain && !refuted.has(test) && passedAgain && !copied && trial === undefined && triable(test)) {
@@ -1466,6 +1482,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     // Nor does a lead its trial refuted vouch for a failure of the file.
     if (passedAgain && !refuted.has(test) && trial !== 'passed') {
       witnesses.set(mutant, (witnesses.get(mutant) ?? new Set()).add(test))
+      if (!copied) witnessedOutsideCopies.add(`${mutant}\n${test}`)
       if (slow) overrun.set(mutant, (overrun.get(mutant) ?? new Set()).add(test))
     }
   }
@@ -1520,7 +1537,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     note(record.mutant, { kind: record.died ? 'died' : record.verdict, quiet: record.quiet || undefined, file: record.file, test: record.test ?? record.tests?.[0], by: record.by })
     if (record.died) continue
     if (record.by && !record.alone) entry.beside++
-    if (stalled || witnessed.some((test) => !shaky.has(test) && !overrun.get(record.mutant)?.has(test))) entry.repeated++
+    // Any run that is not one in a started worker is a copy, so that a kind of copy made later is held to this as well.
+    const outsideCopies = !inCopy(record) || stalled || witnessed.some((test) => witnessedOutsideCopies.has(`${record.mutant}\n${test}`))
+    if (outsideCopies && (stalled || witnessed.some((test) => !shaky.has(test) && !overrun.get(record.mutant)?.has(test)))) entry.repeated++
   }
   // Several workers may share a file, and one that reached its end says
   // nothing about a test another had taken and died on.
