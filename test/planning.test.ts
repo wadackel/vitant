@@ -452,9 +452,12 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     ({ id, source: 0, loading: false, ranked: files, within: new Set(files.slice(0, 1)), passedWithin: true, ...more })
   const failure = (inert = 0) => ({ failed: 1, timedOut: 0, died: 0, inert })
   const pass = { failed: 0, timedOut: 0, died: 0, inert: 0 }
+  /** Keys in the order of the ids. */
+  const inOrder = Array.from({ length: 2000 }, (_, id) => String(id).padStart(6, '0'))
+  const none = new Map<number, number[]>()
 
   it('are every file for a load-time mutant whose module three files or fewer load, before any has passed', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const few = files.slice(0, 3)
     expect(beyondLimit(state, mutant(0, { loading: true, ranked: few, passedWithin: false }))).toEqual(few.slice(1))
     expect(state.why.get(0)).toBe('few')
@@ -463,7 +466,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
   })
 
   it('are, for one more of them, the file the most others of its source failed in once the nearest passed, ties by path', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const failedLoading = new Map([[files[4], 2], [files[2], 3], [files[3], 3]])
     expect(beyondLimit(state, mutant(0, { loading: true, passedWithin: false, failedLoading }))).toEqual([])
     expect(beyondLimit(state, mutant(0, { loading: true, failedLoading }))).toEqual([files[2]])
@@ -472,11 +475,11 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     // A file within the limit is not one to add.
     expect(beyondLimit(state, mutant(1, { loading: true, within: new Set(files.slice(0, 3)), failedLoading }))).toEqual([files[3]])
     expect(beyondLimit(state, mutant(2, { loading: true }))).toEqual([])
-    expect(drawSamples(state)).toEqual([])
+    expect(drawSamples(state, none)).toEqual([])
   })
 
   it('are every file for the first of a source file\'s mutants that passed the nearest, one for every eight, up to eight', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     const seen = (ids: number[], source = 0) => {
       for (const id of ids) {
         // A mutant still to pass the nearest is not counted, and one seen again in a later round counts once.
@@ -484,7 +487,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
         expect(beyondLimit(state, mutant(id, { source }))).toEqual([])
         beyondLimit(state, mutant(id, { source }))
       }
-      return drawSamples(state)
+      return drawSamples(state, none)
     }
     expect(seen([...Array(7).keys()])).toEqual([])
     expect(seen([7, 8, 9])).toEqual([0])
@@ -496,10 +499,33 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(state.why.get(3)).toBe('sampled')
   })
 
+  it('are the same mutants whichever order and rounds the mutants passed the nearest in', () => {
+    // Keys in the reverse order of the ids: mutant 15 comes first.
+    const keys = Array.from({ length: 16 }, (_, id) => String(15 - id).padStart(2, '0'))
+    const drawn = (rounds: number[][]) => {
+      const state = newWidening(keys)
+      return rounds.flatMap((round, index) => {
+        for (const id of round) beyondLimit(state, mutant(id))
+        return drawSamples(state, new Map([[0, rounds.slice(index + 1).flat()]]))
+      }).sort((a, b) => a - b)
+    }
+    const ids = [...Array(16).keys()]
+    expect(drawn([ids])).toEqual([14, 15])
+    // Two of sixteen, and one of the first eight, which may not be one of the two while 15 may still pass.
+    expect(drawn([ids.slice(0, 8), ids.slice(8)])).toEqual([14, 15])
+    expect(drawn([ids.slice(8), ids.slice(0, 8)])).toEqual([14, 15])
+    expect(drawn([ids.slice(4, 12), ids.slice(12), ids.slice(0, 4)])).toEqual([14, 15])
+    // A mutant that may still pass and then does not, detected, holds back no other.
+    const state = newWidening(keys)
+    for (const id of ids.slice(0, 15)) beyondLimit(state, mutant(id))
+    expect(drawSamples(state, new Map([[0, [15]]]))).toEqual([])
+    expect(drawSamples(state, none)).toEqual([14])
+  })
+
   it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
-    const state = newWidening()
+    const state = newWidening(inOrder)
     for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
-    expect(drawSamples(state)).toEqual([0])
+    expect(drawSamples(state, none)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
     // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
     escalate(state, new Map([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
