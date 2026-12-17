@@ -338,6 +338,8 @@ interface TestRecord {
   twice?: boolean
   /** See `PlannedTest.doubted`. */
   doubted?: boolean
+  /** See `PlannedTest.stumbled`. */
+  stumbled?: boolean
   /** Why the worker left the test before its mutants ran out. */
   stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
@@ -839,12 +841,15 @@ interface TestState {
   twice: boolean
   /** See `PlannedTest.doubted`. */
   doubted: boolean
+  /** See `PlannedTest.stumbled`. */
+  stumbled: boolean
 }
 
 /** What the plan says of whether the test can run twice in one process. */
-function runsTwice(test: TestState): Pick<PlannedTest, 'twice' | 'doubted'> {
+function runsTwice(test: TestState): Pick<PlannedTest, 'twice' | 'doubted' | 'stumbled'> {
   if (test.twice) return { twice: true }
-  return test.doubted ? { doubted: true } : {}
+  if (!test.doubted) return {}
+  return test.stumbled ? { doubted: true, stumbled: true } : { doubted: true }
 }
 
 /** Works out from what the workers wrote what each test still has to do. */
@@ -1138,6 +1143,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         pristine: false,
         twice: false,
         doubted: false,
+        stumbled: false,
       }
       tests.set(record.id, test)
     }
@@ -1187,6 +1193,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.nonRepeatable) test.done = true
     if (record.twice) test.twice = true
     if (record.doubted) test.doubted = true
+    if (record.stumbled) test.stumbled = true
     for (const mutant of record.unreached ?? []) test.judged.add(mutant)
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)

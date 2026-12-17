@@ -303,11 +303,18 @@ export interface PlannedTest {
   /**
    * A try failed and the run without the mutant after it failed too, in a
    * process that ran the tests before it and had not seen it pass twice. A
-   * process that runs them too runs it twice with no mutant on before it tries
-   * anything, and only a failure of the second run, where no mutant has been
-   * on, makes it a test that cannot run twice.
+   * process runs it twice with no mutant on before it tries anything. Only a
+   * failure there, where the tests before it ran and no mutant has been on,
+   * makes it a test that cannot run twice: of the second run, or of the first
+   * once it is `stumbled`.
    */
   doubted?: true
+  /**
+   * In doubt, the test failed its first run in a process where the tests
+   * before it ran and no mutant had been on: one more such failure marks it,
+   * as a test whose unmutated run fails is given one more worker.
+   */
+  stumbled?: true
 }
 
 /** The object instrumented code reads; property names are short because they are inlined at every site. */
