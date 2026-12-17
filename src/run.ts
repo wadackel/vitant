@@ -1916,6 +1916,15 @@ function planPhase(
   for (const [mutant, entries] of status.evidence) {
     if (entries.some((entry) => entry.kind === 'lead' && wholeVerdict(status.whole.get(wholeKey(mutant, entry.file))) === 'passed')) spent.add(mutant)
   }
+  // Except, once, to each test that reaches it, has not tried it and whose file
+  // has not been run with it: under a limit that file may never be. Which tests
+  // had tried it before the failure is timing, the first round's try budget for
+  // one: hono's mutant 518 was led where the test that detects it came first,
+  // and unconfirmed where one whose failure came to nothing did. Without a
+  // limit every file that reaches the mutant is run whole. Not one that has
+  // stopped or killed a worker: each test given it could stop one more.
+  const released = (id: string, mutant: number) =>
+    confirmFiles !== Infinity && spent.has(mutant) && !status.stopped.has(mutant) && !status.whole.has(wholeKey(mutant, status.tests.get(id)!.file))
   const covering = new Map<number, Set<string>>()
   for (const test of status.tests.values()) {
     // What only the hooks after a test meet no test tried, and the file's run is all there is.
@@ -2044,7 +2053,7 @@ function planPhase(
   const tries = (id: string, mutant: number) =>
     only.has(mutant)
       ? settling && ((only.get(mutant)!.has(id) && !status.triedSole.get(mutant)?.has(id)) || again(id, mutant))
-      : !settling && !spent.has(mutant) && !(takeLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
+      : !settling && (!spent.has(mutant) || released(id, mutant)) && !(takeLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
   // In a file that runs one process at a time tests do not try mutants
   // one by one: one worker would go through a file that takes seconds once
   // a round for as many rounds as it takes, where a run of the whole file
@@ -2094,9 +2103,9 @@ function planPhase(
   // rounds of 27 s to 92 s each went to them while every other mutant waited.
   let lists = remaining
   // Without `--strict` nothing waits on the first tries at all: a mutant a test
-  // kills is skipped by the others as they come to it, and what the first
-  // tries were to spare is tries, where waiting cost rounds that each ended
-  // on one slow try.
+  // kills is skipped by the others as they come to it, but by those it is
+  // released to, and what the first tries were to spare is tries, where
+  // waiting cost rounds that each ended on one slow try.
   if (picks.size > 0 && !settling && takeLeads) {
     lists = new Map(remaining)
     for (const [id, mutants] of picks) lists.set(id, [...new Set([...mutants, ...(remaining.get(id) ?? [])])])
@@ -2174,7 +2183,16 @@ function planPhase(
     // mutants, and a kill by one comes too late to spare the others.
     const mutants = rotate(group ? interleave(list, (mutant) => group.outerOf[mutant]) : list, id)
     const chunk = chunkSize(coverage!.baselineMs) * (group?.size ?? 1)
-    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(group === undefined && grouping ? { single: true } : {}) }
+    // Passed over once more, the mutant would go round after round to one more of them.
+    const freed = list.filter((mutant) => released(id, mutant))
+    plan.tests[id] = {
+      mutants,
+      chunk,
+      baselineMs: coverage!.baselineMs,
+      baselineLoops: coverage!.baselineLoops,
+      ...(group === undefined && grouping ? { single: true } : {}),
+      ...(freed.length > 0 ? { released: freed } : {}),
+    }
     addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {
