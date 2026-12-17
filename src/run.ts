@@ -342,6 +342,8 @@ interface TestRecord {
   doubted?: boolean
   /** See `PlannedTest.stumbled`. */
   stumbled?: boolean
+  /** Why a run made to see whether the test could run twice counted for nothing; for diagnosis. */
+  unclean?: string
   /** Why the worker left the test before its mutants ran out. */
   stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
@@ -2222,6 +2224,7 @@ function planPhase(
     pristine: [],
     measure: [],
     ignore: [],
+    fails: [],
     exclusive: [...status.exclusive],
     sole: [],
     handed: [],
@@ -2359,6 +2362,7 @@ function planPhase(
       .map(([file]) => file),
   )
   plan.ignore = [...failing.values()].flat()
+  plan.fails = plan.ignore.filter((id) => !status.flaky.has(id))
   const controlled = new Set<string>()
   const shown = new Set<string>()
   /**

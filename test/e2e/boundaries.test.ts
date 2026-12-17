@@ -281,6 +281,87 @@ it.skipIf(!addonTarget())('copies a process before a test it cannot run twice fo
   expect(second.filter((record) => (record.suspected ?? []).length > 0)).toEqual([])
 }, 120_000)
 
+describe('a test in doubt, after a test that does not leave it what the suite does', () => {
+  const statuses = (result: RunResult) => result.mutants.map((mutant) => `${mutant.location.start.line}:${mutant.location.start.column} ${mutant.replacement} ${mutant.status}`)
+
+  // `kiosk.test.ts`: the printer test fails every time, in the suite too, and
+  // the ticket test after it cannot run twice. Taken to leave the ticket test
+  // other than the suite does, that failure kept every process from marking
+  // it, and its seven mutants stayed open after three rounds that added nothing.
+  it('marks a test that cannot run twice after one that fails every time', () => {
+    const report = reportPath('kiosk')
+    const cli = tool(['--root', fixture('doubt'), '--mutate', 'src/kiosk.ts', '--report', report, 'test/kiosk.test.ts'], { timeout: 110_000 })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual(["test/kiosk.test.ts > issues the day's ticket"])
+    expect(statuses(result)).toEqual([
+      '1:13 true Static',
+      '4:43 {} Killed',
+      '5:6 true Killed',
+      '5:6 false Unconfirmed',
+      '5:30 "" NoCoverage',
+      '6:11 false Unconfirmed',
+      '7:9 `` Killed',
+    ])
+  }, 120_000)
+
+  // `booth.test.ts`: the quota test passes once a run and fails after, so
+  // no process after the first leaves the seat test what the suite does, and
+  // none can find that it cannot run twice. Kept in doubt, its mutants stayed
+  // open; left to runs of the whole file, they get the suite's verdicts.
+  it('leaves to runs of its file the mutants of a test that no process can run as the suite does', () => {
+    const report = reportPath('booth')
+    const quota = report.replace(/\.json$/, '.quota')
+    fs.rmSync(quota, { force: true })
+    const cli = tool(['--root', fixture('doubt'), '--mutate', 'src/booth.ts', '--report', report, 'test/booth.test.ts'], {
+      env: { ...process.env, BOOTH_QUOTA: quota },
+      timeout: 110_000,
+    })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual([])
+    expect(statuses(result)).toEqual([
+      '1:11 true Static',
+      '4:42 {} Killed',
+      '5:6 true Killed',
+      '5:6 false Survived',
+      '5:28 "" NoCoverage',
+      '6:9 false Survived',
+      '7:9 `` Killed',
+    ])
+  }, 120_000)
+
+  // `shelf.test.ts`: the stock test's one mutant stays open until the third
+  // round, where the other file's stock test fails with it first; a process
+  // that then takes the shelf's stock test has nothing to try and skips it,
+  // and the shelf is empty for the test in doubt after it. Counted, its run
+  // with no mutant on there had it stumble in every such run of the fixture.
+  it('counts no run of a test in doubt after a test the process skipped', () => {
+    const project = fixture('doubt')
+    const report = reportPath('shelf')
+    const signal = report.replace(/\.json$/, '.signal')
+    for (const file of [signal, `${signal}.armed`]) fs.rmSync(file, { force: true })
+    const cli = tool(['--root', project, '--mutate', 'src/shelf.ts', '--cheap-ms', '50', '--report', report, 'test/shelf.test.ts', 'test/stock.test.ts'], {
+      env: { ...process.env, SHELF_SIGNAL: signal },
+      timeout: 110_000,
+    })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual([])
+    // A copy writes to the file of the process it was copied from, under a pid of its own.
+    const byProcess = Map.groupBy(said(project).filter((record) => record.type === 'test') as (Said & { stumbled?: boolean; nonRepeatable?: boolean; unclean?: string })[], (record) => record.pid)
+    const after = [...byProcess.values()].flatMap((tests) => {
+      const skipped = tests.findIndex((record) => record.name === 'stocks the shelf' && record.attempts === 0)
+      return skipped === -1 ? [] : tests.slice(skipped + 1).filter((record) => record.name === 'takes a jar and puts it back')
+    })
+    // The case was met: a process skipped the stock test and ran the one in doubt after it.
+    expect(after.length).toBeGreaterThan(0)
+    for (const record of after) {
+      expect([record.stumbled, record.nonRepeatable, record.unclean]).toEqual([undefined, false, '"stocks the shelf" did not run as the suite runs it'])
+    }
+  }, 120_000)
+})
+
 // `ward.test.ts`: the admitting test is in doubt after the first round, and
 // with one worker the process that tries the cleaning test's mutants in the
 // second comes to it next, after one that passed and left the ward closed to
