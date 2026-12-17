@@ -247,7 +247,9 @@ export interface RunResult {
   /**
    * With a limit, how many mutants were run against files beyond it all the
    * same, by why (see `beyondLimit`), and the source files a sampled mutant
-   * of which failed a file beyond the limit, every mutant of which was.
+   * of which failed a file beyond the limit or was led there, every mutant of
+   * which was. A sampled mutant a test had led before it was drawn is counted
+   * without such runs.
    */
   widened?: Record<Widened, number> & { sources: string[] }
   unplaced: number
@@ -1627,6 +1629,10 @@ export type Widening = {
 }
 export const newWidening = (keys: readonly string[]): Widening => ({ why: new Map(), passed: new Map(), escalated: new Map(), keys })
 let widening = newWidening([])
+/** Starts a run's samples afresh, to be drawn by `keys`. */
+export function planSamples(keys: readonly string[]): void {
+  widening = newWidening(keys)
+}
 /**
  * Per mutant, a hash of its file, place, mutator and replacement: what a
  * sample is drawn by, the same in every run of the same code.
@@ -1657,8 +1663,8 @@ const SAMPLE_MOST = 8
  * passed with, over the 32 scopes of a run by default. And where state flows
  * from test to test, a mutant whose every try passed can fail the run of a
  * file other than the nearest: see `drawSamples`. Which mutants go further
- * depends on the runs' verdicts and `sampleKeys`, never on how long
- * anything took.
+ * follows the runs' verdicts and `sampleKeys`; what timing can still move is
+ * under Tuning in `docs/design.md`.
  */
 export function beyondLimit(
   state: Widening,
@@ -1716,11 +1722,11 @@ export function beyondLimit(
  * the 32 scopes of a run by default, took over three times the time in runs
  * of whole files for one more mutant the suite detects.
  *
- * `open` has, per source file, its mutants that may still come to pass the
- * files within the limit. A mutant is drawn once no more of those could come
- * before it, so that what is drawn depends on the verdicts alone: drawn in the
- * order they passed, the sample of a source moved with the round each
- * mutant's runs fell in, and mutants with it between Survived and Unconfirmed.
+ * `open` has, per source file, its mutants still pending a run of a file
+ * within the limit, or with a failure a trial or a run is still to settle. A
+ * mutant is drawn once none of those comes before it: drawn in the order they
+ * passed, the sample of a source moved with the round each mutant's runs fell
+ * in, and mutants with it between Survived and Unconfirmed.
  */
 export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly number[]>): number[] {
   const drawn: number[] = []
@@ -1736,16 +1742,34 @@ export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly 
   return drawn
 }
 
-/** Marks the source files a sampled mutant of which failed a run of a file: every file within the limit had passed with it. */
+/**
+ * Marks the source files a sampled mutant of which failed a run of a file,
+ * every file within the limit having passed with it, or was led by a test of
+ * a file it has not passed. A mutant waiting for its draw can be led by a test
+ * that cannot run twice before it is drawn, and its file then never runs with it.
+ */
 export function escalate(
   state: Widening,
-  whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert'>>,
+  runs: {
+    whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert' | 'passed'>>
+    /** Per mutant, the tests whose lead was taken. */
+    led: ReadonlyMap<number, ReadonlySet<string>>
+    fileOf: (test: string) => string | undefined
+  },
   sourceOf: ArrayLike<number>,
 ): void {
-  for (const [key, entry] of whole) {
-    if (entry.failed + entry.timedOut + entry.died - entry.inert === 0) continue
-    const mutant = Number(key.slice(0, key.indexOf('\n')))
+  const mark = (mutant: number) => {
     if (state.why.get(mutant) === 'sampled' && !state.escalated.has(sourceOf[mutant])) state.escalated.set(sourceOf[mutant], mutant)
+  }
+  for (const [key, entry] of runs.whole) {
+    if (entry.failed + entry.timedOut + entry.died - entry.inert > 0) mark(Number(key.slice(0, key.indexOf('\n'))))
+  }
+  for (const [mutant, tests] of runs.led) {
+    const passed = (test: string) => {
+      const file = runs.fileOf(test)
+      return file !== undefined && (runs.whole.get(wholeKey(mutant, file))?.passed ?? 0) > 0
+    }
+    if ([...tests].some((test) => !passed(test))) mark(mutant)
   }
 }
 
@@ -2544,9 +2568,22 @@ function planPhase(
     const beyond = new Map<number, string[]>()
     /** Per source file, its mutants that may still come to pass the files within the limit, see `drawSamples`. */
     const coming = new Map<number, number[]>()
-    const mayCome = (mutant: number) => coming.set(sourceOf[mutant], [...(coming.get(sourceOf[mutant]) ?? []), mutant])
+    const mayCome = (mutant: number) => {
+      const list = coming.get(sourceOf[mutant])
+      if (list) list.push(mutant)
+      else coming.set(sourceOf[mutant], [mutant])
+    }
+    /** Per mutant, the files run with it so far. */
+    const ranWith = new Map<number, string[]>()
     if (confirmFiles !== Infinity) {
-      escalate(widening, status.whole, sourceOf)
+      escalate(widening, { whole: status.whole, led: takeLeads ? status.led : new Map(), fileOf: (test) => status.tests.get(test)?.file }, sourceOf)
+      for (const key of status.whole.keys()) {
+        const at = key.indexOf('\n')
+        const mutant = Number(key.slice(0, at))
+        const files = ranWith.get(mutant)
+        if (files) files.push(key.slice(at + 1))
+        else ranWith.set(mutant, [key.slice(at + 1)])
+      }
       const loading = new Set<number>()
       for (const mutants of status.staticMutants.values()) for (const mutant of mutants) loading.add(mutant)
       for (const mutant of loading) {
@@ -2559,8 +2596,13 @@ function planPhase(
     }
     for (let mutant = 0; mutant < state.length; mutant++) {
       if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) {
-        // A failure a run of a file is still to settle may come to nothing.
-        if ((state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT) && !status.detected.has(mutant) && !(takeLeads && status.led.has(mutant))) mayCome(mutant)
+        // A failure a trial or a run of a file is still to settle may come to
+        // nothing, the file of its lead among those. Where every such file is
+        // restless the mutant never comes to pass, as for a pending mutant.
+        if ((state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT) && !status.detected.has(mutant) && !(takeLeads && status.led.has(mutant))) {
+          const settling = [...(status.suspects.get(mutant) ?? []), ...(ranWith.get(mutant) ?? [])]
+          if (settling.some((file) => unjudged(mutant, file))) mayCome(mutant)
+        }
         continue
       }
       // Code no test reaches is reported as such and not run.
@@ -3443,7 +3485,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   let generated = generate(options)
   const generateMs = performance.now() - startedAt
   watchedReads = generated.mutants.map((mutant) => mutant.reads)
-  widening = newWidening(sampleKeys(generated.mutants, options.root))
+  planSamples(sampleKeys(generated.mutants, options.root))
   watchedAgain = generated.mutants.map((mutant) => mutant.again)
   options.log(
     `${generated.mutants.length} mutants in ${generated.files.size} files (${Math.round(generateMs)} ms)`,
@@ -3832,7 +3874,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (leave.size > 0) {
       generated = generate({ ...options, leave })
       watchedReads = generated.mutants.map((mutant) => mutant.reads)
-      widening = newWidening(sampleKeys(generated.mutants, options.root))
+      planSamples(sampleKeys(generated.mutants, options.root))
       watchedAgain = generated.mutants.map((mutant) => mutant.again)
       writeMutants(sessionDir, generated, config)
       runtimeBinding.set(createRuntime(generated.siteMutants.length, generated.mutants.length))
