@@ -424,6 +424,8 @@ emit({ type: 'worker' })
 
 /** How much CPU time the process may use without a heartbeat before the watchdog asks the event loop for one. */
 const ASK_CPU_MS = 50
+/** A wait past its bound is one that does not end when the processor was used for less than this share of it, as a reciprocal. */
+const IDLE_CPU_SHARE = 20
 /** How long the watchdog waits for the heartbeat it asked for, see `watchdogSource`. */
 const ANSWER_MS = 1000
 
@@ -453,6 +455,7 @@ const stretch = new Float64Array(workerData.stretch)
 const mutant = new Int32Array(workerData.shared, 16, 2)
 const testId = new Uint8Array(workerData.shared, 24, 256)
 const deadline = new Float64Array(workerData.deadline)
+const idle = new Float64Array(workerData.idle)
 const resident = new Float64Array(workerData.resident)
 const sleeper = new Int32Array(new SharedArrayBuffer(4))
 const fd = fs.openSync(workerData.statePath, 'r+')
@@ -488,6 +491,12 @@ for (;;) {
   const memory = resident[0] > 0 && process.memoryUsage.rss() > resident[0]
   const overdue = (clock && !(putOff && Date.now() - askedAt < ${ANSWER_MS})) || memory
   const long = beat[1] > 0 && used > beat[1] && (stretch[1] === 0 || Date.now() - stretch[0] > stretch[1])
+  // A repeated attempt that has waited the whole of its bound with the process using next to no processor time. The event loop is free, so it is the one to end the attempt.
+  if (idle[0] > 0 && Date.now() - idle[1] > idle[0] && cpu() - idle[2] < (Date.now() - idle[1]) / ${IDLE_CPU_SHARE}) {
+    idle[0] = 0
+    workerData.port.postMessage(1)
+    continue
+  }
   if (long || overdue) {
     const end = testId.indexOf(0)
     const id = new TextDecoder().decode(testId.subarray(0, end === -1 ? testId.length : end))
@@ -537,10 +546,28 @@ const beatTest = new Uint8Array(shared, 24, 256)
  * six of processor time, where the suite's limit of five is on the clock.
  */
 const stretch = new Float64Array(new SharedArrayBuffer(16))
-/** Sets how much processor time one stretch without a heartbeat may use, and how long by the clock it must at least last. */
-function limitStretch(cpuMs: number, wallMs = 0): void {
-  beat[1] = cpuMs
+/**
+ * [0] how long by the clock a repeated attempt may wait, hooks included, 0
+ * for no bound, [1] the clock and [2] the processor time when it began. The
+ * suite's own limits are 60 s for a test and 120 s for a hook, and the
+ * limit on processor time never ends a wait that uses none: in mikro-orm a
+ * test left its connection held, and the next run of it waited two hooks'
+ * time, 240 s, with the other workers done.
+ */
+const idleStretch = new Float64Array(new SharedArrayBuffer(24))
+/** What a repeated attempt may wait on top of the limit on its time. */
+const IDLE_FLOOR_MS = 2000
+/** Ends the attempt the watchdog found waiting past its bound, see `idleStretch`. */
+let waitedOut: (() => void) | undefined
+/** Sets how much processor time one stretch without a heartbeat may use, how long by the clock it must at least last, and how long a wait that uses no processor may. */
+function limitStretch(cpuLimitMs: number, wallMs = 0, idleMs = 0): void {
+  beat[1] = cpuLimitMs
   stretch[1] = wallMs
+  idleStretch[0] = idleMs
+  if (idleMs > 0) {
+    idleStretch[1] = Date.now()
+    idleStretch[2] = cpuMs()
+  }
 }
 /**
  * [0] when a run of a whole file has to have moved on, by the clock; 0
@@ -579,7 +606,7 @@ function watch(): void {
   const before = addon ? threadIds() : undefined
   if (hungWatch?.on) addon!.quietMark()
   const { port1: asked, port2: port } = new MessageChannel()
-  asked.on('message', heartbeat)
+  asked.on('message', (message) => (message === 1 ? waitedOut?.() : heartbeat()))
   asked.unref()
   ownStart = true
   new Worker(watchdogSource, {
@@ -587,6 +614,7 @@ function watch(): void {
     workerData: {
       shared,
       deadline: wallDeadline.buffer,
+      idle: idleStretch.buffer,
       stretch: stretch.buffer,
       resident: residentLimit.buffer,
       statePath: paths.state,
@@ -3561,7 +3589,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         heartbeat()
         beatMutant[0] = run.mutant
         beatMutant[1] = 0
-        limitStretch(limitMs(run))
+        waitedOut = () => this.stopWaiting()
+        limitStretch(limitMs(run), 0, limitMs(run) + IDLE_FLOOR_MS)
         runtime.l = run.baselineLoops * config.loopFactor + config.loopSlack
       }
       if (run.attempt === 'mutant') {
@@ -3573,7 +3602,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // so one stretch without yielding ends at the plain limit. That only
         // hands the mutant to a whole-file run, which gives it the most a run
         // may take before it calls it a timeout.
-        limitStretch(limitMs(run))
+        waitedOut = () => this.stopWaiting()
+        limitStretch(limitMs(run), 0, run.attempts > 1 ? limitMs(run) + IDLE_FLOOR_MS : 0)
         runtime.l = run.baselineLoops * config.loopFactor + config.loopSlack
         trying(run.group ?? run.mutant)
         turn(run.group ? NO_MUTANT : run.mutant, run.group)
@@ -4412,6 +4442,34 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       runtime.l = Infinity
       // Which limit one mutant tripped is not the next one's.
       if (run.attempt === 'mutant') run.timeoutCause = undefined
+    }
+
+    /**
+     * The attempt waited past its bound with nothing running, on what an
+     * attempt before it left behind. What it would have said of its mutant
+     * the test's next run cannot say either, so the test is treated as one
+     * whose run with the mutant and the control after it had both failed:
+     * the mutant is left to runs of the whole file, and the test is not
+     * tried again. The hook it waits in cannot be ended, so the process is.
+     */
+    private stopWaiting(): void {
+      const active = this.active
+      if (!active || (active.run.attempt !== 'mutant' && active.run.attempt !== 'control')) return
+      const { test, run } = active
+      run.nonRepeatable = true
+      claim(`once.${test.id}`)
+      if (run.group) ungroup(run.group, 'unfit')
+      else if (run.mutant >= 0) {
+        run.unverified.push(run.mutant)
+        markTainted(test.id, run.mutant)
+      }
+      this.tainted = true
+      run.stop = 'tainted'
+      run.settled = true
+      this.finishActive()
+      // Nothing is blamed on a mutant for a process that ends here.
+      trying(Int32Array.of(STOPPED_COLD))
+      process.kill(process.pid, 'SIGKILL')
     }
 
     private finishActive(): void {

@@ -26,13 +26,15 @@ let journal: { type: string; by?: string; why?: string; fit?: number; from?: num
 let dice: { type: string; name?: string; mode?: string; drew?: boolean; covered?: number[]; mutant?: number; verdict?: string }[] = []
 /** What that run's workers wrote of `dice-hook.test.ts`. */
 let diceHook: { type: string; hookMutants?: number[] }[] = []
-type Said = { type: string; file?: string; name?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean; whole?: boolean; baselineMs?: number }
+type Said = { type: string; file?: string; name?: string; pid: number; at: number; mode?: string; stop?: string; clock?: boolean; copied?: boolean; template?: boolean; whole?: boolean; baselineMs?: number; ms?: number }
 /** What that run's workers wrote of the tests they drove and the files they loaded. */
 let said: Said[] = []
 /** That run's rounds, as the main process wrote them. */
 let rounds: { round: number; startedAt: number; at: number }[] = []
 /** What that run's workers wrote of `latch.test.ts`. */
 let latch: Said[] = []
+/** What that run's workers wrote of `gate.test.ts`. */
+let gate: Said[] = []
 /** What that run's workers wrote of `echo.test.ts`. */
 let echo: Said[] = []
 /** What that run's workers wrote of `warmup.test.ts`. */
@@ -66,6 +68,7 @@ beforeAll(() => {
   said = lines.filter((line) => line.includes('"type":"test"') || line.includes('"type":"loaded"')).map((line) => JSON.parse(line))
   rounds = lines.filter((line) => line.includes('"type":"round"')).map((line) => JSON.parse(line))
   latch = lines.filter((line) => line.includes('test/latch.test.ts')).map((line) => JSON.parse(line))
+  gate = lines.filter((line) => line.includes('test/gate.test.ts')).map((line) => JSON.parse(line))
   echo = lines.filter((line) => line.includes('test/echo.test.ts')).map((line) => JSON.parse(line))
   warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
   inert = lines.filter((line) => line.includes('test/inert.test.ts')).map((line) => JSON.parse(line))
@@ -106,6 +109,18 @@ describe('running the fixture project', () => {
     expect(statusOf('src/latch.ts', 4, 'true')).toBe('Killed')
     expect(statusOf('src/latch.ts', 3, '{}')).toBe('Survived')
     expect(statusOf('src/latch.ts', 8, '{}')).toBe('Survived')
+  })
+
+  // The test's second run in a process waits in `beforeEach` for a promise its first left pending,
+  // for the two minutes the hook is given. The attempt is ended once it has used no processor
+  // time for as long as the limit on a try, which is seconds, and says nothing of its mutants:
+  // they are left to runs of the whole file, which kill them.
+  it('ends a repeated attempt that waits without the processor, and leaves its mutants to runs of the file', () => {
+    const tried = gate.filter((record) => record.type === 'test')
+    expect(tried.some((record) => record.stop === 'tainted')).toBe(true)
+    for (const record of tried) expect(record.ms, 'what one test of the file took').toBeLessThan(60_000)
+    expect(statusOf('src/gate.ts', 2, 'rows / perRow')).toBe('Killed')
+    expect(statusOf('src/gate.ts', 1, '{}')).toBe('Killed')
   })
 
   // With `if (true)` the test starts a child process in such a copy, whose
@@ -564,12 +579,14 @@ describe('running the fixture project', () => {
     // once the module's timer has turned `early` off: a second run in place finds it
     // done, and on a slow runner so does the first. The latch's tests, its own and
     // echo's first, are taken for ones where a mutant left it held in a worker that
-    // had run the tests before them.
+    // had run the tests before them. The gate's second run waits for a promise its first
+    // left pending.
     const elsewhere = result.nonRepeatableTests.filter(
       (name) => !/^test\/(pool|depth|warm|latch)\.test\.ts/.test(name) && name !== 'test/echo.test.ts > shares out while it holds the latch',
     )
     expect(elsewhere.sort()).toEqual([
       'test/banner.test.ts > prints the banner once',
+      'test/gate.test.ts > seats the rows',
       'test/sequence.test.ts > starts at one',
       'test/stamp.once.test.ts > stamps a single count once',
       'test/words.test.ts > reads the first word from the start of the file',
