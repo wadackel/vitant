@@ -247,7 +247,9 @@ export interface RunResult {
   /**
    * With a limit, how many mutants were run against files beyond it all the
    * same, by why (see `beyondLimit`), and the source files a sampled mutant
-   * of which failed a file beyond the limit, every mutant of which was.
+   * of which failed a file beyond the limit or was led there, every mutant of
+   * which was. A sampled mutant a test had led before it was drawn is counted
+   * without such runs.
    */
   widened?: Record<Widened, number> & { sources: string[] }
   unplaced: number
@@ -1618,13 +1620,28 @@ export type Widened = 'few' | 'affinity' | 'sampled' | 'escalated'
 /** What `beyondLimit` and `drawSamples` have decided so far in a run. */
 export type Widening = {
   why: Map<number, Widened>
-  /** Per source file, its mutants that passed every file within the limit, in the order they were seen to. */
+  /** Per source file, its mutants that passed every file within the limit. */
   passed: Map<number, Set<number>>
   /** Per source file a sampled mutant of which failed a file beyond the limit, that mutant. */
   escalated: Map<number, number>
+  /** Per mutant, what it is drawn for a sample by, see `sampleKeys`. */
+  keys: readonly string[]
 }
-export const newWidening = (): Widening => ({ why: new Map(), passed: new Map(), escalated: new Map() })
-const widening = newWidening()
+export const newWidening = (keys: readonly string[]): Widening => ({ why: new Map(), passed: new Map(), escalated: new Map(), keys })
+let widening = newWidening([])
+/** Starts a run's samples afresh, to be drawn by `keys`. */
+export function planSamples(keys: readonly string[]): void {
+  widening = newWidening(keys)
+}
+/**
+ * Per mutant, a hash of its file, place, mutator and replacement: what a
+ * sample is drawn by, the same in every run of the same code.
+ */
+export function sampleKeys(mutants: readonly Pick<Generated['mutants'][number], 'file' | 'loc' | 'mutator' | 'replacement'>[], root: string): string[] {
+  return mutants.map((mutant) =>
+    createHash('sha1').update(JSON.stringify([relative(root, mutant.file), mutant.loc, mutant.mutator, mutant.replacement])).digest('hex'),
+  )
+}
 /** A load-time mutant whose module this many test files or fewer load is run against all of them. */
 const FEW_LOADERS = 3
 const fewLoaders = (loading: boolean, ranked: readonly string[]) => loading && ranked.length <= FEW_LOADERS
@@ -1646,8 +1663,8 @@ const SAMPLE_MOST = 8
  * passed with, over the 32 scopes of a run by default. And where state flows
  * from test to test, a mutant whose every try passed can fail the run of a
  * file other than the nearest: see `drawSamples`. Which mutants go further
- * depends on the runs' verdicts and the mutants' order, never on how long
- * anything took.
+ * follows the runs' verdicts and `sampleKeys`; what timing can still move is
+ * under Tuning in `docs/design.md`.
  */
 export function beyondLimit(
   state: Widening,
@@ -1698,18 +1715,27 @@ export function beyondLimit(
 
 /**
  * The mutants newly sampled: of a source file's mutants that passed the
- * files within the limit, the first in the order they did, one for every
- * eight, up to eight. A sampled mutant is run against every file, and once
- * one fails a file beyond the limit every mutant of its source is (see
+ * files within the limit, one for every eight, up to eight, those first by
+ * `sampleKeys`. A sampled mutant is run against every file, and once one
+ * fails a file beyond the limit every mutant of its source is (see
  * `escalate`). The first eight of every source file instead, replayed over
  * the 32 scopes of a run by default, took over three times the time in runs
  * of whole files for one more mutant the suite detects.
+ *
+ * `open` has, per source file, its mutants still pending a run of a file
+ * within the limit, or with a failure a trial or a run is still to settle. A
+ * mutant is drawn once none of those comes before it: drawn in the order they
+ * passed, the sample of a source moved with the round each mutant's runs fell
+ * in, and mutants with it between Survived and Unconfirmed.
  */
-export function drawSamples(state: Widening): number[] {
+export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly number[]>): number[] {
   const drawn: number[] = []
-  for (const passed of state.passed.values()) {
-    for (const id of [...passed].slice(0, Math.min(SAMPLE_MOST, Math.floor(passed.size / SAMPLE_EVERY)))) {
-      if (state.why.has(id)) continue
+  const byKey = (a: number, b: number) => (state.keys[a] < state.keys[b] ? -1 : state.keys[a] > state.keys[b] ? 1 : a - b)
+  for (const [source, passed] of state.passed) {
+    // A mutant that passed can also have a failure still to settle, from a try made after that run.
+    const ranked = [...new Set([...passed, ...(open.get(source) ?? [])])].sort(byKey)
+    for (const id of ranked.slice(0, Math.min(SAMPLE_MOST, Math.floor(passed.size / SAMPLE_EVERY)))) {
+      if (!passed.has(id) || state.why.has(id)) continue
       state.why.set(id, 'sampled')
       drawn.push(id)
     }
@@ -1717,16 +1743,34 @@ export function drawSamples(state: Widening): number[] {
   return drawn
 }
 
-/** Marks the source files a sampled mutant of which failed a run of a file: every file within the limit had passed with it. */
+/**
+ * Marks the source files a sampled mutant of which failed a run of a file,
+ * every file within the limit having passed with it, or was led by a test of
+ * a file it has not passed. A mutant waiting for its draw can be led by a test
+ * that cannot run twice before it is drawn, and its file then never runs with it.
+ */
 export function escalate(
   state: Widening,
-  whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert'>>,
+  runs: {
+    whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert' | 'passed'>>
+    /** Per mutant, the tests whose lead was taken. */
+    led: ReadonlyMap<number, ReadonlySet<string>>
+    fileOf: (test: string) => string | undefined
+  },
   sourceOf: ArrayLike<number>,
 ): void {
-  for (const [key, entry] of whole) {
-    if (entry.failed + entry.timedOut + entry.died - entry.inert === 0) continue
-    const mutant = Number(key.slice(0, key.indexOf('\n')))
+  const mark = (mutant: number) => {
     if (state.why.get(mutant) === 'sampled' && !state.escalated.has(sourceOf[mutant])) state.escalated.set(sourceOf[mutant], mutant)
+  }
+  for (const [key, entry] of runs.whole) {
+    if (entry.failed + entry.timedOut + entry.died - entry.inert > 0) mark(Number(key.slice(0, key.indexOf('\n'))))
+  }
+  for (const [mutant, tests] of runs.led) {
+    const passed = (test: string) => {
+      const file = runs.fileOf(test)
+      return file !== undefined && (runs.whole.get(wholeKey(mutant, file))?.passed ?? 0) > 0
+    }
+    if ([...tests].some((test) => !passed(test))) mark(mutant)
   }
 }
 
@@ -2541,8 +2585,24 @@ function planPhase(
     const failedLoading = new Map<number, Map<string, number>>()
     /** Per mutant that passed the files within the limit, the files beyond it. */
     const beyond = new Map<number, string[]>()
+    /** Per source file, its mutants that may still come to pass the files within the limit, see `drawSamples`. */
+    const coming = new Map<number, number[]>()
+    const mayCome = (mutant: number) => {
+      const list = coming.get(sourceOf[mutant])
+      if (list) list.push(mutant)
+      else coming.set(sourceOf[mutant], [mutant])
+    }
+    /** Per mutant, the files run with it so far. */
+    const ranWith = new Map<number, string[]>()
     if (confirmFiles !== Infinity) {
-      escalate(widening, status.whole, sourceOf)
+      escalate(widening, { whole: status.whole, led: takeLeads ? status.led : new Map(), fileOf: (test) => status.tests.get(test)?.file }, sourceOf)
+      for (const key of status.whole.keys()) {
+        const at = key.indexOf('\n')
+        const mutant = Number(key.slice(0, at))
+        const files = ranWith.get(mutant)
+        if (files) files.push(key.slice(at + 1))
+        else ranWith.set(mutant, [key.slice(at + 1)])
+      }
       const loading = new Set<number>()
       for (const mutants of status.staticMutants.values()) for (const mutant of mutants) loading.add(mutant)
       for (const mutant of loading) {
@@ -2554,8 +2614,17 @@ function planPhase(
       }
     }
     for (let mutant = 0; mutant < state.length; mutant++) {
+      if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) {
+        // A failure a trial or a run of a file is still to settle may come to
+        // nothing, the file of its lead among those. Where every such file is
+        // restless the mutant never comes to pass, as for a pending mutant.
+        if ((state[mutant] === MUTANT_KILLED || state[mutant] === MUTANT_TIMEOUT) && !status.detected.has(mutant) && !(takeLeads && status.led.has(mutant))) {
+          const settling = [...(status.suspects.get(mutant) ?? []), ...(ranWith.get(mutant) ?? [])]
+          if (settling.some((file) => unjudged(mutant, file))) mayCome(mutant)
+        }
+        continue
+      }
       // Code no test reaches is reported as such and not run.
-      if (state[mutant] !== MUTANT_PENDING && state[mutant] !== MUTANT_STALLED) continue
       if (!status.reached.has(siteOf[mutant]) && !judgeStatic && unsure.size === 0) continue
       const { targets, loading } = targetsOf(mutant)
       const source = sourceOf[mutant]
@@ -2566,9 +2635,14 @@ function planPhase(
       const within = new Set([...ranked.slice(0, confirmFiles), ...(status.blocked.get(mutant) ?? [])])
       if (confirmFiles !== Infinity) {
         const passedWithin = [...within].every((file) => wholeVerdict(status.whole.get(wholeKey(mutant, file))) === 'passed')
+        // It may still pass them only by a run still to be made there: counted
+        // for a file past running, as a restless file is, it would hold the
+        // sample of its source back for good.
+        const comes = !passedWithin && [...within].some((file) => unjudged(mutant, file))
         const failed = failedLoading.get(source)
         for (const file of beyondLimit(widening, { id: mutant, source, loading, ranked, within, passedWithin, failedLoading: failed })) within.add(file)
         if (widening.passed.get(source)?.has(mutant)) beyond.set(mutant, ranked.filter((file) => !within.has(file)))
+        else if (comes) mayCome(mutant)
       }
       const open = ranked.filter((file) => within.has(file) && unjudged(mutant, file))
       if (open.length === 0 && ranked.length > within.size) {
@@ -2602,7 +2676,7 @@ function planPhase(
     }
     // Drawn after the loop: how many of a source file's mutants passed is known once each has been seen.
     if (confirmFiles !== Infinity) {
-      for (const mutant of drawSamples(widening)) for (const file of beyond.get(mutant) ?? []) if (unjudged(mutant, file)) wholeJob(mutant, file, false)
+      for (const mutant of drawSamples(widening, coming)) for (const file of beyond.get(mutant) ?? []) if (unjudged(mutant, file)) wholeJob(mutant, file, false)
     }
   }
   // Confirming every file that gave a lead repeats a mutant's detection;
@@ -3427,12 +3501,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
   watchedReads = []
   unconfirmed.clear()
   nearestFiles.clear()
-  widening.why.clear()
-  widening.passed.clear()
-  widening.escalated.clear()
   let generated = generate(options)
   const generateMs = performance.now() - startedAt
   watchedReads = generated.mutants.map((mutant) => mutant.reads)
+  planSamples(sampleKeys(generated.mutants, options.root))
   watchedAgain = generated.mutants.map((mutant) => mutant.again)
   options.log(
     `${generated.mutants.length} mutants in ${generated.files.size} files (${Math.round(generateMs)} ms)`,
@@ -3821,6 +3893,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (leave.size > 0) {
       generated = generate({ ...options, leave })
       watchedReads = generated.mutants.map((mutant) => mutant.reads)
+      planSamples(sampleKeys(generated.mutants, options.root))
       watchedAgain = generated.mutants.map((mutant) => mutant.again)
       writeMutants(sessionDir, generated, config)
       runtimeBinding.set(createRuntime(generated.siteMutants.length, generated.mutants.length))
