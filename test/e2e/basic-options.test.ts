@@ -61,6 +61,14 @@ describe('by default', () => {
       else if (mutant.status === 'Unconfirmed') expect(['Killed', 'Survived', 'Unconfirmed']).toContain(strict)
       else expect(`${mutant.id} ${kind(mutant.status)}`).toBe(`${mutant.id} ${strict}`)
     }
+    // The suite passes with it and only a copy fails it: led, which is a lead's word and never Killed, which wants a failure outside a copy.
+    const homed = run.mutants.find((m) => m.file === 'src/home.ts' && m.location.start.line === 5 && m.replacement === 'true')!
+    expect(homed.status).toBe('Led')
+    // And it leaves the mutants the suite fails with, which fail the same test, detected.
+    for (const [line, replacement] of [[4, '{}'], [6, 'false']] as const) {
+      const real = run.mutants.find((m) => m.file === 'src/home.ts' && m.location.start.line === line && m.replacement === replacement && m.status !== 'NoCoverage')!
+      expect(['Killed', 'Led']).toContain(real.status)
+    }
     // The delayed test leads to nothing, so its failure is made again alone as with `--strict`.
     const delayed = run.mutants.find((m) => m.file === 'src/delay.ts' && m.location.start.line === 2 && m.replacement === 'false')!
     expect(kind(delayed.status)).toBe(kind(result.mutants[delayed.id].status))

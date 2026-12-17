@@ -6,6 +6,7 @@
     { "file": "src/scan.ts", "start": [3, 18], "end": [3, 46], "mutator": "LogicalOperator", "replacement": "i < values.length || i < cap", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
     { "file": "src/scan.ts", "start": [3, 39], "end": [3, 46], "mutator": "ConditionalExpression", "replacement": "true", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
     { "file": "src/vm-deadline.ts", "start": [2, 15], "end": [4, 3], "mutator": "BlockStatement", "replacement": "{}", "reported": "Led", "why": "a lead from a try the loop guard ended, for a loop the suite ends" },
+    { "file": "src/home.ts", "start": [5, 16], "end": [5, 21], "mutator": "BooleanLiteral", "replacement": "true", "reported": "Led", "why": "a lead from a test that cannot run twice, whose one run in a copy fails where no run of the suite does" },
     { "file": "src/span.ts", "start": [3, 33], "end": [3, 52], "mutator": "ArithmeticOperator", "replacement": "Number(amount) / 60", "reported": "Led", "why": "a lead for a mutant its file ran as it loaded" }
   ]
 }

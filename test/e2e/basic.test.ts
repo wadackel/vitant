@@ -454,6 +454,18 @@ describe('running the fixture project', () => {
     expect(statusOf('src/frames.ts', 2, '{}')).toBe('Killed')
   })
 
+  // The test cannot run twice in a process, so its one run is made in a copy, and the mutant has it
+  // compare the process id with the one the file was loaded in, which only a copy changes: the
+  // suite passes with it. Its failures are all in copies, a lead's and a run of the file's, and no
+  // run in a worker started for it has failed: not a failure seen twice. The file passing with it
+  // says nothing of the two mutants that break the function for real, and the same test kills them.
+  it('does not settle a failure that only copies gave, nor hold it against a mutant the suite fails with', () => {
+    expect(['Survived', 'Unconfirmed']).toContain(statusOf('src/home.ts', 5, 'true'))
+    expect(statusOf('src/home.ts', 4, '{}')).toBe('Killed')
+    const returned = result.mutants.find((m) => m.file === 'src/home.ts' && m.location.start.line === 6 && m.location.start.column === 44)!
+    expect(returned.status).toBe('Killed')
+  })
+
   it('keeps an uncaught loop interruption as a timeout', () => {
     expect(statusOf('src/uncaught-loop.ts', 2, 'true')).toBe('Timeout')
   })
@@ -570,6 +582,7 @@ describe('running the fixture project', () => {
     )
     expect(elsewhere.sort()).toEqual([
       'test/banner.test.ts > prints the banner once',
+      'test/home.test.ts > is entered once, in the process that loaded the file',
       'test/sequence.test.ts > starts at one',
       'test/stamp.once.test.ts > stamps a single count once',
       'test/words.test.ts > reads the first word from the start of the file',
