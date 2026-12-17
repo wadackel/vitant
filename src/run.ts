@@ -1732,7 +1732,8 @@ export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly 
   const drawn: number[] = []
   const byKey = (a: number, b: number) => (state.keys[a] < state.keys[b] ? -1 : state.keys[a] > state.keys[b] ? 1 : a - b)
   for (const [source, passed] of state.passed) {
-    const ranked = [...passed, ...(open.get(source) ?? [])].sort(byKey)
+    // A mutant that passed can also have a failure still to settle, from a try made after that run.
+    const ranked = [...new Set([...passed, ...(open.get(source) ?? [])])].sort(byKey)
     for (const id of ranked.slice(0, Math.min(SAMPLE_MOST, Math.floor(passed.size / SAMPLE_EVERY)))) {
       if (!passed.has(id) || state.why.has(id)) continue
       state.why.set(id, 'sampled')

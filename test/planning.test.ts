@@ -577,6 +577,10 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     for (const id of ids.slice(0, 15)) beyondLimit(state, mutant(id))
     expect(drawSamples(state, new Map([[0, [15]]]))).toEqual([])
     expect(drawSamples(state, none)).toEqual([14])
+    // One that passed and has a failure still to settle, given among those that may still pass as well, counts once.
+    const twice = newWidening(keys)
+    for (const id of ids) beyondLimit(twice, mutant(id))
+    expect(drawSamples(twice, new Map([[0, [15]]]))).toEqual([15, 14])
   })
 
   it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
