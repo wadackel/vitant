@@ -246,10 +246,10 @@ export interface RunResult {
   nearest?: { detected: number[]; ms: number[] }
   /**
    * With a limit, how many mutants were run against files beyond it all the
-   * same, by why (see `beyondLimit`), and the source files a sampled mutant
-   * of which failed a file beyond the limit or was led there, every mutant of
-   * which was. A sampled mutant a test had led before it was drawn is counted
-   * without such runs.
+   * same, by why (see `beyondLimit`), and the source files every mutant of
+   * which was, a sampled one having been detected by a file beyond the limit
+   * or led by a test of one. A sampled mutant a test had led before it was
+   * drawn is counted without such runs.
    */
   widened?: Record<Widened, number> & { sources: string[] }
   unplaced: number
@@ -1641,7 +1641,7 @@ export type Widening = {
   why: Map<number, Widened>
   /** Per source file, its mutants that passed every file within the limit. */
   passed: Map<number, Set<number>>
-  /** Per source file a sampled mutant of which failed a file beyond the limit, that mutant. */
+  /** Per source file a sampled mutant of which a file beyond the limit detected, that mutant. */
   escalated: Map<number, number>
   /** Per mutant, what it is drawn for a sample by, see `sampleKeys`. */
   keys: readonly string[]
@@ -1763,15 +1763,21 @@ export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly 
 }
 
 /**
- * Marks the source files a sampled mutant of which failed a run of a file,
- * every file within the limit having passed with it, or was led by a test of
- * a file it has not passed. A mutant waiting for its draw can be led by a test
- * that cannot run twice before it is drawn, and its file then never runs with it.
+ * Marks the source files a sampled mutant of which runs of a file have
+ * detected, every file within the limit having passed with it, or a test of a
+ * file it has not passed led. A mutant waiting for its draw can be led by a
+ * test that cannot run twice before it is drawn, and its file then never runs
+ * with it. A failure not yet settled marks nothing: nothing takes a mark
+ * back, and in h3 `utils` a run of `body-limit.test.ts` that timed out by
+ * chance with a sampled mutant that ended Survived escalated `object.ts` in
+ * two of eight runs.
  */
 export function escalate(
   state: Widening,
   runs: {
-    whole: ReadonlyMap<string, Pick<WholeState, 'failed' | 'timedOut' | 'died' | 'inert' | 'passed'>>
+    /** The mutants runs of whole files have detected, see `inspect`. */
+    detected: ReadonlyMap<number, number>
+    whole: ReadonlyMap<string, Pick<WholeState, 'passed'>>
     /** Per mutant, the tests whose lead was taken. */
     led: ReadonlyMap<number, ReadonlySet<string>>
     fileOf: (test: string) => string | undefined
@@ -1781,9 +1787,7 @@ export function escalate(
   const mark = (mutant: number) => {
     if (state.why.get(mutant) === 'sampled' && !state.escalated.has(sourceOf[mutant])) state.escalated.set(sourceOf[mutant], mutant)
   }
-  for (const [key, entry] of runs.whole) {
-    if (entry.failed + entry.timedOut + entry.died - entry.inert > 0) mark(Number(key.slice(0, key.indexOf('\n'))))
-  }
+  for (const mutant of runs.detected.keys()) mark(mutant)
   for (const [mutant, tests] of runs.led) {
     const passed = (test: string) => {
       const file = runs.fileOf(test)
@@ -2614,7 +2618,7 @@ function planPhase(
     /** Per mutant, the files run with it so far. */
     const ranWith = new Map<number, string[]>()
     if (confirmFiles !== Infinity) {
-      escalate(widening, { whole: status.whole, led: takeLeads ? status.led : new Map(), fileOf: (test) => status.tests.get(test)?.file }, sourceOf)
+      escalate(widening, { detected: status.detected, whole: status.whole, led: takeLeads ? status.led : new Map(), fileOf: (test) => status.tests.get(test)?.file }, sourceOf)
       for (const key of status.whole.keys()) {
         const at = key.indexOf('\n')
         const mutant = Number(key.slice(0, at))

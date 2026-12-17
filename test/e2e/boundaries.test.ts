@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createE2E, root } from '../helpers/e2e.ts'
@@ -203,6 +204,22 @@ describe('test files whose runs do not stand each other, or that fail now and th
       expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
     }
   }, 240_000)
+
+  // Each source file has one mutant sampled past the limit, and `later.test.ts`
+  // fails with the mutant of `real.ts` every time and with that of `chance.ts` once.
+  it('runs every mutant of a source file past the limit for a sampled one the suite detects there, not for one a test failed by chance', () => {
+    const run = `${process.pid}-${Date.now()}`
+    const report = reportPath('escalate')
+    const cli = tool(['--root', fixture('escalate'), '--report', report], { env: { ...process.env, ESCALATE_RUN: run }, timeout: 110_000 })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    expect(fs.existsSync(path.join(os.tmpdir(), `vitant-escalate-${run}`)), 'the test failed by chance').toBe(true)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    const shown = cli.stdout.slice(-3000)
+    expect(result.widened, shown).toMatchObject({ sampled: 2, sources: ['src/real.ts'] })
+    const statuses = (file: string) => result.mutants.filter((mutant) => mutant.file === file).map((mutant) => mutant.status)
+    expect(new Set(statuses('src/real.ts')), shown).toEqual(new Set(['Killed']))
+    expect(statuses('src/chance.ts').filter((status) => status !== 'Unconfirmed'), shown).toEqual(['Survived'])
+  }, 120_000)
 })
 
 // The fixture's `bundle.test.ts` ends any copy of a worker it runs in with
