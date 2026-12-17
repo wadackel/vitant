@@ -5,12 +5,19 @@ import { spawn, spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { type Target, targetEnv, vitestArgs } from './targets.ts'
 
-/** The variants of this tool, in the order bench/run.ts runs them: those held against `vitant`'s report come after it. */
-export const vitantTools = ['vitant-no-clone-base', 'vitant-no-clone', 'vitant-base', 'vitant', 'vitant-confirm4', 'vitant-led', 'vitant-fast', 'vitant-base-fast']
+/**
+ * The variants of this tool, in the order bench/run.ts runs them: `vitant-confirm4`
+ * is held against `vitant-strict`'s report and comes after it. `-strict` runs with
+ * `--strict`, `-no-clone` with `--no-clone`, and `-base` from the checkout VITANT_BASE names.
+ */
+export const vitantTools = [
+  'vitant-no-clone-base', 'vitant-no-clone', 'vitant-strict-no-clone-base', 'vitant-strict-no-clone',
+  'vitant-base', 'vitant', 'vitant-strict-base', 'vitant-strict', 'vitant-confirm4',
+]
 
 /** The checkout a variant runs from: the one VITANT_BASE names for the `-base` variants, undefined where it names none. */
 export function toolCheckout(tool: string): string | undefined {
-  return tool === 'vitant-base' || tool === 'vitant-no-clone-base' || tool === 'vitant-base-fast' ? process.env.VITANT_BASE : path.dirname(import.meta.dirname)
+  return tool.endsWith('-base') ? process.env.VITANT_BASE : path.dirname(import.meta.dirname)
 }
 
 /**
@@ -30,6 +37,9 @@ export function armEnv(tool: string, given = process.env.VITANT_ARM_ENV ?? ''): 
   return env
 }
 
+/** Whether a variant runs with `--strict`, whose every verdict is to agree with the suite's. */
+export const strictTool = (tool: string): boolean => tool.startsWith('vitant-strict')
+
 /** The arguments to Node for a run of `tool` over the project in `dir`. */
 export function vitantArgs(tool: string, { checkout, dir, report, target, workers, shard, changed, mutate = [], incremental = false }: {
   checkout: string
@@ -44,11 +54,10 @@ export function vitantArgs(tool: string, { checkout, dir, report, target, worker
 }): string[] {
   const args = [path.join(checkout, 'src/cli.ts'), '--root', dir, '--report', report, ...vitestArgs(target)]
   if (workers) args.push('--max-workers', String(workers))
-  if (tool === 'vitant-no-clone' || tool === 'vitant-no-clone-base') args.push('--no-clone')
+  if (tool.includes('-no-clone')) args.push('--no-clone')
   if (shard) args.push('--shard', shard)
+  if (strictTool(tool)) args.push('--strict')
   if (tool === 'vitant-confirm4') args.push('--confirm', '4')
-  if (tool === 'vitant-led') args.push('--led')
-  if (tool === 'vitant-fast' || tool === 'vitant-base-fast') args.push('--fast')
   if (changed) args.push('--changed', changed)
   if (incremental) args.push('--incremental')
   for (const glob of mutate) args.push('--mutate', glob)

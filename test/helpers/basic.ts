@@ -12,10 +12,10 @@ import type { createE2E } from './e2e.ts'
  */
 export const basicRunMs = 420_000
 
-/** The fixture run with no options, which every other run of it is compared with. */
+/** The fixture run with `--strict`, whose verdicts every other run of it is compared with. */
 export function runBasic({ fixture, tool, reportPath }: ReturnType<typeof createE2E>) {
-  const report = reportPath('basic')
-  const cli = tool(['--root', fixture('basic'), '--report', report])
+  const report = reportPath('strict')
+  const cli = tool(['--root', fixture('basic'), '--strict', '--report', report])
   expect(cli.status, cli.stderr).toBe(0)
   return { result: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, output: cli.stdout + cli.stderr }
 }

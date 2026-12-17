@@ -1,23 +1,26 @@
 // Runs StrykerJS and this tool over the same files of a benchmark target and
 // records wall-clock time, mutant counts and how often the verdicts agree.
 //
-//   node bench/run.ts <target> <scope> [--tool stryker,vitant,vitant-no-clone,vitant-base,vitant-no-clone-base,vitant-confirm4,vitant-led,vitant-fast,vitant-base-fast] [--runs N] [--limit MINUTES] [--shard i/n]
+//   node bench/run.ts <target> <scope> [--tool stryker,vitant,vitant-strict,vitant-no-clone,vitant-base,...] [--runs N] [--limit MINUTES] [--shard i/n]
 //
 // `--limit` ends a run of this tool that goes on for that long, having first
 // written down what its processes were doing (`<tool>.hang.txt`); a target's
 // own `limit` takes its place where it is longer.
-// `vitant-no-clone` is this tool starting a worker for every whole-file run.
-// `vitant-base` is the tool as another checkout has it, named by VITANT_BASE:
-// two commits are compared on one machine, CI runners differing by a third
-// from one job to the next. `vitant-no-clone-base` is that checkout with `--no-clone`.
-// `vitant-confirm4`, `vitant-led` and `vitant-fast` are it with `--confirm 4`, `--led` and `--fast`, held against the scope's report of `vitant`.
+// `vitant` is this tool as a project runs it, with no options, and `vitant-strict`
+// with `--strict`; `-no-clone` adds `--no-clone`, which starts a worker for every
+// whole-file run (`vitant-strict-no-clone` has both). A `-base` variant is the
+// tool as another checkout has it, named by VITANT_BASE: two commits are
+// compared on one machine, CI runners differing by a third from one job to the
+// next. `vitant-confirm4` is it with `--confirm 4`, held against the scope's
+// report of `vitant-strict`.
 // `--workers N` gives both tools N processes at once, as a CI runner with N
 // cores would; where it is left out each takes its own default, but this tool
 // takes what the target's `workers` says for the machine's processors.
 // `--shard i/n` gives this tool's every run the same share of the files; StrykerJS has none.
 // Results land in bench/results/<target>-<scope>/. Where bench/truth/ has
 // what the suite does with the scope's mutants, each report of this tool is
-// checked against it, and a verdict that disagrees fails the run.
+// checked against it, and a verdict that disagrees fails the run: a Led one
+// the suite passes with too, and an Unconfirmed one never.
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -44,7 +47,7 @@ const { values, positionals } = parseArgs({
 const [targetName, scopeName] = positionals
 const scope = targets[targetName]?.scopes[scopeName]
 if (!scope) {
-  console.error('usage: node bench/run.ts <target> <scope> [--tool stryker,vitant,vitant-no-clone,vitant-base,vitant-no-clone-base,vitant-confirm4,vitant-led,vitant-fast,vitant-base-fast] [--runs N] [--limit MINUTES] [--records] [--workers N] [--shard i/n]')
+  console.error(`usage: node bench/run.ts <target> <scope> [--tool stryker,${vitantTools.join(',')}] [--runs N] [--limit MINUTES] [--records] [--workers N] [--shard i/n]`)
   process.exit(1)
 }
 
@@ -116,6 +119,7 @@ function strykerMutate(): string[] {
 const timings: Timing[] = []
 const strykerReport = path.join(outDir, 'stryker.json')
 const vitantReport = path.join(outDir, 'vitant.json')
+const strictReport = path.join(outDir, 'vitant-strict.json')
 const truth = path.join(import.meta.dirname, 'truth', `${targetName}-${scopeName}.json`)
 /** What this tool's reports say besides the verdicts, and whether those hold. */
 const reports: Record<string, unknown> = {}
@@ -222,8 +226,8 @@ interface Reported {
 }
 const keyOf = (mutant: Reported) =>
   [mutant.file, mutant.location.start.line, mutant.location.start.column, mutant.location.end.line, mutant.location.end.column, mutant.mutator, mutant.replacement].join('|')
-// A mutant that both fails a test and loops is Killed in one run and Timeout in another.
-const kind = (status: string) => (status === 'Killed' || status === 'Timeout' ? 'detected' : status)
+// A mutant that both fails a test and loops is Killed in one run and Timeout in another, and Led where no run of its file was made.
+const kind = (status: string) => (status === 'Killed' || status === 'Timeout' || status === 'Led' ? 'detected' : status)
 
 for (const tool of vitantTools) {
   if (!tools.has(tool)) continue
@@ -277,30 +281,30 @@ for (const tool of vitantTools) {
     mutants: Reported[]
   }
   reports[tool] = { counts, wholeRuns, work, quiet: quietRuns.failed + quietRuns.passed, rounds, abandonedFiles: abandonedFiles.length }
-  if (tool === 'vitant-confirm4' || tool === 'vitant-led' || tool === 'vitant-fast' || tool === 'vitant-base-fast') {
-    // A limit leaves runs out and guesses nothing: a mutant is unconfirmed or as the run without the limit has it.
-    // A led mutant is held against the same run, by what that run has it as.
-    if (!fs.existsSync(vitantReport)) {
-      console.log(`${tool}: no report of a run without the limit to compare with`)
+  if (tool === 'vitant-confirm4') {
+    // A limit leaves runs out and guesses nothing: a mutant is unconfirmed or as the run with `--strict` has it,
+    // a led one detected.
+    if (!fs.existsSync(strictReport)) {
+      console.log(`${tool}: no report of a run with --strict to compare with`)
       continue
     }
-    const full = new Map((JSON.parse(fs.readFileSync(vitantReport, 'utf8')) as { mutants: Reported[] }).mutants.map((mutant) => [keyOf(mutant), mutant.status]))
+    const full = new Map((JSON.parse(fs.readFileSync(strictReport, 'utf8')) as { mutants: Reported[] }).mutants.map((mutant) => [keyOf(mutant), mutant.status]))
     const open: Record<string, number> = {}
     const differing = mutants.filter((mutant) => {
       const was = full.get(keyOf(mutant))
       if (was === undefined) return false
-      const left = mutant.status === 'Unconfirmed' || mutant.status === 'Led'
+      const left = mutant.status === 'Unconfirmed'
       if (left) open[kind(was)] = (open[kind(was)] ?? 0) + 1
-      // The run without the limit leaves a mutant open too, where a test failed one run of
+      // The run with --strict leaves a mutant open too, where a test failed one run of
       // its file beside others and passed one alone; a run with the limit need not meet that
-      // failure, and only a detection there would say more than the run without it.
-      if (was === 'Unconfirmed') return mutant.status === 'Led' || kind(mutant.status) === 'detected'
+      // failure, and only a detection there would say more than the run with --strict.
+      if (was === 'Unconfirmed') return kind(mutant.status) === 'detected'
       if (left) return kind(was) !== 'detected' && was !== 'Survived'
       return kind(was) !== kind(mutant.status)
     })
-    console.log(`${tool}: ${tool === 'vitant-confirm4' ? 'unconfirmed' : 'led or unconfirmed'}, by what the run without the limit has: ${JSON.stringify(open)}; ${differing.length} mutant(s) differ otherwise`)
+    console.log(`${tool}: unconfirmed, by what the run with --strict has: ${JSON.stringify(open)}; ${differing.length} mutant(s) differ otherwise`)
     for (const mutant of differing.slice(0, 20)) {
-      console.log(`  ${mutant.file}:${mutant.location.start.line}:${mutant.location.start.column} ${mutant.mutator}: ${full.get(keyOf(mutant))} without the limit, ${mutant.status} with it`)
+      console.log(`  ${mutant.file}:${mutant.location.start.line}:${mutant.location.start.column} ${mutant.mutator}: ${full.get(keyOf(mutant))} with --strict, ${mutant.status} without it`)
     }
     ;(reports[tool] as { unconfirmed?: unknown }).unconfirmed = open
     if (differing.length > 0) keep()

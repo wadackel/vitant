@@ -8,7 +8,7 @@ Mutation testing for Vitest. Every verdict is what your own test suite would giv
 
 ## Why vitant
 
-- **Verdicts you can trust.** A mutant is Killed or Survived only on what your test files do when run whole, in a fresh process, with the mutant on from before the file is imported. The verdicts on the benchmark scopes are checked against the suite with the mutant written into the source: every mutant on some scopes, a sample and every survivor on others. [Limits](#limits) lists what cannot be judged that way. `--strict` makes every detection rest on a run made with nothing else on the machine, for a project to be held to that from the start; the default lets those runs go beside other test files', which is faster and has given the same verdicts on every benchmark scope.
+- **Verdicts held to your suite.** A mutant is Killed or Survived on what your test files do when run whole, in a fresh process, with the mutant on from before the file is imported. By default a mutant is also Led where a test failed with it with its file to itself and again in a fresh copy of a worker, and Unconfirmed where it passed the test file nearest to it and others reach it; `--strict` runs the files in both cases, and makes each run that confirms a failure with nothing else on the machine. The verdicts on the benchmark scopes are checked against the suite with the mutant written into the source: every mutant on some scopes, a sample and every survivor on others. On 54 scopes on Linux the default had no wrong Killed, Timeout, Led or Survived; of the mutants it left undetected, 0.5%, all Unconfirmed, are ones the suite detects ([per scope](docs/benchmark.md#unconfirmed-mutants-the-suite-detects)). [Limits](#limits) lists what cannot be judged that way.
 - **Faster than a run per mutant.** See [Benchmark](#benchmark) for StrykerJS comparisons on pinned projects and the limits of each comparison.
 - **Any Vitest from 3.0.** Run against 3.0, 3.2, 4.1 and 5.0.
 - **Nothing to configure.** No plugin, no config change, no code added to your tests. vitant finds the Vitest config and the sources under `src`.
@@ -17,7 +17,7 @@ Mutation testing for Vitest. Every verdict is what your own test suite would giv
 
 - Your tests do not run on Vitest.
 - You cannot run Node 24.
-- You are on Windows: every run starts a worker of its own there, since copying one needs `fork()`. One scope has been run on Windows, none timed.
+- You are on Windows: every run starts a worker of its own there, since copying one needs `fork()`, and with no copy no lead is taken, so every detection waits for a run of its file. One scope has been run on Windows, none timed.
 - Your tests rewrite files they share, or remove the temp directory. vitant names such files, or the directory, and ends with exit code 1.
 - You rely on type tests. They are not run.
 - You rely on StrykerJS directives. `// Stryker disable` is ignored.
@@ -85,12 +85,10 @@ Shares are of whole files, so a file with most of the mutants makes its share th
 | `--project <name>` | every project | The Vitest project to run. Repeatable. |
 | `--report <file>` | | Write every mutant with its status as JSON. |
 | `--elements <file>` | | Write the result for [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements): a page for a name ending in `.html`, JSON otherwise. |
-| `--incremental` | off | Reuse the last run's results for test files nothing they load has changed in; a change to comments, layout or types alone is no change. With `--changed <ref>` and `--fast`, over a cache from a run made at the ref, the first round also leaves out the test files whose tests reached no function the diff changes. |
+| `--incremental` | off | Reuse the last run's results for test files nothing they load has changed in; a change to comments, layout or types alone is no change. With `--changed <ref>` and without `--strict`, over a cache from a run made at the ref, the first round also leaves out the test files whose tests reached no function the diff changes. |
 | `--static` | off | Judge mutants reached only while a module loads. |
-| `--confirm <n>` | every test file that reaches the mutant | Let a mutant go once it has passed the `n` test files nearest to it, and report it as Unconfirmed, not Survived, where others reach it. |
-| `--fast` | off | `--led` and `--confirm 1`, with a lead counted only from a test that failed with its file to itself and again in a copy of a worker that had tried nothing, and led mutants counted as detected in the score. About 1.5 to 5 times as fast as without it on the benchmark targets. |
-| `--strict` | off | Make the runs that confirm a failure no lead vouches for one at a time on the whole machine. By default they go beside other test files' runs, one run of a file at a time, and only files whose runs have got in each other's way wait for the machine to themselves; two files that share a port or a path and never meet in the suite could fail each other there. |
-| `--led` | off | Leave a mutant a test failed with while trying it at that, with no run of its test file to confirm it, and report it as Led, not Killed. A mutant that failed a run of a test file next to other runs, with no lead, is not run again with nothing else running either, and is reported as Unconfirmed; so is one whose run of a test file was stopped for the memory it held. |
+| `--confirm <n>` | 1 | Let a mutant go once it has passed the `n` test files nearest to it, and report it as Unconfirmed, not Survived, where others reach it. Not with `--strict`, which runs every test file that reaches the mutant. |
+| `--strict` | off | Hold every verdict to runs of whole test files. A mutant a test failed with is detected once a run of its file fails, not led by that test failing again in a copy; a failure no lead vouches for is confirmed by a run of the file with nothing else on the machine, not beside other test files' runs, where two files that share a port or a path and never meet in the suite could fail each other; and a mutant survives once every test file that reaches it has passed. |
 | `--no-related` | | Run every test file, not only those that import a mutated file. |
 | `--no-clone` | | Start a worker for every whole-file run instead of copying one. |
 | `--max-workers <n>` | the number of processors | Workers at once. More than that and tests that wait on the clock fail on a machine that is behind; a third more gave wrong verdicts on hosted CI runners. |
@@ -101,7 +99,7 @@ Shares are of whole files, so a file with most of the mutants makes its share th
 | `--help` | | Print the usage. |
 | `--version` | | Print the version. |
 
-`--confirm` and `--led` trade part of the answer for time. Neither guesses: what they left open is reported under a status of its own, and the score counts it as survived. `--fast` goes one step further and counts a led mutant as detected: on the Linux benchmark runs no led mutant was one the suite passes with, and locally two of about 21,000 were. What each saves and what it leaves out is measured in [docs/design.md](docs/design.md#tuning).
+The default trades part of the answer for time, and `--strict` gives it back. A led mutant counts as detected in the score: on the Linux benchmark runs no led mutant was one the suite passes with, and locally two of about 21,000 were. An Unconfirmed one counts as survived: of those, 71 of 5,234 on 54 Linux scopes were ones the suite detects. On 16 scopes on the Linux runners the default was 1.14 to 4.95 times as fast as the tool without leads and the `--confirm` limit, which is `--strict` but for its runs alone on the machine; what each part saves and what it leaves out is measured in [docs/design.md](docs/design.md#tuning).
 
 ## Statuses
 
@@ -110,8 +108,8 @@ Shares are of whole files, so a file with most of the mutants makes its share th
 | Killed | A test file failed when run whole, in a fresh worker, with the mutant on from before the file was imported: in a test that had failed with the mutant while trying it, or in the same test in a second such run. |
 | Timeout | The same, with the file running into a loop or a hang instead of failing. Counted as detected. |
 | Survived | Every test file the mutant can change anything in passed, run that way. |
-| Unconfirmed | No run settled the mutant: a test that reaches it was left out for failing with no mutant on (one that never passed, every mutant in the sources its file loads), failed in one run of its file and passed in another, or has failed and passed with another mutant; or three runs of a file failed in a different test each time; or the files beyond the `--confirm` limit were not run. Or, with `--led`, a file failed with the mutant next to other runs, or its run was stopped for its memory, and no run made with nothing else running was made to settle it; the report names the file. Counted as survived in the score. |
-| Led | Only with `--led`: a test failed with the mutant while trying it, and no run of the whole file was made to confirm it. Counted as survived in the score. |
+| Unconfirmed | No run settled the mutant: a test that reaches it was left out for failing with no mutant on (one that never passed, every mutant in the sources its file loads), failed in one run of its file and passed in another, or has failed and passed with another mutant; or three runs of a file failed in a different test each time; or it passed the test files nearest to it, as many as `--confirm` says, one by default, and the others that reach it were not run. Counted as survived in the score. |
+| Led | A test failed with the mutant while trying it with its file to itself, passed again without it, and failed again with the mutant in a fresh copy of a worker that had tried nothing; no run of the whole file was made. Counted as detected in the score. Never with `--strict`, nor where workers are not copied (`--no-clone`, Windows). |
 | NoCoverage | No test runs the mutated code. |
 | Static | Reached only while loading and left unjudged. `--static` requests verdicts for these mutants. |
 | Pending | The run gave up on a test file before the mutant was settled. The report's `abandonedFiles` says why for each file: it failed with no mutant on and nothing else running, with no test to name (`restless`); it still had runs to make after `--max-rounds` rounds (`round cap`); or after three rounds in a row that added nothing to what the runs had found (`no headway`), with what those rounds gave it to do and how each run ended. |
@@ -123,7 +121,7 @@ The exact definitions are in [docs/design.md](docs/design.md#statuses).
 - **Mutants are compiled in once, behind runtime switches.** Every mutant of a file goes into the source at the same time, as `__vitant__.q[7] === 1 ? a - b : a + b`, one switch for each site. The mutators and their names follow StrykerJS.
 - **Mutants are tried inside the workers that are already running.** A custom runner repeats each test with one mutant on per repeat, so the test file is imported once for hundreds of mutants. A failure is checked against a run without the mutant.
 - **Runs that cannot change anything are skipped.** During a test's unmutated run, probes compute what each mutated expression would have produced and follow the value as far as nothing else could see it. A test that cannot fail because of a mutant is not run with it.
-- **Every verdict comes from a whole-file run.** What a test does with a mutant inside a shared worker is a lead, not a verdict. Each mutant is settled by running test files whole, in a fresh worker, with the mutant on from the start.
+- **Verdicts come from whole-file runs.** What a test does with a mutant inside a shared worker is a lead, not a verdict. Each mutant is settled by running test files whole, in a fresh worker, with the mutant on from the start; by default a lead stands where its test fails again with its file to itself in a fresh copy of a worker, and the mutant is reported as Led.
 - **A fresh worker is a copy, not a start.** A worker that has loaded Vitest and the environment copies itself with `fork()` for each whole-file run, through a small addon in Rust. Where there is no `fork()`, a worker is started instead.
 - **Results carry over on request.** With `--incremental`, a test file's results are reused when nothing it loaded has changed.
 
@@ -132,6 +130,8 @@ How each step was arrived at, what it costs, and what went wrong before it exist
 ## Benchmark
 
 StrykerJS 10.1.1 and vitant at [1136da8](https://github.com/wadackel/vitant/commit/1136da806ea0b690c96ca70271fc3e14f2300ce5), one after the other in each job, one run each, on 7 December 2026 on four-core Ubuntu 24.04 runners ([run](https://github.com/wadackel/vitant/actions/runs/47742585133)). The macOS columns are of vitant at [b8398d2](https://github.com/wadackel/vitant/commit/b8398d251aa2bfcf099673c67e9a95e2682b953b), from 1 to 2 December 2026 on three-core macOS 15 runners, an Apple M1 ([run](https://github.com/wadackel/vitant/actions/runs/46552357476)). Every report of vitant left no mutant pending and agreed with every stored ground-truth entry it judged; on headlamp `api` on macOS vitant did not finish within a job's six hours and left no report; run again in four shares of its files, a job each, to check its verdicts ([run](https://github.com/wadackel/vitant/actions/runs/46815792161)), it left no mutant pending and agreed with every entry it judged, and the shares' times are not a benchmark time. Only times from one job compare, and the processor of each Linux job is named. Why StrykerJS does not start where it does not, and what is known of why vitant is the slower where it is: [docs/benchmark.md](docs/benchmark.md#every-target-at-1136da8); which macOS rows ran in jobs of their own: [the run at b8398d2](docs/benchmark.md#every-target-at-b8398d2).
+
+These times and verdicts were taken before the default took leads and stopped at the test file nearest to a mutant: what they call vitant is `--strict` but for its runs alone on the machine. They are to be made again with the default.
 
 | Target and scope | Linux processor | StrykerJS | vitant | Against the suite | macOS at b8398d2: StrykerJS | vitant | Against the suite |
 |---|---|---|---|---|---|---|---|

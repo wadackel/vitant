@@ -13,6 +13,7 @@ it('replays a file when a suite hook requires an earlier test', () => {
   const report = reportPath('hook-order')
   const cli = tool([
     '--root', fixture('basic'),
+    '--strict',
     '--mutate', 'src/hook-order.ts',
     '--cheap-ms', '0',
     '--max-workers', '2',
@@ -40,7 +41,7 @@ describe('console output on Vitest 5.1', () => {
 
   it('does not kill a mutant whose only effect is an extra console message', () => {
     const report = reportPath('console')
-    const cli = tool(['--root', project, '--mutate', 'src/logging.ts', '--report', report])
+    const cli = tool(['--root', project, '--strict', '--mutate', 'src/logging.ts', '--report', report])
     expect(cli.status, cli.stdout + cli.stderr).toBe(0)
     const logged = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     expect(logged.vitestVersion).toMatch(/^5\.1\./)
@@ -55,7 +56,7 @@ describe('runs copied after the tests before the first to reach the mutant', () 
   it.skipIf(!addonTarget())('are made, and not where an earlier test wrote a file or the tests run at once, nor in a file whose hook starts a thread', () => {
     const walk = fixture('walk')
     const report = reportPath('walk')
-    const cli = tool(['--root', walk, '--report', report])
+    const cli = tool(['--root', walk, '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const run: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     expect(run.wholeRuns['copied before a test']).toBeGreaterThan(0)
@@ -83,7 +84,7 @@ describe('copies of a worker made one after another', () => {
   it('read the clock as a run of the suite would, and are not made where a test reads another process or thread\'s', () => {
     const report = reportPath('clock')
     // A worker to each file, whose copies come one after another.
-    const cli = tool(['--root', fixture('clock'), '--report', report, '--max-workers', '4'])
+    const cli = tool(['--root', fixture('clock'), '--strict', '--report', report, '--max-workers', '4'])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const clock: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     // With the clock as it runs, the test that checks how long has passed
@@ -151,7 +152,7 @@ describe('copies of a worker that handed other files to copies before', () => {
   it.skipIf(!addonTarget())('read the clocks that count from the process\'s start as a worker started for the file would', () => {
     const report = reportPath('age')
     // Fewer workers than files, so that a worker hands a second file to copies after the first one's.
-    const cli = tool(['--root', fixture('age'), '--report', report, '--max-workers', '2'])
+    const cli = tool(['--root', fixture('age'), '--strict', '--report', report, '--max-workers', '2'])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const age: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     const results = path.join(fixture('age'), 'node_modules/.vitant/session/results')
@@ -191,7 +192,7 @@ describe('mocks a test file clears between its tests, on Vitest 3.2', () => {
 
   it('are cleared for every test, so that a test counting calls passes unmutated and fails with a mutant', () => {
     const report = reportPath('mocks')
-    const cli = tool(['--root', fixture('mocks'), '--report', report])
+    const cli = tool(['--root', fixture('mocks'), '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const mocks: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     expect(mocks.vitestVersion).toMatch(/^3\.2\./)
@@ -236,7 +237,7 @@ it('tells positive numbers', () => {
 
   it('runs the suite that config gives, and none without it', () => {
     const report = reportPath(`config-${version}`)
-    const cli = tool(['--root', project, '--config', 'config/unit.config.mjs', '--report', report])
+    const cli = tool(['--root', project, '--strict', '--config', 'config/unit.config.mjs', '--report', report])
     expect(cli.status, cli.stdout + cli.stderr).toBe(0)
     const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     expect(run.vitestVersion).toMatch(version === 'vitest3' ? /^3\./ : /^5\./)
@@ -248,7 +249,7 @@ it('tells positive numbers', () => {
       'value >= 0 Survived',
       '{} Killed',
     ])
-    const plain = tool(['--root', project, '--report', reportPath(`config-${version}-default`)])
+    const plain = tool(['--root', project, '--strict', '--report', reportPath(`config-${version}-default`)])
     expect(plain.status).toBe(1)
     expect(plain.stdout).toContain('no test ran')
   }, 120_000)
@@ -286,7 +287,7 @@ it('doubles small values', () => {
 
   it.skipIf(!addonTarget())('carry no heap setting of the tool\'s own', () => {
     const report = reportPath(`argv-${version}`)
-    const cli = tool(['--root', project, '--report', report], { env: { ...process.env, ARGV_RECORDS: records } })
+    const cli = tool(['--root', project, '--strict', '--report', report], { env: { ...process.env, ARGV_RECORDS: records } })
     expect(cli.status, cli.stdout + cli.stderr).toBe(0)
     const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     expect(run.vitestVersion).toMatch(version === 'vitest3' ? /^3\./ : /^5\./)
@@ -321,13 +322,13 @@ describe('whole-file runs that each hold memory no other process shares', () => 
     const project = fixture('memory')
     const results = path.join(project, 'node_modules/.vitant/session/results')
     const freeReport = reportPath('memory-free')
-    const free = tool(['--root', project, '--report', freeReport, '--max-workers', '4'])
+    const free = tool(['--root', project, '--strict', '--report', freeReport, '--max-workers', '4'])
     expect(free.status, free.stdout.slice(-2000)).toBe(0)
     // The three files' runs meet where nothing holds them back.
     expect(seen(results).most).toBeGreaterThan(1)
     // Each run holds 160 MB and more besides: 300 MB together leaves room for one.
     const heldReport = reportPath('memory-held')
-    const held = tool(['--root', project, '--report', heldReport, '--max-workers', '4', '--memory-mb', '300'])
+    const held = tool(['--root', project, '--strict', '--report', heldReport, '--max-workers', '4', '--memory-mb', '300'])
     expect(held.status, held.stdout.slice(-2000)).toBe(0)
     const limited = seen(results)
     expect(limited.most).toBe(1)
@@ -349,7 +350,7 @@ describe('whole-file runs that each hold memory no other process shares', () => 
   it.skipIf(!addonTarget())('do not count what a copy held in a run that timed out toward the room the file needs', () => {
     const project = fixture('hoard')
     const report = reportPath('hoard')
-    const cli = tool(['--root', project, '--report', report])
+    const cli = tool(['--root', project, '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const session = path.join(project, 'node_modules/.vitant/session')
     const records = fs
@@ -389,7 +390,7 @@ describe('copies of a file that adds and removes a listener of a signal', () => 
   it.skipIf(!addonTarget())('run to their end in the copies', () => {
     const project = fixture('signals')
     const report = reportPath('signals')
-    const cli = tool(['--root', project, '--report', report])
+    const cli = tool(['--root', project, '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const results = path.join(project, 'node_modules/.vitant/session/results')
     const records = fs
@@ -418,7 +419,7 @@ describe('copies whose test calls the main process where the stack runs out', ()
   it.skipIf(!addonTarget())('end with their verdicts', () => {
     const project = fixture('overflow')
     const report = reportPath('overflow')
-    const cli = tool(['--root', project, '--report', report])
+    const cli = tool(['--root', project, '--strict', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const results = path.join(project, 'node_modules/.vitant/session/results')
     const records = fs

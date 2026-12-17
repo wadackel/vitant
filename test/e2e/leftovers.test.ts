@@ -31,7 +31,7 @@ function project(name: string, vitestPath: string, files: Record<string, string>
 }
 
 const versions = ['vitest3', 'vitest', 'vitest51'].map((name) => [name, path.join(root, 'node_modules', name)] as const)
-const modes = [['default', []], ['no-clone', ['--no-clone']]] as const
+const modes = [['default', []], ['strict', ['--strict']], ['strict no-clone', ['--strict', '--no-clone']]] as const
 const fixture = (file: string) => fs.readFileSync(path.join(root, 'fixtures/basic', file), 'utf8')
 
 it.each(versions.flatMap(([version, vitestPath]) => modes.map(([name, mode]) => [version, name, vitestPath, mode] as const)))('ends the tries of a test whose mutant left callbacks that never let the event loop turn, with %s in %s mode', (version, name, vitestPath, mode) => {
@@ -45,8 +45,9 @@ it.each(versions.flatMap(([version, vitestPath]) => modes.map(([name, mode]) => 
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
   expect(result.counts.Pending).toBe(0)
-  // Which of its time or its memory ends a run of the loop first depends on the machine.
-  expect(['Killed', 'Timeout']).toContain(result.mutants.find((mutant) => mutant.replacement === 'index++')?.status)
+  // Which of its time or its memory ends a run of the loop first depends on the machine;
+  // by default a failure of the test again in a copy may lead first.
+  expect(name === 'default' ? ['Killed', 'Timeout', 'Led'] : ['Killed', 'Timeout']).toContain(result.mutants.find((mutant) => mutant.replacement === 'index++')?.status)
 }, 120_000)
 
 // The test keeps its worker's event loop from turning for a minute without

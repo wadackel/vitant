@@ -15,7 +15,7 @@ on:
         default: '10'
       tools:
         description: Variants of this tool to run, as bench/prs.ts takes them
-        default: vitant,vitant-fast
+        default: vitant,vitant-strict
       base:
         description: Commit of this tool to run as the -base variants
         default: ''
@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       warm:
-        description: Also run vitant-fast-warm, over the cache of a run at each commit's parent
+        description: Also run vitant-warm, over the cache of a run at each commit's parent
         type: boolean
         default: false
 

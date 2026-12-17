@@ -27,6 +27,10 @@ export function mergeReports(reports: RunResult[]): RunResult {
   }
   const versions = new Set(reports.map((report) => report.vitestVersion))
   if (versions.size > 1) throw new Error(`the shares ran different versions of Vitest: ${[...versions].join(', ')}`)
+  // A share made with `--strict` holds to what one without it does not, and the merged report could say neither.
+  if (new Set(reports.map((report) => report.mode)).size > 1) {
+    throw new Error('some shares ran with --strict and some without: run every share with it, or none')
+  }
 
   const seen = new Set<string>()
   // Each file is in one share, and in file order the mutants come as one run of all of them gives them.
@@ -62,6 +66,7 @@ export function mergeReports(reports: RunResult[]): RunResult {
   for (const kind of Object.keys(wholeRuns) as (keyof typeof wholeRuns)[]) wholeRuns[kind] = sum(reports.map((report) => report.wholeRuns[kind]))
 
   return {
+    mode: reports[0].mode,
     mutants,
     counts,
     timings: {

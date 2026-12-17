@@ -1,12 +1,15 @@
 // Holds this tool at one commit against another over a fixed set of scopes,
 // as the compare workflow runs it, and lists every mutant whose verdict moved.
 //
-//   node bench/moves.ts plan [--scopes 'target:scope[:shards] ...'] [--macos]
+//   node bench/moves.ts plan [--scopes 'target:scope[:shards] ...'] [--macos] [--pair default|strict|default-to-strict]
 //   node bench/moves.ts check --plan <jobs.json> <dir>
 //
 // `plan` prints `jobs=<JSON>`, the workflow's matrix: the set below, or the
 // scopes given, each on Linux with copies in as many shards as given; and
-// `limit=<minutes>`, how long one run may take.
+// `limit=<minutes>`, how long one run may take. `--pair` says how the two
+// commits run: both with no options (the default), both with `--strict`, or
+// the base with no options and the head with `--strict`, for a change that
+// moves the base's default under `--strict`.
 // `check` reads what every job of the plan left under <dir>, one directory a
 // job named as the job's `artifact`, merges each tool's shares, matches the
 // base's mutants with the head's by file, start, end, mutator and replacement,
@@ -98,13 +101,23 @@ export const defaultSet: Slot[] = [
   { target: 'es-toolkit', scope: 'array', shards: 1, runner: linux, path: 'no-clone' },
 ]
 
-const toolsOf = (path: Path) => (path === 'copies' ? { base: 'vitant-base', head: 'vitant' } : { base: 'vitant-no-clone-base', head: 'vitant-no-clone' })
+/** How the two commits run, see `--pair`. */
+export type Pair = 'default' | 'strict' | 'default-to-strict'
+export const pairs: Pair[] = ['default', 'strict', 'default-to-strict']
+
+const toolsOf = (path: Path, pair: Pair) => {
+  const clone = path === 'copies' ? '' : '-no-clone'
+  return {
+    base: `vitant${pair === 'strict' ? '-strict' : ''}${clone}-base`,
+    head: `vitant${pair === 'default' ? '' : '-strict'}${clone}`,
+  }
+}
 
 const slotName = (slot: Slot) => `${slot.target} ${slot.scope} (${slot.runner}, ${slot.path})`
 
-export function jobsOf(slots: Slot[]): Job[] {
+export function jobsOf(slots: Slot[], pair: Pair = 'default'): Job[] {
   return slots.flatMap((slot) => {
-    const { base, head } = toolsOf(slot.path)
+    const { base, head } = toolsOf(slot.path, pair)
     const sides = slot.apart ? [{ tools: base, side: 'base' }, { tools: head, side: 'head' }] : [{ tools: `${base},${head}`, side: '' }]
     return Array.from({ length: slot.shards }, (_, i) => i + 1).flatMap((index) =>
       sides.map(({ tools, side }) => ({
@@ -161,16 +174,17 @@ function slotsOf(jobs: Job[]): { slot: Slot; jobs: Job[] }[] {
   return [...groups.values()]
 }
 
-const detected = (status: string) => status === 'Killed' || status === 'Timeout'
+// A led mutant counts as detected, so a lead the head takes where the base saw the mutant survive fails, as a kill would.
+const detected = (status: string) => status === 'Killed' || status === 'Timeout' || status === 'Led'
 const undetected = (status: string) => status === 'Survived' || status === 'NoCoverage'
 
-export type Move = 'detection' | 'explained' | 'without a verdict' | 'killed or timeout' | 'survived or no coverage'
+export type Move = 'detection' | 'explained' | 'without a verdict' | 'detected alike' | 'survived or no coverage'
 
 /** What a change of status between the two commits says; undefined where it did not change. */
 export function moveOf(was: string, now: string): Move | undefined {
   if (was === now) return undefined
   if ((detected(was) && undetected(now)) || (undetected(was) && detected(now))) return 'detection'
-  if (detected(was) && detected(now)) return 'killed or timeout'
+  if (detected(was) && detected(now)) return 'detected alike'
   if (undetected(was) && undetected(now)) return 'survived or no coverage'
   return 'without a verdict'
 }
@@ -232,12 +246,12 @@ const read = <T>(file: string): T | undefined => {
   }
 }
 
-const order: Move[] = ['detection', 'explained', 'without a verdict', 'killed or timeout', 'survived or no coverage']
+const order: Move[] = ['detection', 'explained', 'without a verdict', 'detected alike', 'survived or no coverage']
 const heading: Record<Move, string> = {
   detection: 'Between detected and undetected',
   explained: 'Between detected and undetected, of a mutant whose verdict bench/truth/ explains',
-  'without a verdict': 'To or from a status without a verdict (Static, Unconfirmed, Led, Pending)',
-  'killed or timeout': 'Between Killed and Timeout, benign',
+  'without a verdict': 'To or from a status without a verdict (Static, Unconfirmed, Pending)',
+  'detected alike': 'Among Killed, Timeout and Led, benign',
   'survived or no coverage': 'Between Survived and NoCoverage, which the suite passes alike',
 }
 
@@ -290,8 +304,11 @@ function compareSlot(slot: Slot, slotJobs: Job[], dir: string): Outcome {
   let problems = 0
   let detections = 0
   let explainedMoves = 0
-  const { base: baseTool, head: headTool } = toolsOf(slot.path)
-  lines.push(`### ${slotName(slot)}, ${slot.shards} shard${slot.shards === 1 ? '' : 's'}${slot.apart ? ', base and head on two runners' : ''}`, '')
+  // From the jobs, which the plan made with the pair it was given.
+  const named = [...new Set(slotJobs.flatMap((job) => job.tools.split(',')))]
+  const baseTool = named.find((tool) => tool.endsWith('-base'))!
+  const headTool = named.find((tool) => !tool.endsWith('-base'))!
+  lines.push(`### ${slotName(slot)}, ${slot.shards} shard${slot.shards === 1 ? '' : 's'}${slot.apart ? ', base and head on two runners' : ''}, ${baseTool} against ${headTool}`, '')
   const shares: Record<string, RunResult[]> = { [baseTool]: [], [headTool]: [] }
   const cpus: Record<string, string[]> = { [baseTool]: [], [headTool]: [] }
   const seconds: Record<string, number> = { [baseTool]: 0, [headTool]: 0 }
@@ -387,11 +404,11 @@ function compareSlot(slot: Slot, slotJobs: Job[], dir: string): Outcome {
 if (import.meta.main) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { scopes: { type: 'string', default: '' }, macos: { type: 'boolean', default: false }, plan: { type: 'string' } },
+    options: { scopes: { type: 'string', default: '' }, macos: { type: 'boolean', default: false }, pair: { type: 'string', default: 'default' }, plan: { type: 'string' } },
   })
   const [mode, dir] = positionals
-  if (mode === 'plan') {
-    console.log(`jobs=${JSON.stringify(jobsOf(planSlots(values.scopes, values.macos)))}`)
+  if (mode === 'plan' && pairs.includes(values.pair as Pair)) {
+    console.log(`jobs=${JSON.stringify(jobsOf(planSlots(values.scopes, values.macos), values.pair as Pair))}`)
     console.log(`limit=${runLimit}`)
   } else if (mode === 'check' && values.plan && dir) {
     const { passed, summary } = check(JSON.parse(fs.readFileSync(values.plan, 'utf8')) as Job[], dir)
@@ -399,7 +416,7 @@ if (import.meta.main) {
     // `process.exit` would drop what a pipe has not yet taken of the summary.
     process.exitCode = passed ? 0 : 1
   } else {
-    console.error("usage: node bench/moves.ts plan [--scopes 'target:scope[:shards] ...'] [--macos]\n       node bench/moves.ts check --plan <jobs.json> <dir>")
+    console.error("usage: node bench/moves.ts plan [--scopes 'target:scope[:shards] ...'] [--macos] [--pair default|strict|default-to-strict]\n       node bench/moves.ts check --plan <jobs.json> <dir>")
     process.exit(2)
   }
 }

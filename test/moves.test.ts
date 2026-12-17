@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { check, defaultSet, type Job, jobsOf, moveOf, movesBetween, planSlots } from '../bench/moves.ts'
+import { check, defaultSet, type Job, jobsOf, moveOf, movesBetween, type Pair, planSlots } from '../bench/moves.ts'
+import { vitantTools } from '../bench/tools.ts'
 import type { RunResult } from '../src/run.ts'
 
 let dir: string
@@ -16,7 +17,11 @@ it('tells a move between detected and undetected from the benign ones and from t
   expect(moveOf('Killed', 'Killed')).toBeUndefined()
   expect(moveOf('Killed', 'Survived')).toBe('detection')
   expect(moveOf('NoCoverage', 'Timeout')).toBe('detection')
-  expect(moveOf('Timeout', 'Killed')).toBe('killed or timeout')
+  expect(moveOf('Timeout', 'Killed')).toBe('detected alike')
+  expect(moveOf('Killed', 'Led')).toBe('detected alike')
+  expect(moveOf('Led', 'Survived')).toBe('detection')
+  expect(moveOf('NoCoverage', 'Led')).toBe('detection')
+  expect(moveOf('Led', 'Unconfirmed')).toBe('without a verdict')
   expect(moveOf('Survived', 'NoCoverage')).toBe('survived or no coverage')
   expect(moveOf('Killed', 'Static')).toBe('without a verdict')
   expect(moveOf('Unconfirmed', 'Survived')).toBe('without a verdict')
@@ -34,6 +39,11 @@ it('plans a job a shard, with base and head in two where a scope is run apart', 
     ['compare-h3-utils-ubuntu-24.04-no-clone-1of2', '1/2', 'vitant-no-clone-base,vitant-no-clone'],
     ['compare-h3-utils-ubuntu-24.04-no-clone-2of2', '2/2', 'vitant-no-clone-base,vitant-no-clone'],
   ])
+  // Each pair names a tool for either commit; the head of `default-to-strict` runs with `--strict`, its base without.
+  const tools = (pair: Pair) => jobsOf([{ target: 'h3', scope: 'utils', shards: 1, runner: 'ubuntu-24.04', path: 'copies' }, { target: 'h3', scope: 'utils', shards: 1, runner: 'ubuntu-24.04', path: 'no-clone' }], pair).map((job) => job.tools)
+  expect(tools('strict')).toEqual(['vitant-strict-base,vitant-strict', 'vitant-strict-no-clone-base,vitant-strict-no-clone'])
+  expect(tools('default-to-strict')).toEqual(['vitant-base,vitant-strict', 'vitant-no-clone-base,vitant-strict-no-clone'])
+  for (const tool of [...tools('strict'), ...tools('default-to-strict')].flatMap((pair) => pair.split(','))) expect(vitantTools).toContain(tool)
   const all = jobsOf(planSlots('', true))
   expect(new Set(all.map((job) => job.artifact)).size).toBe(all.length)
   expect(jobsOf(planSlots('', false)).every((job) => job.runner === 'ubuntu-24.04')).toBe(true)
@@ -110,7 +120,7 @@ it('lists every moved mutant of the merged shares and fails on a move between de
   expect(run.passed, run.summary).toBe(false)
   expect(run.summary).toContain('**1 mutant(s) moved between detected and undetected; 0 other problem(s).**')
   expect(run.summary).toContain('- b.ts:2:5-2:6 BooleanLiteral `false`: Survived → Killed')
-  expect(run.summary).toContain('Between Killed and Timeout, benign: 1')
+  expect(run.summary).toContain('Among Killed, Timeout and Led, benign: 1')
   expect(run.summary).toContain('- a.ts:1:5-1:6 BooleanLiteral `false`: Killed → Timeout')
   expect(run.summary).toContain('Between Survived and NoCoverage, which the suite passes alike: 1')
   expect(run.summary).not.toContain('a.ts:1:5-1:10')
@@ -131,7 +141,7 @@ it('passes where only benign moves happened, and fails where a share or a run is
   const benign = compare([first, second])
   expect(benign.passed, benign.summary).toBe(true)
   expect(benign.summary).toContain('No mutant moved between detected and undetected in 1 scope runs, and every report holds against the suite; no stored ground truth for .moves-test scope.')
-  expect(benign.summary).toContain('To or from a status without a verdict (Static, Unconfirmed, Led, Pending): 1')
+  expect(benign.summary).toContain('To or from a status without a verdict (Static, Unconfirmed, Pending): 1')
 
   fs.rmSync(path.join(dir, second.artifact), { recursive: true })
   const missing = compare([first, second])

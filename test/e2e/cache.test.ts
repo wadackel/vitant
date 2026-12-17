@@ -16,7 +16,7 @@ describe('reusing an earlier run', () => {
   const copy = path.join(owner.directory, 'incremental')
   const report = path.join(copy, 'report.json')
   const runCopy = () => {
-    const cli = tool(['--root', copy, '--incremental', '--report', report])
+    const cli = tool(['--root', copy, '--incremental', '--strict', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     const reused = /(\d+) of \d+ test file\(s\) reused/.exec(cli.stderr)
     return { reused: Number(reused?.[1]), result: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult }
@@ -87,6 +87,27 @@ describe('reusing an earlier run', () => {
   }, 180_000)
 })
 
+describe('reusing a run made with or without --strict', () => {
+  const copy = path.join(owner.directory, 'modes')
+  const report = path.join(copy, 'report.json')
+  const reused = (mode: string[]) => {
+    const cli = tool(['--root', copy, '--incremental', ...mode, '--mutate', 'src/math.ts', '--report', report, 'test/math.test.ts'])
+    expect(cli.status, cli.stderr).toBe(0)
+    return Number(/(\d+) of \d+ test file\(s\) reused/.exec(cli.stderr)?.[1])
+  }
+
+  // What a lead or a run beside other files' runs settled is not what `--strict` takes.
+  it('reuses a run only in the mode it was made in', () => {
+    fs.rmSync(copy, { recursive: true, force: true })
+    fs.cpSync(fixture('basic'), copy, { recursive: true, filter: (source) => !source.includes('node_modules') })
+    expect(reused([])).toBe(0)
+    expect(reused([])).toBe(1)
+    expect(reused(['--strict'])).toBe(0)
+    expect(reused(['--strict'])).toBe(1)
+    expect(reused([])).toBe(0)
+  }, 180_000)
+})
+
 describe('reusing a run that gave up on a test file', () => {
   const copy = path.join(owner.directory, 'restless')
   const report = path.join(copy, 'report.json')
@@ -116,7 +137,7 @@ describe('reusing a run with a test left out for failing with no mutant on', () 
   const copy = path.join(owner.directory, 'left-out')
   const report = path.join(copy, 'report.json')
   const runCopy = (files: string[], env: Record<string, string>) => {
-    const cli = tool(['--root', copy, '--incremental', '--static', '--mutate', 'src/postage.ts', '--report', report, ...files], { env: { ...process.env, ...env } })
+    const cli = tool(['--root', copy, '--strict', '--incremental', '--static', '--mutate', 'src/postage.ts', '--report', report, ...files], { env: { ...process.env, ...env } })
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const reused = /(\d+) of \d+ test file\(s\) reused/.exec(cli.stderr)
     return { reused: Number(reused?.[1]), result: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult }
@@ -156,7 +177,7 @@ describe('a project that keeps transformed modules on disk', () => {
   const cache = path.join(project, '.vitest-cache')
   const verdicts = (mutate: string[]) => {
     const report = path.join(project, 'report.json')
-    const cli = tool(['--root', project, ...mutate.flatMap((file) => ['--mutate', file]), '--report', report])
+    const cli = tool(['--root', project, '--strict', ...mutate.flatMap((file) => ['--mutate', file]), '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     const run = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     return run.mutants.map((m) => `${m.file}:${m.location.start.line}:${m.location.start.column}:${m.mutator}:${m.replacement}:${m.status}`)
@@ -200,7 +221,7 @@ describe('limiting round 1 of a run over a diff by the last run at the ref', () 
   ].join('\n')
   const git = (...args: string[]) => childProcess.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: project, encoding: 'utf8' })
   const run = (args: string[]) => {
-    const cli = tool(['--root', project, '--fast', '--report', report, ...args])
+    const cli = tool(['--root', project, '--report', report, ...args])
     expect(cli.status, cli.stderr.slice(-2000)).toBe(0)
     const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     return { log: cli.stderr, result, verdicts: result.mutants.map((m) => `${m.location.start.line}:${m.mutator}:${m.replacement}:${m.status}`) }
@@ -256,5 +277,15 @@ describe('limiting round 1 of a run over a diff by the last run at the ref', () 
     const limited = both(base.replace('return value + 1', 'return value + 2'))
     expect(limited.log).toMatch(/round 1 limited by the last run's coverage to 0 of 2 test file\(s\)/)
     expect(new Set(limited.result.mutants.map((m) => m.status))).toEqual(new Set(['NoCoverage']))
+  }, 180_000)
+
+  // A test that reads a changed file without loading it is not seen, which `--strict` does not take.
+  it('runs every related file with --strict', () => {
+    fs.writeFileSync(shapes, base)
+    run(['--strict', '--incremental'])
+    fs.writeFileSync(shapes, base.replace('return value + 1', 'return value + 2'))
+    const strict = run(['--strict', '--incremental', '--changed', 'HEAD'])
+    expect(strict.log).toContain("round 1 not limited by the last run's coverage: that is not made with --strict")
+    expect(strict.result.testFiles).toBe(2)
   }, 180_000)
 })

@@ -31,10 +31,10 @@ function reason(mutant: MutantResult): string | undefined {
   if (mutant.wavered) return `unconfirmed: failed in one run of their file with it and not in another, ${mutant.wavered.join('; ')}`
   if (mutant.doubted) return `unconfirmed: failed only in what fails by chance, ${mutant.doubted.join('; ')}`
   if (mutant.leftOut) return `unconfirmed: left out of every run for failing by themselves, ${mutant.leftOut.join('; ')}`
-  if (mutant.led) return `led: failed ${mutant.led.tests.join('; ')} while trying it, no run of a whole file made (--led)`
+  if (mutant.led) return `led: failed ${mutant.led.tests.join('; ')} with its file to itself and again in a copy of a worker that had tried nothing, no run of a whole file made`
   if (mutant.confirmed) {
     const { passed, open } = mutant.confirmed
-    return `unconfirmed: passed ${passed} of the ${passed + open} test files that reach it, the rest not run (--confirm)`
+    return `unconfirmed: passed ${passed} of the ${passed + open} test files that reach it, the rest not run (--confirm; --strict runs them all)`
   }
   // A lead decided nothing; the run of the file did.
   const run = mutant.evidence?.find((entry) => entry.kind !== 'lead')
@@ -60,7 +60,8 @@ export function toElements(result: RunResult, root: string, version: string): El
       replacement: mutant.replacement,
       // The format counts columns from one.
       location: { start: { line: start.line, column: start.column + 1 }, end: { line: end.line, column: end.column + 1 } },
-      status: mutant.status === 'Static' ? 'Ignored' : mutant.status === 'Unconfirmed' || mutant.status === 'Led' ? 'Survived' : mutant.status,
+      // A led mutant counts as detected in the score, as the format's Killed does.
+      status: mutant.status === 'Static' ? 'Ignored' : mutant.status === 'Unconfirmed' ? 'Survived' : mutant.status === 'Led' ? 'Killed' : mutant.status,
       statusReason: reason(mutant),
       static: mutant.static,
     })

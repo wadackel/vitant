@@ -33,6 +33,7 @@ const report = (index: number, count: number, mutants: MutantResult[]): RunResul
   const counts = { Killed: 0, Survived: 0, Unconfirmed: 0, Led: 0, Timeout: 0, NoCoverage: 0, Static: 0, Pending: 0 }
   for (const m of mutants) counts[m.status]++
   return {
+    mode: 'default',
     mutants: mutants.map((m, id) => ({ ...m, id })),
     counts,
     timings: { generateMs: 1, compareMs: 1, vitestMs: 10 * index, totalMs: 11 * index },
@@ -78,6 +79,8 @@ describe('merging the reports of shares', () => {
     expect(merged.rounds).toBe(2)
     expect(merged.exclusiveFiles).toEqual(['test/1.test.ts', 'test/2.test.ts'])
     expect(merged.shard).toBeUndefined()
+    expect(merged.mode).toBe('default')
+    expect(mergeReports([{ ...second, mode: 'strict' }, { ...first, mode: 'strict' }]).mode).toBe('strict')
   })
 
   it('refuses a missing or repeated share, shares of different counts, and reports without one', () => {
@@ -111,5 +114,10 @@ describe('merging the reports of shares', () => {
 
   it('refuses shares that ran different versions of Vitest', () => {
     expect(() => mergeReports([first, { ...second, vitestVersion: '4.1.12' }])).toThrow('different versions of Vitest')
+  })
+
+  // A led mutant of one share and a Killed one of the other would be held to different rules in one score.
+  it('refuses shares of which some ran with --strict and some without', () => {
+    expect(() => mergeReports([first, { ...second, mode: 'strict' }])).toThrow('some shares ran with --strict and some without')
   })
 })

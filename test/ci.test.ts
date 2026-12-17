@@ -118,9 +118,11 @@ describe('CI profiles', () => {
         : target.musl ? ['unit', 'e2e', 'packed'] : ['typecheck', 'unit', 'e2e', 'packed'])
       expect(commandsFor(target.target, 'truth').map((c) => c.name)).toEqual(['truth'])
       expect(commandsFor(target.target, 'truth-basic-2')[0].args).toEqual(['exec', 'node', 'bench/truth.ts', 'make', '--root', 'fixtures/basic',
-        '--jobs', '4', '--shard', '2/8', '--out', 'build/test-reports/truth-basic-2-truth.json', '--also-tool=--static'])
+        '--jobs', '4', '--shard', '2/8', '--out', 'build/test-reports/truth-basic-2-truth.json', '--tool=--strict', '--also-tool=--strict,--static', '--also-tool=',
+        '--known=fixtures/basic/known-differences.json'])
       expect(commandsFor(target.target, 'truth-nest-1')[0].args).toEqual(['exec', 'node', 'bench/truth.ts', 'make', '--root', 'fixtures/nest',
-        '--jobs', '1', '--shard', '1/1', '--out', 'build/test-reports/truth-nest-1-truth.json', '--also-tool=--static'])
+        '--jobs', '1', '--shard', '1/1', '--out', 'build/test-reports/truth-nest-1-truth.json', '--tool=--strict', '--also-tool=--strict,--static', '--also-tool='])
+      expect(commandsFor(target.target, 'truth-stuck-1')[0].args.slice(-2)).toEqual(['--tool=--strict', '--also-tool='])
       expect(commandsFor(target.target, 'smoke').map((c) => c.name)).toEqual(['smoke'])
     }
     expect(() => commandsFor('unknown', 'regression')).toThrow()

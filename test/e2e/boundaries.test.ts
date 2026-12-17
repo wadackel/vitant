@@ -51,7 +51,7 @@ describe('a mutant that keeps a test file from ever finishing to load', () => {
     const report = reportPath('stuck')
     const project = fixture('stuck')
     const start = Date.now()
-    const cli = tool(['--root', project, '--report', report])
+    const cli = tool(['--root', project, '--strict', '--report', report])
     const took = Date.now() - start
     expect(cli.status, cli.stderr).toBe(0)
     const stuck: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
@@ -80,7 +80,7 @@ describe('test files whose runs do not stand each other, or that fail now and th
     run.mutants.map((m) => `${m.file}:${m.location.start.line}:${m.location.start.column} ${m.replacement} ${m.status}`)
   const runClash = (name: string, env: Record<string, string> = {}): RunResult => {
     const report = reportPath(name)
-    const cli = tool(['--root', clash, '--report', report], { env: { ...process.env, VITANT_DEBUG: '1', ...env } })
+    const cli = tool(['--root', clash, '--strict', '--report', report], { env: { ...process.env, VITANT_DEBUG: '1', ...env } })
     // Which runs of a file meet depends on the machine; what each run did and
     // when is kept beside the report, as the next run of the fixture overwrites it.
     fs.writeFileSync(report.replace(/\.json$/, '.log'), cli.stdout)
@@ -189,18 +189,20 @@ describe('test files whose runs do not stand each other, or that fail now and th
   it.skipIf(!addonTarget())('keeps a file side by side whose runs reach nothing outside them, the run made alone counted with the rest', () => {
     const project = fixture('apart')
     const report = reportPath('apart')
-    const cli = tool(['--root', project, '--static', '--report', report], { timeout: 110_000 })
-    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
-    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
-    const wholes = said(project).filter((record) => record.type === 'whole')
-    const shown = JSON.stringify(wholes.map(({ verdict, by, quiet, outward }) => ({ verdict, by, quiet, outward })))
-    expect(wholes.some((record) => record.verdict === 'timeout' && !record.quiet), shown).toBe(true)
-    expect(wholes.some((record) => record.verdict === 'passed' && record.quiet), shown).toBe(true)
-    expect(result.exclusiveFiles, shown).toEqual([])
-    expect(result.mutants.map((mutant) => `${mutant.replacement} ${mutant.status}`)).toEqual(['true Unconfirmed'])
-    // Each run says whether it reached outside, the one made alone included: one that did not left the file given away.
-    expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
-  }, 120_000)
+    for (const mode of [[], ['--strict']]) {
+      const cli = tool(['--root', project, '--static', ...mode, '--report', report], { timeout: 110_000 })
+      expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+      const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+      const wholes = said(project).filter((record) => record.type === 'whole')
+      const shown = JSON.stringify({ mode, wholes: wholes.map(({ verdict, by, quiet, outward }) => ({ verdict, by, quiet, outward })) })
+      expect(wholes.some((record) => record.verdict === 'timeout' && !record.quiet), shown).toBe(true)
+      expect(wholes.some((record) => record.verdict === 'passed' && record.quiet), shown).toBe(true)
+      expect(result.exclusiveFiles, shown).toEqual([])
+      expect(result.mutants.map((mutant) => `${mutant.replacement} ${mutant.status}`), shown).toEqual(['true Unconfirmed'])
+      // Each run says whether it reached outside, the one made alone included: one that did not left the file given away.
+      expect(wholes.map((record) => record.outward), shown).toEqual(wholes.map(() => false))
+    }
+  }, 240_000)
 })
 
 // The fixture's `bundle.test.ts` ends any copy of a worker it runs in with
@@ -209,7 +211,7 @@ describe('test files whose runs do not stand each other, or that fail now and th
 it.skipIf(!addonTarget())('stops copying a worker for a test file once a few copies of one kind have ended by a signal, and gives the verdicts the suite does', () => {
   const project = fixture('unforkable')
   const report = reportPath('unforkable')
-  const cli = tool(['--root', project, '--max-workers', '2', '--report', report], { timeout: 110_000 })
+  const cli = tool(['--root', project, '--strict', '--max-workers', '2', '--report', report], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   const results = path.join(project, 'node_modules/.vitant/session/results')
@@ -253,7 +255,7 @@ const startedOnly = ['--no-clone']
 // one that had run them.
 it.skipIf(!addonTarget())('copies a process before a test it cannot run twice for each of its tries', () => {
   const report = reportPath('banner')
-  const cli = tool(['--root', fixture('basic'), '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
+  const cli = tool(['--root', fixture('basic'), '--strict', '--mutate', 'src/banner.ts', '--max-workers', '2', '--report', report, 'test/banner.test.ts'], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   const statusOf = (line: number, replacement: string) => result.mutants.find((m) => m.location.start.line === line && m.replacement === replacement)?.status
@@ -313,7 +315,7 @@ const said = (project: string): Said[] => {
 it('gives the tests a worker of the first round left out their run in a pass that tries nothing, which gets to the end', () => {
   const project = fixture('reprobe')
   const report = reportPath('reprobe')
-  const cli = tool(['--root', project, '--max-workers', '1', '--report', report], { timeout: 110_000 })
+  const cli = tool(['--root', project, '--strict', '--max-workers', '1', '--report', report], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   expect(result.counts).toMatchObject({ Killed: 17, Survived: 4, Pending: 0 })
@@ -334,7 +336,7 @@ it('gives the tests a worker of the first round left out their run in a pass tha
 it('lets a process its own file took past its memory limit go only once its tries add to what it held, while the machine has room for that', () => {
   const project = fixture('ballast')
   const report = reportPath('ballast')
-  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
+  const cli = tool(['--root', project, '--strict', '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   expect(result.counts).toMatchObject({ Killed: 13, Survived: 5, Pending: 0 })
@@ -344,7 +346,7 @@ it('lets a process its own file took past its memory limit go only once its trie
   expect(tries().map((record) => record.stop), shown()).toEqual(['memory', 'done'])
   // With a ceiling on what the run's processes hold together, no room is known
   // to be left for what tries add, and each process goes once it holds more.
-  const ceiled = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
+  const ceiled = tool(['--root', project, '--strict', '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
   expect(ceiled.status, ceiled.stdout.slice(-2000)).toBe(0)
   expect(tries().filter((record) => record.stop === 'memory').length, shown()).toBeGreaterThan(1)
 }, 120_000)
@@ -356,7 +358,7 @@ it('lets a process its own file took past its memory limit go only once its trie
 it('gives the next process the rest of a chunk a process let go for its memory had not tried', () => {
   const project = fixture('relay')
   const report = reportPath('relay')
-  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
+  const cli = tool(['--root', project, '--strict', '--max-workers', '1', '--recycle-heap-mb', '64', '--memory-mb', '100000', '--report', report], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   expect(result.counts).toMatchObject({ Killed: 2, Survived: 12, Pending: 0 })
@@ -377,7 +379,7 @@ it('gives the next process the rest of a chunk a process let go for its memory h
 it('lets a process that ran its file up to its first try go on trying while it holds what that left it', () => {
   const project = fixture('replay')
   const report = reportPath('replay')
-  const cli = tool(['--root', project, '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
+  const cli = tool(['--root', project, '--strict', '--max-workers', '1', '--recycle-heap-mb', '64', '--report', report], { timeout: 110_000 })
   expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
   const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
   expect(result.counts).toMatchObject({ Killed: 4, Survived: 32, Pending: 0 })
@@ -415,7 +417,7 @@ describe('a test file that fails outside its tests with no mutant on', () => {
 describe('a test that, tried with its file to itself, does not reach the mutant it is given', () => {
   const weigh = (name: string, options: string[]) => {
     const report = reportPath(name)
-    const cli = tool(['--root', fixture('basic'), '--mutate', 'src/weigh.ts', '--report', report, ...options, 'test/weigh.test.ts'], { timeout: 110_000 })
+    const cli = tool(['--root', fixture('basic'), '--strict', '--mutate', 'src/weigh.ts', '--report', report, ...options, 'test/weigh.test.ts'], { timeout: 110_000 })
     expect(cli.error, 'the run did not end in time').toBeUndefined()
     return { cli, result: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult }
   }
@@ -446,7 +448,7 @@ describe('a test that fails in every run with no mutant on', () => {
     let stdout = ''
     const run = (name: string, env: Record<string, string> = {}): RunResult => {
       const report = reportPath(name)
-      const cli = tool(['--root', fixture('basic'), '--mutate', 'src/postage.ts', '--static', '--report', report, 'test/postage.test.ts', 'test/postage-tracking.test.ts'], {
+      const cli = tool(['--root', fixture('basic'), '--strict', '--mutate', 'src/postage.ts', '--static', '--report', report, 'test/postage.test.ts', 'test/postage-tracking.test.ts'], {
         env: { ...process.env, ...env },
       })
       expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
@@ -550,7 +552,7 @@ describe('a project that has Vitest check types with its tests', () => {
       "import { expect, it } from 'vitest'\nimport { add } from '../src/add'\nit('adds', () => {\n  expect(add(1, 2)).toBe(3)\n})\n",
     )
     const report = reportPath('typed')
-    const cli = tool(['--root', project, '--report', report])
+    const cli = tool(['--root', project, '--strict', '--report', report])
     expect(cli.status, cli.stderr).toBe(0)
     expect(cli.stdout).toContain('check types along with its tests')
     const typed = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
@@ -571,7 +573,7 @@ describe("a file the project's own plugins compile from its source and not once 
     fs.mkdirSync(path.join(project, 'node_modules'))
     fs.symlinkSync(path.join(root, 'node_modules', version), path.join(project, 'node_modules/vitest'), 'junction')
     const report = reportPath(`compiled-${version}`)
-    const cli = tool(['--root', project, '--mutate', 'src/{box,double}.js', '--report', report])
+    const cli = tool(['--root', project, '--strict', '--mutate', 'src/{box,double}.js', '--report', report])
     expect(cli.status, cli.stdout + cli.stderr).toBe(0)
     const result = JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult
     const reason = "the project's plugins do not compile its instrumented code as they compile its source (only its source imports /src/memoize.js), so its tests would not run the code the suite runs"

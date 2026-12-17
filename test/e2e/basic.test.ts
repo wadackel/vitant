@@ -150,23 +150,13 @@ describe('running the fixture project', () => {
   // Hosted CI machines have three or four cores; what holds a worker while it waits for another shows there.
   it('gives every mutant the same verdict with two workers, and gives up on no file', () => {
     const report = reportPath('two-workers')
-    const cli = tool(['--root', fixture('basic'), '--max-workers', '2', '--report', report])
+    const cli = tool(['--root', fixture('basic'), '--strict', '--max-workers', '2', '--report', report])
     expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
     const few: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
     expect(few.abandonedFiles).toEqual([])
     const verdicts = (run: RunResult) =>
       run.mutants.map((m) => `${m.file}:${m.location.start.line}:${m.location.start.column} ${m.replacement} ${m.status}`)
     expect(verdicts(few)).toEqual(verdicts(result))
-  }, basicRunMs)
-
-  it('gives every mutant the same verdict with the runs that confirm a failure one at a time on the machine', () => {
-    const report = reportPath('strict')
-    const cli = tool(['--root', fixture('basic'), '--strict', '--report', report])
-    expect(cli.status, cli.stderr).toBe(0)
-    const strict: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
-    const verdicts = (run: RunResult) =>
-      run.mutants.map((m) => `${m.file}:${m.location.start.line}:${m.location.start.column} ${m.replacement} ${m.status}`)
-    expect(verdicts(strict)).toEqual(verdicts(result))
   }, basicRunMs)
 
   // Without this a build that quietly fell back to starting workers would pass every other test.
@@ -510,7 +500,7 @@ describe('running the fixture project', () => {
   // and later a worker may take the second test's own mutants after them. A
   // run of the first round alone, with every test cheap, always meets it.
   it('ends a test that what an earlier try left makes endless with no mutant on', () => {
-    expect(nestRun('nest', [])).toEqual(nestVerdicts)
+    expect(nestRun('nest', ['--strict'])).toEqual(nestVerdicts)
     const records = path.join(fixture('nest'), 'node_modules/.vitant/session/results')
     const read = () => fs.readdirSync(records).flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n')).filter(Boolean)
       .map((line) => JSON.parse(line) as { type: string; name?: string; id?: string; mutant?: number; cold?: boolean; survived?: number[]; pid: number })
@@ -529,12 +519,14 @@ describe('running the fixture project', () => {
   // `--no-clone` takes the path of a platform without the addon: each run of
   // the whole file is made in a worker started for it, which a stop ends.
   it('gives the mutants that an earlier try makes endless the same verdicts without copies of a worker', () => {
-    expect(nestRun('nest-no-clone', ['--no-clone'])).toEqual(nestVerdicts)
+    expect(nestRun('nest-no-clone', ['--strict', '--no-clone'])).toEqual(nestVerdicts)
   }, basicRunMs)
 
-  it('gives the mutants that an earlier try makes endless the same verdicts with two workers and with every confirming run alone', () => {
-    expect(nestRun('nest-two-workers', ['--max-workers', '2'])).toEqual(nestVerdicts)
-    expect(nestRun('nest-strict', ['--strict'])).toEqual(nestVerdicts)
+  it('gives the mutants that an earlier try makes endless the same verdicts with two workers, and detects the same ones by default', () => {
+    expect(nestRun('nest-two-workers', ['--strict', '--max-workers', '2'])).toEqual(nestVerdicts)
+    // A led mutant counts as detected, as Killed and Timeout do.
+    const detected = (verdicts: string[]) => verdicts.map((verdict) => verdict.replace(/ (Killed|Timeout|Led)$/, ' detected'))
+    expect(detected(nestRun('nest-default', []))).toEqual(detected(nestVerdicts))
   }, basicRunMs)
 
   it('does not go by what a test reached in a worker a mutant had left its mark on', () => {

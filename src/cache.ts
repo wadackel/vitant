@@ -1,7 +1,7 @@
 // Reuse of an earlier run's results. A test file's results carry over only if
 // nothing it loaded has changed: every module it imported, its snapshot file,
 // and everything that shapes the run as a whole (the cache's format, the
-// Vitest version, lock files, config, limits). What a test reads from disk in other ways is
+// Vitest version, lock files, config, limits, `--strict`). What a test reads from disk in other ways is
 // not tracked, which is why this is opt-in.
 
 import crypto from 'node:crypto'
@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseSync } from 'oxc-parser'
 import type { Generated } from './mutate/generate.ts'
+import type { RunMode } from './run.ts'
 import { relative } from './session.ts'
 
 /**
@@ -140,8 +141,12 @@ export function hashContent(file: string, bytes: Buffer | string): string {
   return crypto.createHash('sha1').update(content).digest('hex')
 }
 
-/** Everything outside the test files' own imports that a verdict depends on. */
-export function fingerprint(root: string, vitestVersion: string, limits: unknown, config?: string): string {
+/**
+ * Everything outside the test files' own imports that a verdict depends on.
+ * The mode among it: a run without `--strict` keeps what a lead or a run
+ * beside other files' runs settled, which `--strict` does not take.
+ */
+export function fingerprint({ root, vitestVersion, limits, mode, config }: { root: string; vitestVersion: string; limits: unknown; mode: RunMode; config?: string }): string {
   const named = config ? [`config ${relative(root, config)}:${hashFile(config)}`] : []
   const shared = fs
     .readdirSync(root)
@@ -151,7 +156,7 @@ export function fingerprint(root: string, vitestVersion: string, limits: unknown
     )
     .sort()
     .map((name) => `${name}:${hashFile(path.join(root, name))}`)
-  return JSON.stringify([FORMAT, process.versions.node.split('.')[0], process.platform, process.arch, vitestVersion, limits, [...named, ...shared]])
+  return JSON.stringify([FORMAT, process.versions.node.split('.')[0], process.platform, process.arch, vitestVersion, limits, mode, [...named, ...shared]])
 }
 
 /**

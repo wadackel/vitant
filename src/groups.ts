@@ -1,4 +1,4 @@
-// Tries that turn several mutants on at once, with `--fast`: what may go
+// Tries that turn several mutants on at once, without `--strict`: what may go
 // together, the order that lets it, and what a worker leaves word of while a
 // group is on. Shared by the main process and the runner, which must not
 // import Vitest.
@@ -7,7 +7,7 @@
 export const GROUPED = -3
 
 /**
- * How many mutants a try may have on at once with `--fast`. Counted over the
+ * How many mutants a try may have on at once without `--strict`. Counted over the
  * benchmark scopes' records, eight would save 7% more processor time than
  * four, and in the tests of 100 ms or more, which take most of it, a group of
  * four that passed had run 2.6 to 2.8 of its members: more of them would add

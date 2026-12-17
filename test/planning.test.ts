@@ -172,8 +172,8 @@ describe('a file whose copies of one kind end by a signal', () => {
   const lostCopies = (count: number, lost = 'signal 11 after 120 beats', by = 'copied before load') =>
     Array.from({ length: count }, (_, i) => ({ type: 'plain', file: loading, mutant: i + 1, by, lost, at: 4 }) as SessionRecord)
   const job = (more: SessionRecord[]) => next([...records, ...more], 1).plan.whole[loading]?.find((planned) => planned.mutant === 0)
-  beforeEach(() => planLeads({ led: false, fast: false, cloning: true }))
-  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+  beforeEach(() => planLeads({ leads: false, cloning: true }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
 
   it('has its runs made in started workers where that kind would make them, once as many as the limit have', () => {
     expect(job(lostCopies(COPIES_LOST_FOR_GOOD - 1))).toMatchObject({ early: true, loading: false, plain: false })
@@ -416,7 +416,7 @@ describe('a file copies of which waited for another process', () => {
   })
 })
 
-describe('with --fast, a mutant a worker was stopped on while a test tried it', () => {
+describe('without --strict, a mutant a worker was stopped on while a test tried it', () => {
   // As in h3's `cookies.test.ts`: one test looped with the mutant next to
   // other runs of its file, and a worker trying it in another test, one still
   // to say what it reaches, was stopped. Held back for the first test to try
@@ -514,7 +514,7 @@ describe('with a limit on the files a mutant is run against, the files beyond it
   })
 })
 
-describe('with --fast, a lead a test gave with its file to itself', () => {
+describe('without --strict, a lead a test gave with its file to itself', () => {
   // As solid's "swap backward edge" with `reactive` mutant 995: the test
   // failed with the mutant in a worker that had tried others before it, and
   // passed again without it, with no other run of its file under way. With
@@ -539,8 +539,8 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     const status = inspect([...records, ...more])
     return { status, plan: planRound(status, new Uint8Array([MUTANT_KILLED]), [file], new Map(), [0], [0]).plan }
   }
-  beforeEach(() => planLeads({ led: false, fast: true, cloning: true }))
-  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+  beforeEach(() => planLeads({ leads: true, cloning: true }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
 
   it('waits for its trial before it counts, with no run of the file meanwhile', () => {
     const { status, plan } = next([])
@@ -603,7 +603,7 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
 
   it('counts once the test fails with the mutant in that copy and passes without it in another', () => {
     const { status, plan } = next(trial('failed'))
-    expect(status.led.get(0)).toEqual({ tests: new Set(['edge']), sole: true })
+    expect(status.led.get(0)).toEqual(new Set(['edge']))
     expect(status.awaiting.has(0)).toBe(false)
     expect(plan.whole[file]).toBeUndefined()
     const state = new Uint8Array([MUTANT_KILLED])
@@ -628,12 +628,12 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
     const status = inspect(records2)
     expect(status.refuted.has('edge')).toBe(false)
     expect([...status.awaiting.get(1)!]).toEqual(['edge'])
-    // Without the option a copy's pass changes nothing: the file's pass refutes the test.
-    planLeads({ led: true, fast: false, cloning: true })
+    // With `--strict` a copy's pass changes nothing: the file's pass refutes the test.
+    planLeads({ leads: false, cloning: true })
     expect(inspect(records2).refuted.has('edge')).toBe(true)
   })
 
-  it('goes to a run of its file, as without the option, where its test fails in a copy with no mutant on', () => {
+  it('goes to a run of its file, as with --strict, where its test fails in a copy with no mutant on', () => {
     const { status, plan } = next(trial('failed', 'failed'))
     expect(status.led.has(0)).toBe(false)
     expect(status.awaiting.has(0)).toBe(false)
@@ -641,18 +641,11 @@ describe('with --fast, a lead a test gave with its file to itself', () => {
   })
 
   it('goes to a run of its file where no copy can be made', () => {
-    planLeads({ led: false, fast: true, cloning: false })
+    planLeads({ leads: true, cloning: false })
     const { status, plan } = next([])
     expect(status.led.has(0)).toBe(false)
     expect(status.awaiting.has(0)).toBe(false)
     expect(plan.whole[file].map((job) => [job.mutant, job.trial, job.witnesses])).toEqual([[0, undefined, ['edge']]])
-  })
-
-  it('counts at once with --led alone', () => {
-    planLeads({ led: true, fast: false, cloning: true })
-    const { status } = next([])
-    expect(status.led.has(0)).toBe(true)
-    expect(status.awaiting.has(0)).toBe(false)
   })
 })
 
@@ -693,18 +686,18 @@ describe('a file whose first pass stopped part-way', () => {
   // went through the tests before its own reached that memory at that test.
   const file = '/project/heavy.test.ts'
   const records: SessionRecord[] = [probe(file, 'early'), probe(file, 'late', { stop: 'memory' })]
-  const planned = (fast: boolean) => {
-    planLeads({ led: false, fast, cloning: true })
+  const planned = (leads: boolean) => {
+    planLeads({ leads, cloning: true })
     try {
       return planRound(inspect(records), new Uint8Array([0]), [file], new Map(), [0], [0]).plan
     } finally {
-      planLeads({ led: false, fast: false, cloning: false })
+      planLeads({ leads: false, cloning: false })
     }
   }
 
   it('has the tests left without that run probed, in order, by one process of the file, and its tries made by others that go through no test they do not drive', () => {
-    for (const fast of [false, true]) {
-      const plan = planned(fast)
+    for (const leads of [false, true]) {
+      const plan = planned(leads)
       expect(plan.probe[file]).toEqual(['early', 'late'])
       expect(plan.measure).toEqual([file])
       expect(Object.keys(plan.tests)).toContain('early')
@@ -741,8 +734,8 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
     const state = new Uint8Array([taken && status.led.has(0) ? 1 : 0, 1, 1])
     return { status, plan: planRound(status, state, [wide, once], new Map(), [0, 1, 2], [0, 0, 0]).plan }
   }
-  beforeEach(() => planLeads({ led: false, fast: true, cloning: true, confirm: 1 }))
-  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+  beforeEach(() => planLeads({ leads: true, cloning: true, confirm: 1 }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
 
   it('gives that test its one run with the mutant in a copy, with the file to itself, after a copy with no mutant', () => {
     const { plan } = next([])
@@ -753,7 +746,7 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
 
   it('counts a failure there as a lead the test gave with its file to itself', () => {
     const { status, plan } = next(trial('failed'))
-    expect(status.led.get(0)).toEqual({ tests: new Set(['once']), sole: true })
+    expect(status.led.get(0)).toEqual(new Set(['once']))
     expect(plan.whole[once]).toBeUndefined()
   })
 
@@ -775,8 +768,8 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
     expect(plan.whole[once]).toBeUndefined()
   })
 
-  it('sends the file to a run with the mutant once the test fails there, without --fast', () => {
-    planLeads({ led: false, fast: false, cloning: true, confirm: 1 })
+  it('sends the file to a run with the mutant once the test fails there, where no lead is taken at its word', () => {
+    planLeads({ leads: false, cloning: true, confirm: 1 })
     expect(next([]).plan.whole[once].map((job) => [job.mutant, job.trial])).toEqual([[-1, 'once'], [0, 'once']])
     const { status, plan } = next(trial('failed'), false)
     expect([...status.suspects.get(0)!]).toEqual([once])
@@ -784,7 +777,7 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
   })
 
   it('is not asked of the test without a limit, where the file is run whole', () => {
-    planLeads({ led: false, fast: false, cloning: true })
+    planLeads({ leads: false, cloning: true })
     const { plan } = next([])
     expect(plan.whole[once].map((job) => [job.mutant, job.trial])).toEqual([[0, undefined]])
   })
@@ -812,7 +805,7 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
   }
   const tried = (plan: ReturnType<typeof next>) => Object.entries(plan.tests).filter(([, entry]) => entry.mutants?.includes(0)).map(([id]) => id)
   const runs = (plan: ReturnType<typeof next>) => Object.entries(plan.whole).flatMap(([name, jobs]) => jobs.filter((job) => job.mutant === 0).map(() => name))
-  afterEach(() => planLeads({ led: false, fast: false, cloning: false }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
 
   it('is not tried by those tests, and is run against the nearest such file alone first', () => {
     const plan = next()
@@ -847,13 +840,8 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
     expect(runs(plan)).toEqual([])
   })
 
-  it('is tried as before with --led alone, where a failed try ends the search', () => {
-    planLeads({ led: true, fast: false, cloning: true })
-    expect(tried(next()).sort()).toEqual([far, near])
-  })
-
   it('is not tried, with a limit, in any of three files known only by their sites to load it', () => {
-    planLeads({ led: false, fast: true, cloning: true, confirm: 1 })
+    planLeads({ leads: true, cloning: true, confirm: 1 })
     const loaders = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts']
     const status = inspect([
       ...loaders.map((name) => ({ type: 'file', file: name, tests: [name], complete: false, at: 0 }) as SessionRecord),
@@ -865,7 +853,7 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
   })
 
   it('is tried, with a limit, in a file beyond it, and not in the one within it', () => {
-    planLeads({ led: false, fast: true, cloning: true, confirm: 1 })
+    planLeads({ leads: true, cloning: true, confirm: 1 })
     const loaders = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts']
     const status = inspect([
       ...loaders.map((name) => file(name, true)),

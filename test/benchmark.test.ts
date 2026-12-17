@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { runOver, scopeOver, tally } from '../bench/budget.ts'
 import { assertStrykerRestored, prepareStrykerSandbox } from '../bench/sandbox.ts'
 import { type Target, targetEnv, targets, toolWorkers, vitestArgs } from '../bench/targets.ts'
 
@@ -322,7 +323,7 @@ it('checks a second run of the tool against the same truth, and fails where eith
     'test/value.test.ts': "import { expect, it } from 'vitest'\nimport { value } from '../src/value.ts'\nit('is one', () => expect(value).toBe(1))\n",
     'test/sign.test.ts': "import { expect, it } from 'vitest'\nimport { positive } from '../src/sign.ts'\nit('tells', () => expect([positive(1), positive(0)]).toEqual([true, false]))\n",
   })
-  const also = path.join(import.meta.dirname, '../build', `${path.basename(project)}-also.json`)
+  const also = path.join(import.meta.dirname, '../build', `${path.basename(project)}-also-1.json`)
   try {
     const right = makeTruth(project, '--also-tool=--max-workers=1')
     expect(right.status, right.stdout + right.stderr).toBe(0)
@@ -350,6 +351,49 @@ it('checks a second run of the tool against the same truth, and fails where eith
   }
 })
 
+it('counts a lead as detected, and lets a report of the mode a list of known differences names get only those wrong', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'truth-known-'))
+  try {
+    const at = (line: number) => ({ file: 'src/a.ts', location: { start: { line, column: 1 }, end: { line, column: 2 } }, mutator: 'Flip', replacement: 'x' })
+    const entry = (line: number, suite: string) => ({ file: 'src/a.ts', start: [line, 1], end: [line, 2], mutator: 'Flip', replacement: 'x', suite })
+    fs.writeFileSync(path.join(dir, 'truth.json'), JSON.stringify({ command: 'run', mutants: [entry(1, 'fail'), entry(2, 'pass')] }))
+    const listed = { ...entry(2, 'pass'), suite: undefined, reported: 'Led', why: 'a lead from a try the loop guard ended' }
+    fs.writeFileSync(path.join(dir, 'known.json'), JSON.stringify({ mode: 'default', mutants: [listed] }))
+    const check = (mode: string, statuses: string[], known = true) => {
+      fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify({ mode, mutants: statuses.map((status, index) => ({ ...at(index + 1), status })) }))
+      const args = ['check', '--report', path.join(dir, 'report.json'), '--truth', path.join(dir, 'truth.json'), ...(known ? ['--known', path.join(dir, 'known.json')] : [])]
+      return spawnSync(process.execPath, [path.join(import.meta.dirname, '../bench/truth.ts'), ...args], { encoding: 'utf8' })
+    }
+    const right = check('default', ['Led', 'Led'])
+    expect(right.status, right.stdout + right.stderr).toBe(0)
+    expect(right.stdout).toContain('2 mutants checked against the suite: 1 led, 1 known')
+    // Without the list, the lead the suite passes with is wrong.
+    const unlisted = check('default', ['Led', 'Led'], false)
+    expect(unlisted.status).toBe(1)
+    expect(unlisted.stdout).toContain('src/a.ts:2:1 Flip -> x: suite pass, reported Led')
+    // A listed mutant reported right is named, as where no lead can be taken.
+    const turned = check('default', ['Led', 'Survived'])
+    expect(turned.status, turned.stdout).toBe(0)
+    expect(turned.stdout).toContain('not wrong here: src/a.ts:2:1 Flip -> x: listed in')
+    // Wrong with another status than the listed one, it fails.
+    expect(check('default', ['Led', 'Killed']).status).toBe(1)
+    // Any other wrong verdict still fails.
+    expect(check('default', ['Survived', 'Led']).status).toBe(1)
+    // The list holds for its mode alone.
+    const strict = check('strict', ['Killed', 'Killed'])
+    expect(strict.status).toBe(1)
+    expect(strict.stdout).toContain('src/a.ts:2:1 Flip -> x: suite pass, reported Killed')
+    expect(check('strict', ['Killed', 'Survived']).status).toBe(0)
+    // A listed mutant the truth does not hold is a list to update.
+    fs.writeFileSync(path.join(dir, 'known.json'), JSON.stringify({ mode: 'default', mutants: [listed, { ...listed, start: [3, 1], end: [3, 2] }] }))
+    const stale = check('default', ['Led', 'Led'])
+    expect(stale.status).toBe(1)
+    expect(stale.stdout).toContain('src/a.ts:3:1 Flip -> x: listed in')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it("puts the project's node_modules/.bin first on PATH only for a target that asks for it", () => {
   const base = { PATH: ['/usr/bin', '/bin'].join(path.delimiter) }
   const bin = path.join('/p', 'node_modules', '.bin')
@@ -359,4 +403,42 @@ it("puts the project's node_modules/.bin first on PATH only for a target that as
   for (const [name, target] of Object.entries(targets)) {
     if (!target.binOnPath) expect(targetEnv(target, { dir: '/p', base }).PATH, name).toBe(base.PATH)
   }
+})
+
+it('holds the default\'s reports of a whole run to the bounds of AGENTS.md priority 1, each runner apart, and counts no mutant whose entry has a note as wrong', () => {
+  const at = (line: number) => ({ file: 'src/a.ts', location: { start: { line, column: 1 }, end: { line, column: 2 } }, mutator: 'Flip', replacement: 'x' })
+  const entry = (line: number, suite: string, note?: string) => ({ file: 'src/a.ts', start: [line, 1] as [number, number], end: [line, 2] as [number, number], mutator: 'Flip', replacement: 'x', suite, ...(note ? { note } : {}) })
+  const truth = [entry(1, 'pass'), entry(2, 'fail'), entry(3, 'fail'), entry(4, 'pass', 'a race'), entry(5, 'fail')]
+  const counts = tally([{ ...at(1), status: 'Led' }, { ...at(2), status: 'Unconfirmed' }, { ...at(3), status: 'Survived' }, { ...at(4), status: 'Killed' }, { ...at(5), status: 'Static' }], truth)
+  expect(counts).toEqual({ detected: 2, wrongDetected: 1, undetected: 2, wrongUndetected: 2, survived: 1, wrongSurvived: 1 })
+  expect(scopeOver(counts)).toEqual([])
+  expect(scopeOver({ ...counts, wrongDetected: 3 })).toEqual(['3 wrong detections, over 2'])
+  expect(scopeOver({ ...counts, survived: 4, wrongSurvived: 4 })).toEqual(['4 of 4 reported Survived wrong, over 3'])
+  expect(scopeOver({ ...counts, survived: 200, wrongSurvived: 6 })).toEqual([])
+  expect(scopeOver({ ...counts, survived: 200, wrongSurvived: 7 })).toEqual(['7 of 200 reported Survived wrong, over 3%'])
+  expect(runOver({ ...counts, detected: 10_000, undetected: 200, wrongUndetected: 3 })).toEqual([])
+  expect(runOver({ ...counts, detected: 9_999, undetected: 200, wrongUndetected: 4 })).toEqual([
+    '1 wrong of 9999 detections, over 1 in 10,000',
+    '4 wrong of 200 reported undetected, over 1.5%',
+  ])
+
+  // Shares of a scope are held as one; a `-base` tool's report and one of --strict are not held.
+  const scope = (dir: string, mutants: { status: string }[], tool = 'vitant', mode = 'default') => {
+    fs.mkdirSync(path.join(root, 'run', dir), { recursive: true })
+    fs.writeFileSync(path.join(root, 'run', dir, 'summary.json'), JSON.stringify({ target: 't', scope: 's', machine: { platform: 'linux' }, reports: { [tool]: {} } }))
+    fs.writeFileSync(path.join(root, 'run', dir, `${tool}.json`), JSON.stringify({ mode, mutants }))
+  }
+  fs.mkdirSync(path.join(root, 'truth'))
+  fs.writeFileSync(path.join(root, 'truth', 't-s.json'), JSON.stringify({ mutants: [1, 2, 3, 4, 5, 6].map((line) => entry(line, 'pass')) }))
+  scope('bench-t-s-ubuntu-24.04-1-shard-1-of-2-1', [1, 2].map((line) => ({ ...at(line), status: 'Killed' })))
+  scope('bench-t-s-ubuntu-24.04-1-shard-2-of-2-1', [3].map((line) => ({ ...at(line), status: 'Led' })))
+  scope('bench-t-s-macos-15-1-1', [1, 2, 3].map((line) => ({ ...at(line), status: 'Survived' })))
+  scope('bench-t-s-macos-15-1-2', [1, 2, 3, 4].map((line) => ({ ...at(line), status: 'Killed' })), 'vitant-base')
+  const budget = (...args: string[]) => spawnSync(process.execPath, [path.join(import.meta.dirname, '../bench/budget.ts'), path.join(root, 'run'), '--truth', path.join(root, 'truth'), ...args], { encoding: 'utf8' })
+  const held = budget('--enforce')
+  expect(held.status, held.stdout + held.stderr).toBe(1)
+  expect(held.stdout).toContain('**ubuntu-24.04**, 1 report(s): 3 wrong of 3 detections')
+  expect(held.stdout).toContain('- t-s vitant: 3 wrong detections, over 2')
+  expect(held.stdout).toContain('**macos-15**, 1 report(s): 0 wrong of 0 detections, 0 wrong of 3 reported undetected (0.00%), 0 of them reported Survived: within the bounds')
+  expect(budget().status).toBe(0)
 })

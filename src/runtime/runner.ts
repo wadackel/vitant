@@ -4368,7 +4368,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           run.unverified.push(run.mutant)
           // A failure after a try that ran here is the test's second run, which
           // fails whatever is on: named as a lead, it had a run of the file made
-          // for that mutant under `--fast`, 344 of them in a run of freelens.
+          // for that mutant without `--strict`, 344 of them in a run of freelens.
           if (run.attempts === 2) run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
           run.attempt = 'mutant'

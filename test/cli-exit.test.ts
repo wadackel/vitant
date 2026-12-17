@@ -24,3 +24,9 @@ it('exits only once what it wrote to a full pipe has gone out', async () => {
   expect(out.length).toBeGreaterThan(256 * 1024)
   expect(out.trimEnd().split('\n').at(-1)).toMatch(/^\d+\.\d+\.\d+/)
 }, 30_000)
+
+it('refuses --confirm with --strict, naming which to leave out', () => {
+  const run = childProcess.spawnSync(process.execPath, [cli, '--strict', '--confirm', '2'], { encoding: 'utf8' })
+  expect(run.status).toBe(2)
+  expect(run.stderr).toContain('leave out --confirm, or --strict to keep the limit')
+})
