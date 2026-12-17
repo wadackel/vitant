@@ -411,6 +411,8 @@ interface StallRecord {
   mutant: number
   /** The test's first try in a worker that had skipped the tests before it, or its run with no mutant on after one was: says nothing of the mutant. */
   cold?: boolean
+  /** A run made to see whether the test can run twice, stopped where that counts as its failure: the first (`stumble`) or the one that marks it (`once`), see `limitRepeat` in `src/runtime/runner.ts`. */
+  repeat?: 'stumble' | 'once'
   /** In a run of a whole file, which the main process writes the run's own record for. */
   whole?: boolean
   /** What ran out: time on the processor, memory, or time by the clock. */
@@ -927,6 +929,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const stalls: { mutant: number; test: string }[] = []
   /** Tests a worker stalled in where that says nothing of the mutant, see `StallRecord.cold`. */
   const cold = new Set<string>()
+  /** Tests whose run to see whether they can run twice was stopped where that is its failure, see `StallRecord.repeat`. */
+  const repeatStops = new Map<string, 'stumble' | 'once'>()
   /** Mutants a try may not have on beside others, see `RoundPlan.solo`. */
   const solo = new Set<number>()
   /** Per test file, how long its whole-file runs have taken and how many there were. */
@@ -1067,6 +1071,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.type === 'ungroup') for (const mutant of record.mutants) solo.add(mutant)
     // A stop with several mutants on names none of them.
     if (record.type === 'stall' && record.id !== '' && !record.whole) {
+      if (record.repeat) repeatStops.set(record.id, record.repeat === 'once' || repeatStops.get(record.id) === 'once' ? 'once' : 'stumble')
       if (record.cold) cold.add(record.id)
       else if (record.mutant >= 0) {
         stalls.push({ mutant: record.mutant, test: record.id })
@@ -1253,6 +1258,11 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   for (const test of cold) {
     const file = tests.get(test)?.file
     if (file) replay.add(file)
+  }
+  for (const [id, stop] of repeatStops) {
+    const test = tests.get(id)
+    if (test && stop === 'once') test.done = true
+    if (test && stop === 'stumble') test.stumbled = true
   }
   const uncopied = new Set<string>()
   for (const [key, verdict] of controls) if (verdict === 'failed') uncopied.add(key.split('\n')[1])

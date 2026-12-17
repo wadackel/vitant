@@ -80,8 +80,8 @@ it('blames no member of a group its process died with, was stopped with or ran o
   expect(kind(grouped.result.mutants[slows].status)).toBe('Killed')
 }, 300_000)
 
-// After one mutant, a failure of the run without it says the test cannot run
-// twice or needs the tests before it. After a group it says nothing: any
+// After one mutant, a failure of the run without it puts the test in doubt,
+// to be run twice with no mutant on. After a group it says nothing: any
 // member may have left the worker broken, as each mutant of `close` leaves
 // `unfit.test.ts`'s count, and that test runs twice as it is. A member tried
 // alone later is read as after one mutant, as without groups, so the check

@@ -310,9 +310,10 @@ export interface PlannedTest {
    */
   doubted?: true
   /**
-   * In doubt, the test failed its first run in a process where the tests
-   * before it ran and no mutant had been on: one more such failure marks it,
-   * as a test whose unmutated run fails is given one more worker.
+   * In doubt, the test failed a run with no mutant on, its first or its
+   * second, in a process where the tests before it ran and no mutant had
+   * been on: one more such failure marks it, as a test whose unmutated run
+   * fails is given one more worker.
    */
   stumbled?: true
 }

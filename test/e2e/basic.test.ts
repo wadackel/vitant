@@ -575,11 +575,21 @@ describe('running the fixture project', () => {
       'test/banner.test.ts > prints the banner once',
       'test/sequence.test.ts > starts at one',
       'test/stamp.once.test.ts > stamps a single count once',
+      'test/tickets.test.ts > hands out every ticket',
       'test/words.test.ts > reads the first word from the start of the file',
     ])
     // Re-running the test in place fails with or without the mutant; a worker
     // running the file once shows the mutant breaks it.
     expect(statusOf('src/sequence.ts', 5, 'next -= 1')).toBe('Killed')
+  })
+
+  // A process in which no mutant has been on stops the second of its runs with
+  // none, which waits for good, as it would a run without the mutant after a try.
+  it('stops a test\'s second run with no mutant on that does not end, and judges what it reaches', () => {
+    expect(statusOf('src/tickets.ts', 4, '{}')).toBe('Killed')
+    expect(statusOf('src/tickets.ts', 5, 'left !== 0')).toBe('Timeout')
+    expect(statusOf('src/tickets.ts', 5, 'false')).toBe('Survived')
+    expect(statusOf('src/tickets.ts', 6, 'left++')).toBe('Killed')
   })
 
   // The file is replayed, and its last test cannot run twice in one process.
