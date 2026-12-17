@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
-import { COPIES_LOST_FOR_GOOD } from '../src/session.ts'
+import { againInRound, againJob, besideLeft, beyondLimit, drawSamples, escalate, headway, inspect, newWidening, planLeads, planRound, runsInLine, type SessionRecord, stalledRound } from '../src/run.ts'
+import { COPIES_LOST_FOR_GOOD, MUTANT_PENDING, MUTANT_TIMEOUT } from '../src/session.ts'
 
 const loading = '/project/loading.test.ts'
 const others = Array.from({ length: 6 }, (_, i) => `/project/other-${i}.test.ts`)
@@ -312,6 +312,46 @@ describe('runs of a file that failed in a different test each time', () => {
     const third = { type: 'whole', file, mutant: 0, verdict: 'failed', test: t3, tests: [t3], alone: true, quiet: true, by: 'started', at: 7 } as SessionRecord
     expect(inspect([...records, third]).scattered.has(0)).toBe(true)
     expect(plan([third]).whole[file]).toBeUndefined()
+  })
+
+  describe('get the third in the round of the one made alone', () => {
+    const before = records.slice(0, -1)
+    const alone = (verdict: string, test?: string) =>
+      ({ type: 'whole', file, mutant: 0, verdict, ...(test ? { test, tests: [test] } : {}), alone: true, quiet: true, by: 'started', at: 6 }) as SessionRecord
+    const made = [{ mutant: 0, file, quiet: true, had: 1 }]
+    const again = (more: SessionRecord[], state = MUTANT_PENDING, calmFailed: string[] = []) =>
+      againInRound(inspect([...before, ...more]), new Uint8Array([state]), made, new Set(calmFailed))
+
+    it('where it failed in a test the first did not', () => {
+      expect(again([alone('failed', t2)])).toEqual([{ mutant: 0, file }])
+    })
+
+    it('not where it failed in the same test, passed, or has said nothing yet', () => {
+      expect(again([alone('failed', t1)])).toEqual([])
+      expect(again([alone('passed')])).toEqual([])
+      expect(again([])).toEqual([])
+    })
+
+    it('not where a control of the file failed in the round, or the mutant is settled', () => {
+      expect(again([alone('failed', t2)], MUTANT_PENDING, [file])).toEqual([])
+      expect(again([alone('failed', t2)], MUTANT_TIMEOUT)).toEqual([])
+    })
+
+    it('not where another file is to run the mutant alone, which the round after would choose between', () => {
+      const other = '/project/other.test.ts'
+      const elsewhere: SessionRecord[] = [
+        { type: 'file', file: other, tests: ['o1'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+        probe(other, 'o1'),
+        { type: 'whole', file: other, mutant: 0, verdict: 'failed', test: 'o1', tests: ['o1'], by: 'copied before a test', at: 5 } as SessionRecord,
+      ]
+      expect(again([...elsewhere, alone('failed', t2)])).toEqual([])
+    })
+
+    it('as the round after plans it', () => {
+      const parent = planRound(inspect(before), new Uint8Array([0]), [file], new Map(), [0], [0]).plan.whole[file]!.find((job) => job.mutant === 0)!
+      const next = plan().whole[file]!.find((job) => job.mutant === 0)!
+      expect(againJob(parent, inspect(records), file, next.id)).toEqual(next)
+    })
   })
 })
 
