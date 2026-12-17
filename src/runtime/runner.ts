@@ -233,6 +233,8 @@ interface TestRun {
   suspected: number[]
   /** Mutants whose code never ran in a worker that skipped the tests before this one. */
   unreached: number[]
+  /** Mutants the test came to after another test of the round had failed or looped with them, and so did not try. */
+  passedOver: number[]
   /**
    * Mutants this test could not judge in place: it failed under them without
    * being able to confirm it, see `nonRepeatable`, or it passed without ever
@@ -1816,6 +1818,7 @@ function newRun(mode: TestRun['mode']): TestRun {
     cleanup: [],
     suspected: [],
     unreached: [],
+    passedOver: [],
     unverified: [],
     nonRepeatable: false,
     needsReplay: false,
@@ -3593,7 +3596,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // keep its worker for as long as they take.
       if (!plan && this.trialMs + preciseNow() - run.startedAt - run.baselineMs > TRIAL_BUDGET_MS) return []
       const testId = this.active!.test.id
-      const open = (mutant: number) => readState(mutant) === MUTANT_PENDING && !fs.existsSync(taintedMark(testId, mutant))
+      const released = run.planned?.released
+      const open = (mutant: number) => {
+        if (readState(mutant) !== MUTANT_PENDING && released?.includes(mutant) !== true) {
+          run.passedOver.push(mutant)
+          return false
+        }
+        return !fs.existsSync(taintedMark(testId, mutant))
+      }
       while (run.alone.length > 0) {
         const mutant = run.alone.shift()!
         if (open(mutant)) return [mutant]
@@ -4474,6 +4484,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         survived: run.survived,
         suspected: run.suspected,
         unreached: run.unreached,
+        ...(run.passedOver.length > 0 ? { passedOver: [...new Set(run.passedOver)] } : {}),
         unverified: run.unverified,
         ...(run.groups > 0 ? { groups: run.groups, groupsPassed: run.groupsPassed, membersPassed: run.membersPassed } : {}),
       })

@@ -41,6 +41,11 @@ describe('by default', () => {
     expect(result.mutants[stamped.id].status).toBe('Killed')
     expect(stamped.status).toBe('Led')
     expect(stamped.led).toEqual({ tests: ['test/stamp.once.test.ts > stamps a single count once'] })
+    // Two tests fail with it, and only the one in the farther file in a run of its file: led by that one, whichever came to it first.
+    const kept = run.mutants.find((m) => m.file === 'src/tokens.ts' && m.location.start.line === 6 && m.mutator === 'ArrayDeclaration')!
+    expect(result.mutants[kept.id].status).toBe('Killed')
+    expect(kept.status).toBe('Led')
+    expect(kept.led).toEqual({ tests: ['test/tokens.copy.test.ts > hands every caller a copy of its own'] })
     expect(cli.stdout).toMatch(/\d+ mutant\(s\) failed a test with its file to itself and again in a copy that had tried nothing/)
   })
 
@@ -91,6 +96,46 @@ describe('by default', () => {
       expect(warmup.some((record) => record.type === 'apart' && record.test === trials[0].id && record.verdict === 'passed')).toBe(true)
     }
   })
+})
+
+describe('with a mutant one test fails with only where it has run before in the process, and another in every run', () => {
+  const spurious = 'splits a text into words'
+  const genuine = 'hands every caller a copy of its own'
+  const kept = (run: RunResult) => run.mutants.find((m) => m.file === 'src/tokens.ts' && m.location.start.line === 6 && m.mutator === 'ArrayDeclaration')!
+  // Which of the two comes to the mutant first is a matter of timing: each run holds one back.
+  const holdBack = (late: 'wide' | 'copy') => {
+    const project = path.join(owner.directory, `tokens-${late}-late`)
+    for (const file of ['package.json', 'vitest.config.ts', 'src/tokens.ts', 'test/tokens.wide.test.ts', 'test/tokens.copy.test.ts']) {
+      fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true })
+      fs.copyFileSync(path.join(fixture('basic'), file), path.join(project, file))
+    }
+    const held = path.join(project, `test/tokens.${late}.test.ts`)
+    fs.writeFileSync(held, `import { beforeAll } from 'vitest'\nbeforeAll(() => new Promise((resolve) => setTimeout(resolve, 3000)))\n${fs.readFileSync(held, 'utf8')}`)
+    const report = reportPath(`tokens-${late}-late`)
+    const cli = tool(['--root', project, '--report', report])
+    expect(cli.status, cli.stderr).toBe(0)
+    const records = path.join(project, 'node_modules/.vitant/session/results')
+    const probes = fs.readdirSync(records)
+      .flatMap((name) => fs.readFileSync(path.join(records, name), 'utf8').split('\n'))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; mode?: string; name?: string; at: number; killed?: number[]; passedOver?: number[] })
+      .filter((record) => record.type === 'test' && record.mode === 'probe')
+      .sort((a, b) => a.at - b.at)
+    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, probe: (name: string) => probes.find((record) => record.name === name)! }
+  }
+
+  it.skipIf(!addonTarget())('is led by the test that detects it whichever of them comes to it first, as the suite detects it', () => {
+    expect(result.mutants[kept(result).id].status).toBe('Killed')
+    for (const [late, first, second] of [['copy', spurious, genuine], ['wide', genuine, spurious]] as const) {
+      const { run, probe } = holdBack(late)
+      const mutant = kept(run)
+      expect(probe(first).killed).toContain(mutant.id)
+      expect(probe(second).killed).not.toContain(mutant.id)
+      expect(`${late} late: ${mutant.status}`).toBe(`${late} late: Led`)
+      expect(mutant.led).toEqual({ tests: [`test/tokens.copy.test.ts > ${genuine}`] })
+      expect(probe(second).passedOver).toContain(mutant.id)
+    }
+  }, 240_000)
 })
 
 describe('in shares', () => {

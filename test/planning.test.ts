@@ -863,3 +863,47 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
     expect(tried(plan).sort()).toEqual(loaders.slice(1))
   })
 })
+
+describe('with a limit on the files a mutant is run against, a mutant a test passed over for another test failing with it, where that failure came to nothing', () => {
+  // As hono's mutant 518 in `router`: the test that fails with it only after
+  // its own earlier runs came to it first, its trial and its file passed, and
+  // the test of a farther file that detects it had passed it over.
+  // `fixtures/basic/test/tokens.*.test.ts` keep it.
+  const wide = '/project/tokens.wide.test.ts'
+  const copy = '/project/tokens.copy.test.ts'
+  const records = (over: boolean): SessionRecord[] => [
+    { type: 'file', file: wide, tests: ['wide'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    { type: 'file', file: copy, tests: ['copy'], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(wide, 'wide', { sites: [0, 1, 2], covered: [0], killed: [0], attempts: 1, at: 1 }),
+    probe(copy, 'copy', { sites: [0], covered: [0], at: 1, ...(over ? { passedOver: [0] } : {}) }),
+    { type: 'apart', file: wide, test: 'wide', verdict: 'passed', at: 2 } as SessionRecord,
+    probe(wide, 'wide', { mode: 'planned', baseline: 'skip', copied: true, sole: true, attempts: 1, survived: [0], at: 3 }),
+    { type: 'whole', file: wide, mutant: 0, verdict: 'passed', by: 'copied after load', at: 4 } as SessionRecord,
+  ]
+  const plan = (more: SessionRecord[] = [], over = true) =>
+    planRound(inspect([...records(over), ...more]), new Uint8Array([0]), [wide, copy], new Map(), [0], [0]).plan
+  beforeEach(() => planLeads({ leads: true, cloning: true, confirm: 1 }))
+  afterEach(() => planLeads({ leads: false, cloning: false }))
+
+  it('gives the test that passed it over its try, whatever another test finds with it in the round', () => {
+    expect(plan().tests.copy).toMatchObject({ mutants: [0], released: [0] })
+    expect(plan().tests.wide).toBeUndefined()
+  })
+
+  it('gives it no other test, which had not come to it for that failure', () => {
+    expect(plan([], false).tests.copy).toBeUndefined()
+  })
+
+  it('gives it the test once', () => {
+    expect(plan([probe(copy, 'copy', { mode: 'planned', sole: true, survived: [0], attempts: 1, at: 5 })]).tests.copy).toBeUndefined()
+  })
+
+  it('gives it no test where its file has been run with the mutant', () => {
+    expect(plan([{ type: 'whole', file: copy, mutant: 0, verdict: 'passed', by: 'copied after load', at: 5 } as SessionRecord]).tests.copy).toBeUndefined()
+  })
+
+  it('gives it no test without a limit, where every file that reaches it is run whole', () => {
+    planLeads({ leads: false, cloning: true })
+    expect(plan().tests.copy).toBeUndefined()
+  })
+})

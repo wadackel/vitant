@@ -368,6 +368,8 @@ interface TestRecord {
   suspected?: number[]
   /** Mutants the test passed with although their code never ran, the tests before it having been skipped. */
   unreached?: number[]
+  /** Mutants the test came to after another test of the round had failed or looped with them, and so did not try. */
+  passedOver?: number[]
   unverified: number[]
 }
 
@@ -822,6 +824,8 @@ interface TestState {
   pristine: boolean
   /** Mutants this test already ran to a verdict. */
   judged: Set<number>
+  /** Mutants the test passed over for another test's failure with them, see `PlannedTest.released`. */
+  passedOver: Set<number>
   /** Mutants the test did not pass under, or never ran them, so it cannot be said to have survived them. */
   unverified: Set<number>
   /** Whether the test still needs an unmutated run to be planned. */
@@ -1116,6 +1120,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         file: record.file,
         name: record.name,
         judged: new Set(),
+        passedOver: new Set(),
         unverified: new Set(),
         retry: false,
         done: false,
@@ -1169,6 +1174,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     }
     if (record.nonRepeatable) test.done = true
     for (const mutant of record.unreached ?? []) test.judged.add(mutant)
+    for (const mutant of record.passedOver ?? []) test.passedOver.add(mutant)
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)
     if (record.mode !== 'probe') continue
@@ -1916,6 +1922,15 @@ function planPhase(
   for (const [mutant, entries] of status.evidence) {
     if (entries.some((entry) => entry.kind === 'lead' && wholeVerdict(status.whole.get(wholeKey(mutant, entry.file))) === 'passed')) spent.add(mutant)
   }
+  // Except to a test that passed it over for such a failure: under a limit its
+  // file may never be run with the mutant. hono's mutant 518 was led where the
+  // test that detects it came first, and unconfirmed where one whose failure
+  // came to nothing did. Without a limit every file that reaches the mutant is
+  // run whole, a try of each of its tests.
+  const released = (id: string, mutant: number) => {
+    const test = status.tests.get(id)!
+    return confirmFiles !== Infinity && spent.has(mutant) && test.passedOver.has(mutant) && !status.whole.has(wholeKey(mutant, test.file))
+  }
   const covering = new Map<number, Set<string>>()
   for (const test of status.tests.values()) {
     // What only the hooks after a test meet no test tried, and the file's run is all there is.
@@ -2044,7 +2059,7 @@ function planPhase(
   const tries = (id: string, mutant: number) =>
     only.has(mutant)
       ? settling && ((only.get(mutant)!.has(id) && !status.triedSole.get(mutant)?.has(id)) || again(id, mutant))
-      : !settling && !spent.has(mutant) && !(takeLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
+      : !settling && (!spent.has(mutant) || released(id, mutant)) && !(takeLeads && retryAlone.has(mutant)) && !loadedBy(status.tests.get(id)!.file, mutant)
   // In a file that runs one process at a time tests do not try mutants
   // one by one: one worker would go through a file that takes seconds once
   // a round for as many rounds as it takes, where a run of the whole file
@@ -2174,7 +2189,16 @@ function planPhase(
     // mutants, and a kill by one comes too late to spare the others.
     const mutants = rotate(group ? interleave(list, (mutant) => group.outerOf[mutant]) : list, id)
     const chunk = chunkSize(coverage!.baselineMs) * (group?.size ?? 1)
-    plan.tests[id] = { mutants, chunk, baselineMs: coverage!.baselineMs, baselineLoops: coverage!.baselineLoops, ...(group === undefined && grouping ? { single: true } : {}) }
+    // Passed over once more, the mutant would go round after round to one more of them.
+    const freed = list.filter((mutant) => released(id, mutant))
+    plan.tests[id] = {
+      mutants,
+      chunk,
+      baselineMs: coverage!.baselineMs,
+      baselineLoops: coverage!.baselineLoops,
+      ...(group === undefined && grouping ? { single: true } : {}),
+      ...(freed.length > 0 ? { released: freed } : {}),
+    }
     addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {
