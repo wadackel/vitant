@@ -189,12 +189,19 @@ interface TestRun {
   /**
    * Whether the test has passed in this worker on a run after its first, or,
    * where the tests before it ran here, passed twice with no mutant on in a
-   * process of the run that ran them too, see `PlannedTest.twice`.
+   * process of the run that ran them too and was clean, see
+   * `PlannedTest.twice`.
    */
   repeated?: boolean
-  /** The test passed twice here with no mutant on, the tests before it run, see `repeat`. */
+  /** The test passed twice here with no mutant on, the tests before it run, in a process that was clean (`soiled`), see `repeat`. */
   twice?: boolean
-  /** The test, in doubt, failed a run with no mutant on here, where the tests before it ran and nothing else had failed or had a mutant on, see `PlannedTest.stumbled`. */
+  /**
+   * What a failure of the run being made to see whether the test can run
+   * twice makes of it, decided as the run starts, see `limitRepeat`; none
+   * where it counts for nothing.
+   */
+  repeatMark?: 'stumble' | 'once'
+  /** The test, in doubt, failed a run with no mutant on here, where the tests before it ran, in a process that was clean (`soiled`), see `PlannedTest.stumbled`. */
   stumbled?: boolean
   /**
    * The test failed its first try here and then the run without the mutant:
@@ -529,10 +536,10 @@ for (;;) {
     // counts fails as the run would have, see limitRepeat.
     const repeat = mutant[1] === 3 || mutant[1] === 4
     const cold = mutant[1] === 2 || repeat
-    let repeated
-    if (repeat) {
-      repeated = mutant[1] === 4 || fs.existsSync(join(workerData.claimsPath, 'stumble.' + id)) ? 'once' : 'stumble'
-      try { fs.closeSync(fs.openSync(join(workerData.claimsPath, repeated + '.' + id), 'wx')) } catch {}
+    // Decided as the run began: a claim made since may be this process's own.
+    const repeated = mutant[1] === 4 ? 'once' : mutant[1] === 3 ? 'stumble' : undefined
+    if (repeated) {
+      try { fs.writeFileSync(join(workerData.claimsPath, repeated + '.' + id), process.pid + ' stopped by ' + (clock ? 'clock' : memory ? 'memory' : 'cpu'), { flag: 'wx' }) } catch {}
     }
     const by = clock ? 'clock' : memory ? 'memory' : 'cpu'
     fs.appendFileSync(workerData.resultsPath, JSON.stringify({ type: 'stall', id, mutant: stalled, cold, ...(repeated ? { repeat: repeated } : {}), whole: mutant[1] === 1, by, at: Date.now(), pid: process.pid }) + String.fromCharCode(10))
@@ -1777,6 +1784,16 @@ function claim(name: string): boolean {
   }
 }
 
+/** Claims as `claim` does, saying in the claim who made it and why, for diagnosis. */
+function claimFor(name: string, why: string): boolean {
+  try {
+    fs.writeFileSync(path.join(paths.claims, name), why, { flag: 'wx' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function claimed(name: string): boolean {
   return fs.existsSync(path.join(paths.claims, name))
 }
@@ -2072,17 +2089,24 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private wholeBodies = 0
     /** When this process took its file on, before loading it. */
     private fileStart = 0
-    /** Whether a test stopped passing unmutated in this worker, which ends the worker. */
+    /** Whether a test stopped passing unmutated in this worker, which ends the worker. Set through `taint`. */
     private tainted = false
     /** Whether a mutant has been on in this worker. */
     private attempted = false
     /**
      * Whether a test failed its unmutated run in this worker, or ran out of
-     * time under the probes and was run again in place, or failed where it
-     * ran only to bring the tests after it to where they would be. The tests
-     * after it start from what that left, as those after a mutant do.
+     * time under the probes and was run again in place. The tests after it
+     * start from what that left, as those after a mutant do.
      */
     private upset = false
+    /**
+     * Why the tests from here on may not meet what the suite's run leaves
+     * them; none while they do. Only a clean process counts a run made to see
+     * whether a test can run twice, see `repeat`. One state set through
+     * `soil`, rather than a flag per condition read wherever this is decided:
+     * a path that forgets one flag counts a run it should not.
+     */
+    private soiled?: string
     /** In a copy made for one test to try a mutant: the test is through, or one before it failed. */
     private trialOver = false
     private trialSaid = false
@@ -3473,20 +3497,44 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     }
 
     /**
+     * Notes that the tests from here on may not meet what the suite's run
+     * leaves them: a mutant was on, a test that passes in the suite failed
+     * here, with a mutant on or not and driven or not, a test ran twice, or a
+     * run of one stopped part-way. The first reason stays, for diagnosis.
+     */
+    private soil(reason: string): void {
+      this.soiled ??= reason
+    }
+
+    /** Ends the worker after the test, see `tainted`; what made it so soils it too. */
+    private taint(reason: string): void {
+      this.tainted = true
+      this.soil(reason)
+    }
+
+    /**
      * Holds a run made to see whether the test can run twice to the limits
      * of the run without the mutant after a try. Its second run can meet
      * what the first used up, a queue it emptied for one, and go on for good
      * where the suite runs the test once; held to nothing, it kept its
-     * process, and the round, from ending. Where its failure counts, in a
-     * process that tried nothing and ran the tests before it, a stop is that
-     * failure, which the watchdog notes as `settle` would; elsewhere a stop
-     * says nothing, as a cold one does, and the file is replayed.
+     * process, and the round, from ending. So is the first, which a process
+     * that tried nothing makes as the suite would: a test can fail to run at
+     * all in a second process, as `postage-quota.test.ts` does, and one that
+     * waited for good there instead would hold the round the same way. A
+     * stop there makes a single failure, which marks nothing alone.
+     *
+     * Where a failure counts, in a clean process that ran the tests before
+     * it, what it makes of the test is decided here, before any other thread
+     * could claim anything for the test, and the watchdog makes the same of
+     * a stop; elsewhere a stop says nothing, as a cold one does, and the
+     * file is replayed.
      */
     private limitRepeat(test: TaskLike, run: TestRun): void {
       heartbeat()
       beatMutant[0] = -1
-      const counts = replays(test.file.filepath) && !this.attempted && !this.upset
-      beatMutant[1] = !counts ? 2 : plan?.tests[test.id]?.stumbled === true || claimed(`stumble.${test.id}`) ? 4 : 3
+      const counts = replays(test.file.filepath) && this.soiled === undefined
+      run.repeatMark = !counts ? undefined : plan?.tests[test.id]?.stumbled === true || claimed(`stumble.${test.id}`) ? 'once' : 'stumble'
+      beatMutant[1] = run.repeatMark === 'once' ? 4 : run.repeatMark === 'stumble' ? 3 : 2
       noteTest(test.id)
       limitStretch(limitMs(run))
       runtime.l = run.baselineLoops * config.loopFactor + config.loopSlack
@@ -3665,6 +3713,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         turn(run.group ? NO_MUTANT : run.mutant, run.group)
         if (run.group) run.groups++
         this.attempted = true
+        this.soil('a mutant was on')
       }
       return result
     }
@@ -3884,8 +3933,12 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       if (!this.whole) {
         const driven = this.active?.test === test
         // A test run only to bring the next to where it would be, failing with
-        // no mutant on, leaves the tests after it what a failed run does.
-        if (!driven && test.result?.state === 'fail') this.upset = true
+        // no mutant on where it passes in the suite, leaves the tests after it
+        // what the suite's run does not. One that fails there too leaves them
+        // what it does: soiled by it, no process would count a run of a test
+        // after it, and one that cannot run twice would hold open for good the
+        // mutants only it reaches.
+        if (!driven && test.result?.state === 'fail' && !plan?.ignore.includes(test.id)) this.soil(`${test.id} failed`)
         // Threads are listed only after a test this process drives: after every test they would cost more than the copies save.
         if (triesCopied) await this.heedStarts(driven)
         // A test Vitest leaves after a failed try is not tried again.
@@ -4271,7 +4324,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private settleGroup(run: TestRun, failed: boolean, error: string | undefined): void {
       const group = run.group!
       if (failed && /^Test timed out in \d+ms/.test(error ?? '') && !runtime.t) {
-        this.tainted = true
+        this.taint('a group ran out of time')
         ungroup(group, 'overran')
         run.group = undefined
         run.mutant = -1
@@ -4312,7 +4365,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       run.group = undefined
       run.mutant = -1
       run.attempt = 'mutant'
-      if (failed || runtime.t) this.tainted = true
+      if (failed || runtime.t) this.taint('a group left the test broken')
       if (!failed) run.repeated = true
       if (this.tainted) ungroup(group, 'unfit')
       else run.alone.push(...group)
@@ -4340,7 +4393,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // rest of the attempt, cleanup hooks and `onAfterRetryTask` included,
       // and what is left to see is the error that replaced the first.
       const cut = vitest.major >= 5 && run.failed === undefined && (test.result?.errors?.length ?? 0) > 0
-      if (cut && run.attempt !== 'baseline') this.tainted = true
+      if (cut && run.attempt !== 'baseline') this.taint('a run was cut short')
       const failed = (run.failed ?? test.result?.state === 'fail') || late || cut
       const error = run.lastError ?? firstError(test)
       run.errorsSeen = undefined
@@ -4358,12 +4411,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         run.unprobed = true
         run.overran = true
         this.upset = true
+        this.soil('ran out of time under the probes')
       } else if (run.attempt === 'baseline') {
         run.baselineMs = preciseNow() - run.startedAt
         run.baselineLoops = runtime.n
         run.baselineState = failed ? 'fail' : 'pass'
         if (failed) {
           this.upset = true
+          this.soil(`${test.id} failed with no mutant on`)
           run.baselineError = error
           // Earlier mutant runs in this worker, or skipped tests, may be what
           // broke the test. A fresh worker replays the tests before it instead.
@@ -4408,39 +4463,42 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         }
         run.attempt = run.sliceEnd > 0 && !run.repeated && !failed && inDoubt(test.id) ? 'repeat' : 'mutant'
       } else if (run.attempt === 'repeat') {
+        const mark = run.repeatMark
+        run.repeatMark = undefined
         if (failed || runtime.t) {
-          this.tainted = true
-          // A failure counts only where no mutant has been on and no test failed
-          // with none: a mutant another test tried can break what the test runs
-          // on, as one does for `fixtures/basic/test/ward.test.ts`. Otherwise the
-          // doubt stays for the next process. A mark has the round's later
-          // processes copy themselves before the test, see `anchor`.
+          this.taint(`${test.id} failed a run to see whether it can run twice`)
+          // A failure counts only in a clean process (`soiled`): a mutant
+          // another test tried can break what the test runs on, as one does
+          // for `fixtures/basic/test/ward.test.ts`. Otherwise the doubt stays
+          // for the next process. A mark has the round's later processes copy
+          // themselves before the test, see `anchor`.
           if (!replayed) run.needsReplay = true
-          else if (!this.attempted && !this.upset) {
-            // One failure keeps the test in doubt for one more such process,
-            // as a test whose run with no mutant on fails is given one more
-            // worker: a first run says nothing of a second, and either can
-            // run out of its time once on a busy machine. A second marks it,
-            // first run or second: `postage-quota.test.ts`, which passes once
-            // a run, fails only its first, and kept in doubt for good it held
-            // its file's mutants open.
-            if (plan?.tests[test.id]?.stumbled === true || claimed(`stumble.${test.id}`)) {
-              run.nonRepeatable = true
-              claim(`once.${test.id}`)
-            } else {
-              run.stumbled = true
-              claim(`stumble.${test.id}`)
-            }
+          // One failure keeps the test in doubt for one more such process,
+          // as a test whose run with no mutant on fails is given one more
+          // worker: a first run says nothing of a second, and either can run
+          // out of its time once on a busy machine. A second marks it, first
+          // run or second: `postage-quota.test.ts`, which passes once a run,
+          // fails only its first, and kept in doubt for good it held its
+          // file's mutants open.
+          else if (mark === 'once') {
+            run.nonRepeatable = true
+            claimFor(`once.${test.id}`, `${process.pid} failed`)
+          } else if (mark === 'stumble') {
+            run.stumbled = true
+            claimFor(`stumble.${test.id}`, `${process.pid} failed`)
           }
           run.attempt = 'mutant'
         } else if (++run.passedClean >= 2) {
           run.repeated = true
           // As a failure counts, and as a pass with a mutant on does not:
           // what another test's mutant left can be what lets it run again.
-          if (replayed && !this.attempted && !this.upset) {
+          if (mark !== undefined) {
             run.twice = true
             claim(`twice.${test.id}`)
           }
+          // The suite runs it once: what the tests after it meet is not what
+          // they meet there, and the next test in doubt would be judged on it.
+          this.soil(`${test.id} ran twice`)
           run.attempt = 'mutant'
         }
       } else if (run.attempt === 'mutant' && run.group) {
@@ -4458,7 +4516,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // which says how the mutant left the worker. One that passes gives
           // a lead whose file's failing run is still made again alone
           // (`overrun`), so it leads to a run of the file as a failed one does.
-          this.tainted = true
+          this.taint('a try ran out of time')
           run.unverified.push(run.mutant)
           run.suspected.push(run.mutant)
           markTainted(test.id, run.mutant)
@@ -4480,7 +4538,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // a mutant that throws halfway can leave module state behind that
         // fails every one of them.
         const broken = failed || runtime.t
-        if (broken) this.tainted = true
+        if (broken) this.taint('a mutant left the test broken')
         this.masked(test, run, failed ? 'broken' : 'lead')
         if (failed && run.repeated) {
           // The test did pass again in this worker before, or twice in a
@@ -4562,7 +4620,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // follow an attempt and without the tests after it in its suite.
       const cut = !run.settled && run.attempts > 0 && run.attempt !== 'baseline' && test.result?.state === 'fail'
       if (cut) {
-        this.tainted = true
+        this.taint('Vitest left the test after a failure')
         this.dropped = true
         if (run.group) ungroup(run.group, 'unfit')
         else if (run.attempt !== 'repeat') run.unverified.push(run.mutant)

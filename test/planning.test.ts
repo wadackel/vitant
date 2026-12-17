@@ -863,3 +863,28 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
     expect(tried(plan).sort()).toEqual(loaders.slice(1))
   })
 })
+
+describe('a run made to see whether a test can run twice, stopped by the watchdog', () => {
+  const file = '/project/gate.test.ts'
+  const doubted: SessionRecord[] = [
+    { type: 'file', file, tests: [file], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(file, file, { doubted: true, attempts: 3, unverified: [0], stop: 'tainted', at: 1 }),
+  ]
+  const stop = (repeat?: 'stumble' | 'once', at = 2): SessionRecord =>
+    ({ type: 'stall', id: file, mutant: -1, cold: true, ...(repeat ? { repeat } : {}), by: 'cpu', at }) as SessionRecord
+  it('marks nothing where the stop counts for nothing, and has the file replayed', () => {
+    const status = inspect([...doubted, stop()])
+    expect([status.tests.get(file)?.stumbled, status.tests.get(file)?.done]).toEqual([false, false])
+    expect(status.replay.has(file)).toBe(true)
+  })
+
+  it('takes a first stop as a stumble', () => {
+    const status = inspect([...doubted, stop('stumble')])
+    expect([status.tests.get(file)?.stumbled, status.tests.get(file)?.done]).toEqual([true, false])
+  })
+
+  it('takes a stop that marks it as one that cannot run twice, whatever order the records come in', () => {
+    const status = inspect([stop('once', 0), ...doubted, stop('stumble', 0)])
+    expect(status.tests.get(file)?.done).toBe(true)
+  })
+})

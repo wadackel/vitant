@@ -294,8 +294,9 @@ export interface PlannedTest {
   single?: boolean
   /**
    * A process that ran the tests before it passed the test twice with no
-   * mutant on, as one does a test in `doubted`: in a process that runs them
-   * too, a failure of the run without a mutant after a try is then that
+   * mutant on, as one does a test in `doubted`, where no mutant had been on
+   * and no test that passes in the suite had failed: in a process that runs
+   * them too, a failure of the run without a mutant after a try is then that
    * mutant's doing. A pass with a mutant on says nothing of this, as the
    * mutant can be what lets the test run again.
    */
@@ -304,16 +305,18 @@ export interface PlannedTest {
    * A try failed and the run without the mutant after it failed too, in a
    * process that ran the tests before it and had not seen it pass twice. A
    * process runs it twice with no mutant on before it tries anything. Only a
-   * failure there, where the tests before it ran and no mutant has been on,
-   * makes it a test that cannot run twice: of the second run, or of the first
-   * once it is `stumbled`.
+   * failure there, where the tests before it ran, no mutant has been on and
+   * no test that passes in the suite has failed or run twice, counts: the
+   * first makes it `stumbled`, and one more, of either run, makes it a test
+   * that cannot run twice.
    */
   doubted?: true
   /**
    * In doubt, the test failed a run with no mutant on, its first or its
-   * second, in a process where the tests before it ran and no mutant had
-   * been on: one more such failure marks it, as a test whose unmutated run
-   * fails is given one more worker.
+   * second, in a process where the tests before it ran, no mutant had been
+   * on and no test that passes in the suite had failed or run twice: one
+   * more such failure marks it, as a test whose unmutated run fails is given
+   * one more worker.
    */
   stumbled?: true
 }

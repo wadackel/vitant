@@ -41,6 +41,8 @@ let warmup: { type: string; site?: number; settles?: boolean; mutant?: number; b
 let inert: { type: string; mutant?: number; verdict?: string; inert?: boolean }[] = []
 /** What that run's workers wrote of `wake.test.ts`. */
 let wake: Said[] = []
+/** The stops the watchdogs of that run's workers wrote. */
+let stalls: { id: string; mutant: number; cold?: boolean; repeat?: string }[] = []
 
 function statusOf(file: string, line: number, replacement: string): string {
   const matches = result.mutants.filter(
@@ -70,6 +72,7 @@ beforeAll(() => {
   warmup = lines.filter((line) => line.includes('test/warmup.test.ts')).map((line) => JSON.parse(line))
   inert = lines.filter((line) => line.includes('test/inert.test.ts')).map((line) => JSON.parse(line))
   wake = lines.filter((line) => line.includes('test/wake.test.ts')).map((line) => JSON.parse(line))
+  stalls = lines.filter((line) => line.includes('"type":"stall"')).map((line) => JSON.parse(line))
 }, basicRunMs)
 
 describe('running the fixture project', () => {
@@ -573,6 +576,7 @@ describe('running the fixture project', () => {
     const elsewhere = result.nonRepeatableTests.filter((name) => !name.startsWith('test/warm.test.ts'))
     expect(elsewhere.sort()).toEqual([
       'test/banner.test.ts > prints the banner once',
+      'test/gate.test.ts > opens the gate with the password',
       'test/sequence.test.ts > starts at one',
       'test/stamp.once.test.ts > stamps a single count once',
       'test/tickets.test.ts > hands out every ticket',
@@ -590,6 +594,18 @@ describe('running the fixture project', () => {
     expect(statusOf('src/tickets.ts', 5, 'left !== 0')).toBe('Timeout')
     expect(statusOf('src/tickets.ts', 5, 'false')).toBe('Survived')
     expect(statusOf('src/tickets.ts', 6, 'left++')).toBe('Killed')
+  })
+
+  // The same where the second run waits in a loop of the test's own, which
+  // only the watchdog ends: what a stop makes of the test is decided as the run
+  // starts, as `settle` would decide a failure.
+  it('has the watchdog stop a test\'s second run with no mutant on that does not end, and mark the test', () => {
+    const gate = new Set(tests.filter((test) => test.file.endsWith('test/gate.test.ts')).map((test) => test.id))
+    expect(gate.size).toBe(1)
+    const marks = stalls.filter((stall) => gate.has(stall.id) && stall.repeat !== undefined).map((stall) => stall.repeat)
+    expect([...new Set(marks)].sort()).toEqual(['once', 'stumble'])
+    expect(statusOf('src/gate.ts', 3, '""')).toBe('Killed')
+    expect(statusOf('src/gate.ts', 2, '{}')).toBe('Killed')
   })
 
   // The file is replayed, and its last test cannot run twice in one process.
