@@ -505,10 +505,13 @@ describe('with a limit on the files a mutant is run against, the files beyond it
   const files = ['/p/a.test.ts', '/p/b.test.ts', '/p/c.test.ts', '/p/d.test.ts', '/p/e.test.ts']
   const mutant = (id: number, more: Partial<Parameters<typeof beyondLimit>[1]> = {}) =>
     ({ id, source: 0, loading: false, ranked: files, within: new Set(files.slice(0, 1)), passedWithin: true, ...more })
-  const failure = (inert = 0) => ({ failed: 1, timedOut: 0, died: 0, inert, passed: 0 })
-  const pass = { failed: 0, timedOut: 0, died: 0, inert: 0, passed: 1 }
-  const runs = (whole: [string, ReturnType<typeof failure>][], led: [number, string[]][] = []) =>
-    ({ whole: new Map(whole), led: new Map(led.map(([mutant, tests]) => [mutant, new Set(tests)])), fileOf: (test: string) => test.split(' > ')[0] })
+  /** What `inspect` settled: the mutants detected, the runs of a mutant and a file that passed, and the tests whose leads were taken. */
+  const runs = (detected: number[], passed: string[] = [], led: [number, string[]][] = []) => ({
+    detected: new Map(detected.map((id) => [id, 1])),
+    whole: new Map(passed.map((key) => [key, { passed: 1 }])),
+    led: new Map(led.map(([id, tests]) => [id, new Set(tests)])),
+    fileOf: (test: string) => test.split(' > ')[0],
+  })
   /** Keys in the order of the ids. */
   const inOrder = Array.from({ length: 2000 }, (_, id) => String(id).padStart(6, '0'))
   const none = new Map<number, number[]>()
@@ -583,16 +586,17 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     expect(drawSamples(twice, new Map([[0, [15]]]))).toEqual([15, 14])
   })
 
-  it('are every file for every mutant of a source once a sampled one failed a file beyond the nearest', () => {
+  it('are every file for every mutant of a source once a sampled one was detected by a file beyond the nearest', () => {
     const state = newWidening(inOrder)
     for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
     expect(drawSamples(state, none)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0, 1]
-    // A failure of a mutant that was not sampled, or one that changed nothing, says nothing of the nearest.
-    escalate(state, runs([['3\n' + files[2], failure()], ['0\n' + files[2], failure(1)], ['0\n' + files[3], pass]]), sourceOf)
+    // A detection of a mutant that was not sampled says nothing of the nearest,
+    // and a failure of one that was, not yet settled, may be a test's that fails by chance.
+    escalate(state, runs([3]), sourceOf)
     expect(state.escalated.size).toBe(0)
     expect(beyondLimit(state, mutant(3))).toEqual([])
-    escalate(state, runs([['0\n' + files[3], failure()]]), sourceOf)
+    escalate(state, runs([0]), sourceOf)
     expect([...state.escalated]).toEqual([[0, 0]])
     expect(beyondLimit(state, mutant(3))).toEqual(files.slice(1))
     expect(beyondLimit(state, mutant(20, { loading: true, passedWithin: false }))).toEqual(files.slice(1))
@@ -606,9 +610,9 @@ describe('with a limit on the files a mutant is run against, the files beyond it
     for (let id = 0; id < 8; id++) beyondLimit(state, mutant(id))
     expect(drawSamples(state, none)).toEqual([0])
     const sourceOf = [0, 0, 0, 0, 0, 0, 0, 0]
-    escalate(state, runs([['0\n' + files[0], pass]], [[0, [`${files[0]} > near`]], [3, [`${files[2]} > far`]]]), sourceOf)
+    escalate(state, runs([], ['0\n' + files[0]], [[0, [`${files[0]} > near`]], [3, [`${files[2]} > far`]]]), sourceOf)
     expect(state.escalated.size).toBe(0)
-    escalate(state, runs([['0\n' + files[0], pass]], [[0, [`${files[0]} > near`, `${files[2]} > far`]]]), sourceOf)
+    escalate(state, runs([], ['0\n' + files[0]], [[0, [`${files[0]} > near`, `${files[2]} > far`]]]), sourceOf)
     expect([...state.escalated]).toEqual([[0, 0]])
   })
 })

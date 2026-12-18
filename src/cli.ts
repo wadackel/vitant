@@ -274,7 +274,7 @@ if (confirm !== Infinity) {
     console.log(
       `--confirm ${confirm}: run against files beyond the nearest all the same: ${few} load-time mutant(s) whose module few test files load, ` +
         `${affinity} load-time mutant(s) against the file the most others of their source file failed in, ${sampled} sampled mutant(s) that passed the nearest, ` +
-        `and ${escalated} in ${sources.length} source file(s) where a sampled one failed a farther file${sources.length > 0 ? ` (${some(sources)})` : ''}`,
+        `and ${escalated} in ${sources.length} source file(s) where a farther file detected a sampled one${sources.length > 0 ? ` (${some(sources)})` : ''}`,
     )
   }
 }
