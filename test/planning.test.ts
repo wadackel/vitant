@@ -974,6 +974,54 @@ describe('a mutant whose code a test file runs as it loads, and its tests reach'
   })
 })
 
+describe('a run made to see whether a test can run twice, stopped by the watchdog', () => {
+  const file = '/project/gate.test.ts'
+  const doubted: SessionRecord[] = [
+    { type: 'file', file, tests: [file], staticSites: [], complete: true, at: 0 } as SessionRecord,
+    probe(file, file, { doubted: true, attempts: 3, unverified: [0], stop: 'tainted', at: 1 }),
+  ]
+  const stop = (repeat?: 'stumble' | 'once' | 'uncountable', at = 2): SessionRecord =>
+    ({ type: 'stall', id: file, mutant: -1, cold: true, ...(repeat ? { repeat } : {}), by: 'cpu', at }) as SessionRecord
+  it('marks nothing where the stop counts for nothing, and has the file replayed', () => {
+    const status = inspect([...doubted, stop()])
+    expect([status.tests.get(file)?.stumbled, status.tests.get(file)?.done]).toEqual([false, false])
+    expect(status.replay.has(file)).toBe(true)
+  })
+
+  it('takes a first stop as a stumble', () => {
+    const status = inspect([...doubted, stop('stumble')])
+    expect([status.tests.get(file)?.stumbled, status.tests.get(file)?.done]).toEqual([true, false])
+  })
+
+  it('takes a stop that marks it as one that cannot run twice, whatever order the records come in', () => {
+    const status = inspect([stop('once', 0), ...doubted, stop('stumble', 0)])
+    expect(status.tests.get(file)?.done).toBe(true)
+  })
+
+  it('leaves every open mutant of the test to runs of their files where no run of it counts, as a failure of the run there does', () => {
+    const status = inspect([doubted[0], probe(file, file, { covered: [0, 1, 2], survived: [1], doubted: true, attempts: 3, unverified: [0], stop: 'tainted', at: 1 }), stop('uncountable')])
+    const test = status.tests.get(file)!
+    expect([[...test.unverified].sort(), test.stumbled, test.done]).toEqual([[0, 2], false, false])
+  })
+})
+
+describe("the suite's run of a file, which a run of a test in doubt is held to", () => {
+  const file = '/project/queue.test.ts'
+  it('is the order the first process collected, and the tests that skipped themselves there with no mutant on before them', () => {
+    const status = inspect([
+      { type: 'order', file, tests: ['lets', 'serves'], at: 0, pid: 1 } as SessionRecord,
+      { type: 'order', file, tests: ['serves'], at: 1, pid: 2 } as SessionRecord,
+      { type: 'file', file, tests: ['lets', 'serves'], staticSites: [], complete: true, at: 1 } as SessionRecord,
+      probe(file, 'lets', { baseline: 'skip', at: 1, pid: 1 }),
+      probe(file, 'lets', { baseline: 'pass', at: 2, pid: 2 }),
+      probe(file, 'serves', { baseline: 'skip', pristine: false, at: 1, pid: 1 }),
+      probe(file, 'serves', { baseline: 'skip', at: 2, pid: 2 }),
+    ])
+    const plan = planRound(status, new Uint8Array([0]), [file], new Map(), [0], [0]).plan
+    expect([plan.suite, plan.skips]).toEqual([{ [file]: ['lets', 'serves'] }, ['lets']])
+  })
+})
+
 describe('with a limit on the files a mutant is run against, a mutant one test failed with, where that failure came to nothing', () => {
   // As hono's mutant 518 in `router`: the test that fails with it only after
   // its own earlier runs came to it first, its trial and its file passed, and

@@ -37,6 +37,7 @@ import {
   MUTANT_PENDING,
   MUTANT_STALLED,
   MUTANT_TIMEOUT,
+  type PlannedTest,
   type RoundPlan,
   type Runtime,
   type WholeJob,
@@ -335,6 +336,14 @@ interface TestRecord {
   pristine?: boolean
   nonRepeatable: boolean
   needsReplay: boolean
+  /** See `PlannedTest.twice`. */
+  twice?: boolean
+  /** See `PlannedTest.doubted`. */
+  doubted?: boolean
+  /** See `PlannedTest.stumbled`. */
+  stumbled?: boolean
+  /** Why a run made to see whether the test could run twice counted for nothing; for diagnosis. */
+  unclean?: string
   /** Why the worker left the test before its mutants ran out. */
   stop?: "done" | "memory" | "tainted" | "clock"
   /** Whether the tests before this one had run in the worker, as opposed to being skipped. */
@@ -406,6 +415,13 @@ interface StallRecord {
   mutant: number
   /** The test's first try in a worker that had skipped the tests before it, or its run with no mutant on after one was: says nothing of the mutant. */
   cold?: boolean
+  /**
+   * A run made to see whether the test can run twice, stopped where that
+   * counts as its failure: the first (`stumble`) or the one that marks it
+   * (`once`); or where no run of it counts (`uncountable`), which leaves its
+   * open mutants to runs of their files. See `limitRepeat` in `src/runtime/runner.ts`.
+   */
+  repeat?: 'stumble' | 'once' | 'uncountable'
   /** In a run of a whole file, which the main process writes the run's own record for. */
   whole?: boolean
   /** What ran out: time on the processor, memory, or time by the clock. */
@@ -735,6 +751,8 @@ export type SessionRecord = (
   | ControlRecord
   | PairRecord
   | { type: 'pairing'; file: string }
+  /** The tests of a file Vitest collected to run, in their order, from a process the plan gave no such order for the file, see `RoundPlan.suite`. */
+  | { type: 'order'; file: string; tests: string[] }
   | { type: 'alternative'; mutant: number; test: string }
   /**
    * A copy could not be made as a mutant's module began its own code while
@@ -832,6 +850,21 @@ interface TestState {
   done: boolean
   /** Its unmutated run failed for good. */
   failed: boolean
+  /** See `PlannedTest.twice`. */
+  twice: boolean
+  /** See `PlannedTest.doubted`. */
+  doubted: boolean
+  /** See `PlannedTest.stumbled`. */
+  stumbled: boolean
+  /** How it ended in the process that first collected its file, with no mutant on before it there, as the suite's run ends it, see `RoundPlan.skips`. */
+  suiteEnd?: 'pass' | 'fail' | 'skip'
+}
+
+/** What the plan says of whether the test can run twice in one process. */
+function runsTwice(test: TestState): Pick<PlannedTest, 'twice' | 'doubted' | 'stumbled'> {
+  if (test.twice) return { twice: true }
+  if (!test.doubted) return {}
+  return test.stumbled ? { doubted: true, stumbled: true } : { doubted: true }
 }
 
 /** Works out from what the workers wrote what each test still has to do. */
@@ -909,6 +942,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const stalls: { mutant: number; test: string }[] = []
   /** Tests a worker stalled in where that says nothing of the mutant, see `StallRecord.cold`. */
   const cold = new Set<string>()
+  /** Tests whose run to see whether they can run twice was stopped where that is its failure, see `StallRecord.repeat`. */
+  const repeatStops = new Map<string, 'stumble' | 'once'>()
+  const uncountableStops = new Set<string>()
   /** Mutants a try may not have on beside others, see `RoundPlan.solo`. */
   const solo = new Set<number>()
   /** Per test file, how long its whole-file runs have taken and how many there were. */
@@ -977,9 +1013,17 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const signalled = new Map<string, number>()
   /** The tests of each file in the order of its last complete run. */
   const order = new Map<string, string[]>()
+  /** The tests of each file in the order its first process collected them, see `RoundPlan.suite`. */
+  const suiteOrder = new Map<string, string[]>()
+  /** That process, whose runs alone stand for the suite's, see `TestState.suiteEnd`. */
+  const suitePid = new Map<string, number | undefined>()
   /** Files whose runs are not made before a test, and runs of mutants whose code ran before the test: see `WholeJob.before`. */
   const unwalked = new Set<string>()
   for (const record of records) {
+    if (record.type === 'order' && !suiteOrder.has(record.file)) {
+      suiteOrder.set(record.file, record.tests)
+      suitePid.set(record.file, (record as { pid?: number }).pid)
+    }
     if (record.type === 'walk') unwalked.add(record.mutant === undefined ? record.file : wholeKey(record.mutant, record.file))
     if (record.type === 'file' && record.complete) {
       order.set(record.file, record.tests)
@@ -1049,6 +1093,8 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.type === 'ungroup') for (const mutant of record.mutants) solo.add(mutant)
     // A stop with several mutants on names none of them.
     if (record.type === 'stall' && record.id !== '' && !record.whole) {
+      if (record.repeat === 'uncountable') uncountableStops.add(record.id)
+      else if (record.repeat) repeatStops.set(record.id, record.repeat === 'once' || repeatStops.get(record.id) === 'once' ? 'once' : 'stumble')
       if (record.cold) cold.add(record.id)
       else if (record.mutant >= 0) {
         stalls.push({ mutant: record.mutant, test: record.id })
@@ -1123,6 +1169,9 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
         done: false,
         failed: false,
         pristine: false,
+        twice: false,
+        doubted: false,
+        stumbled: false,
       }
       tests.set(record.id, test)
     }
@@ -1170,10 +1219,19 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       test.unverified.add(mutant)
     }
     if (record.nonRepeatable) test.done = true
+    if (record.twice) test.twice = true
+    if (record.doubted) test.doubted = true
+    if (record.stumbled) test.stumbled = true
     for (const mutant of record.unreached ?? []) test.judged.add(mutant)
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)
     if (record.mode !== 'probe') continue
+    // Not from a process that came to the file later: one that went on where
+    // another left it skipped the tests before, and one that ran them may
+    // meet what an earlier process left, as a test that skips on a marker does.
+    if (record.pristine && test.suiteEnd === undefined && suitePid.has(record.file) && suitePid.get(record.file) === (record as { pid?: number }).pid) {
+      test.suiteEnd = record.baseline
+    }
     if (record.baseline === 'pass') {
       const own = exercised.get(record.file) ?? new Set()
       exercised.set(record.file, own)
@@ -1229,6 +1287,20 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   for (const test of cold) {
     const file = tests.get(test)?.file
     if (file) replay.add(file)
+  }
+  for (const [id, stop] of repeatStops) {
+    const test = tests.get(id)
+    if (test && stop === 'once') test.done = true
+    if (test && stop === 'stumble') test.stumbled = true
+  }
+  // As a failure of such a run sends the open mutants of its chunk; the record does not say which chunk.
+  for (const id of uncountableStops) {
+    const test = tests.get(id)
+    for (const mutant of test?.coverage?.covered ?? []) {
+      if (test!.judged.has(mutant)) continue
+      test!.judged.add(mutant)
+      test!.unverified.add(mutant)
+    }
   }
   const uncopied = new Set<string>()
   for (const [key, verdict] of controls) if (verdict === 'failed') uncopied.add(key.split('\n')[1])
@@ -1554,7 +1626,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
+  return { besideLoops, order, suiteOrder, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2205,6 +2277,9 @@ function planPhase(
     pristine: [],
     measure: [],
     ignore: [],
+    fails: [],
+    suite: {},
+    skips: [],
     exclusive: [...status.exclusive],
     sole: [],
     handed: [],
@@ -2235,7 +2310,8 @@ function planPhase(
   const retrying = new Set<string>()
   for (const test of status.tests.values()) if (test.retry && !test.done) retrying.add(test.file)
   for (const [id, list] of lists) {
-    const { coverage, file } = status.tests.get(id)!
+    const test = status.tests.get(id)!
+    const { coverage, file } = test
     if (retrying.has(file)) continue
     // A test that draws from `Math.random` can pass by chance with one
     // member of a group where it fails with it alone, and a round that
@@ -2255,12 +2331,13 @@ function planPhase(
       baselineLoops: coverage!.baselineLoops,
       ...(group === undefined && grouping ? { single: true } : {}),
       ...(freed.length > 0 ? { released: freed } : {}),
+      ...runsTwice(test),
     }
     addWork(file, Math.ceil(mutants.length / (group?.size ?? 1)) * coverage!.baselineMs, Math.ceil(mutants.length / chunk))
   }
   for (const [id, test] of status.tests) {
     if (!test.retry || test.done) continue
-    plan.tests[id] = { chunk: 1, baselineMs: 0, baselineLoops: 0 }
+    plan.tests[id] = { chunk: 1, baselineMs: 0, baselineLoops: 0, ...runsTwice(test) }
     addWork(test.file, 1000, 1)
   }
   plan.pristine.push(...retrying)
@@ -2340,6 +2417,9 @@ function planPhase(
       .map(([file]) => file),
   )
   plan.ignore = [...failing.values()].flat()
+  plan.fails = plan.ignore.filter((id) => !status.flaky.has(id))
+  plan.suite = Object.fromEntries(status.suiteOrder)
+  plan.skips = [...status.tests].filter(([, test]) => test.suiteEnd === 'skip').map(([id]) => id)
   const controlled = new Set<string>()
   const shown = new Set<string>()
   /**
@@ -3014,7 +3094,8 @@ function restore(
         killed,
         timedOut,
         survived: ids(test.survived),
-        unverified: [],
+        unverified: ids(test.unverified),
+        suspected: ids(test.suspected),
         at: 0,
       }
       lines.push(JSON.stringify(record))
@@ -4548,6 +4629,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (!entry) detections.set(id, (entry = { killed: new Set(), timedOut: new Set() }))
     return entry
   }
+  /** Per test, the mutants it was suspected of in a process not copied, which made leads of them, see `CachedTest.suspected`. */
+  const suspectedBy = new Map<string, Set<number>>()
   const timeoutCauses = new Map<number, string>()
   /** Per test file, what its last complete pass loaded and reached while loading. */
   const passes = new Map<string, FileRecord>()
@@ -4568,6 +4651,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         detectionsOf(record.id).timedOut.add(mutant)
         timeoutCauses.set(mutant, record.timeoutCauses?.[index] ?? 'loop')
       })
+      if (!record.copied) for (const mutant of record.suspected ?? []) suspectedBy.set(record.id, (suspectedBy.get(record.id) ?? new Set()).add(mutant))
     }
   }
   for (const sites of [...coveringSites.values(), hookSites]) {
@@ -4645,6 +4729,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
             (mutant) => !killed.has(mutant) && !timedOut.has(mutant) && !test.unverified.has(mutant),
           ),
         ),
+        unverified: toKeys([...test.unverified].filter((mutant) => !killed.has(mutant) && !timedOut.has(mutant))),
+        suspected: toKeys(suspectedBy.get(id) ?? []),
       }
     }
     const killers: Record<string, string[]> = {}

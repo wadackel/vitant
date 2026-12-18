@@ -98,6 +98,20 @@ export interface RoundPlan {
    */
   ignore: string[]
   /**
+   * Of `ignore`, the tests that fail with no mutant on every time, not the
+   * flaky ones: failing, they leave the tests after them what the suite's
+   * run does, where a flaky one that fails may not.
+   */
+  fails: string[]
+  /**
+   * Per test file, the tests the first process to load it collected to run,
+   * in their order: the suite's, which a process is held to before a run of
+   * a test in doubt counts, see `unclean` in `src/runtime/runner.ts`.
+   */
+  suite: Record<string, string[]>
+  /** Tests that skipped themselves in the process that first collected their file, with no mutant on before them there, as the suite's run skips them. */
+  skips: string[]
+  /**
    * Per test file, mutants to run the whole file with: in a fresh worker,
    * active from before the file is imported until it ends. What a mutant does
    * while the file loads, or leaves behind for later tests, only shows there.
@@ -292,6 +306,32 @@ export interface PlannedTest {
   baselineLoops: number
   /** The test tries its mutants one at a time: it drew from `Math.random`, or did too little for a group, see `groupable`. */
   single?: boolean
+  /**
+   * A process passed the test twice with no mutant on, as one does a test in
+   * `doubted`, where the tests before it had left it what the suite's run
+   * does: no mutant had been on in the process, and each test the suite runs
+   * before it had run there once, as the suite runs it, and ended as it ends
+   * there. In a process that runs them too, a failure of the run without a
+   * mutant after a try is then that mutant's doing. A pass with a mutant on
+   * says nothing of this, as the mutant can be what lets the test run again.
+   */
+  twice?: true
+  /**
+   * A try failed and the run without the mutant after it failed too, in a
+   * process that ran the tests before it and had not seen it pass twice. A
+   * process runs it twice with no mutant on before it tries anything. Only a
+   * failure of either run where the tests before it had left it what the
+   * suite's run does, as for `twice`, counts: the first makes it
+   * `stumbled`, and one more makes it a test that cannot run twice.
+   */
+  doubted?: true
+  /**
+   * In doubt, the test failed a run with no mutant on, its first or its
+   * second, where the tests before it had left it what the suite's run does,
+   * as for `twice`: one more such failure, in another process, marks it, as
+   * a test whose unmutated run fails is given one more worker.
+   */
+  stumbled?: true
   /**
    * Of `mutants`, those another test's failure with them came to nothing for,
    * which the test has not tried: it tries them whatever another test of the

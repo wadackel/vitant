@@ -47,6 +47,11 @@ describe('by default', () => {
     expect(kept.status).toBe('Led')
     expect(kept.led).toEqual({ tests: ['test/tokens.copy.test.ts > hands every caller a copy of its own'] })
     expect(cli.stdout).toMatch(/\d+ mutant\(s\) failed a test with its file to itself and again in a copy that had tried nothing/)
+    // The visitor's test fails its first try and the run without it after, and runs twice all the same: it
+    // is not given the one run in a copy that, made after the staff's test, numbers a badge the staff hold.
+    const counted = run.mutants.find((m) => m.file === 'src/badge.ts' && m.replacement === 'next - 1')!
+    expect(result.mutants[counted.id].status).toBe('Survived')
+    expect(['Survived', 'Unconfirmed']).toContain(counted.status)
   })
 
   it('settles failures next to other runs, runs a mutant against its nearest test file alone, and leaves no other verdict as --strict has it', () => {
@@ -138,7 +143,7 @@ describe('with a mutant one test fails with only where it has run before in the 
       .filter((record) => record.type === 'test')
       .sort((a, b) => a.at - b.at)
     const of = (mode: string, name: string) => records.filter((record) => record.mode === mode && record.name === name)
-    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, probe: (name: string) => of('probe', name)[0], planned: (name: string) => of('planned', name) }
+    return { run: JSON.parse(fs.readFileSync(report, 'utf8')) as RunResult, records, probe: (name: string) => of('probe', name)[0], planned: (name: string) => of('planned', name) }
   }
 
   it.skipIf(!addonTarget())('is led by the test that detects it whichever of them comes to it first, as the suite detects it', () => {
@@ -163,13 +168,14 @@ describe('with a mutant one test fails with only where it has run before in the 
 
   // The first of them to fail with it in that round would have the other pass it over, for one more round each.
   it.skipIf(!addonTarget())('is tried by each test that detects it once the first failure came to nothing, the later one too', () => {
-    const { run, planned } = tokens('wide-first-twice', { first: 'wide', twice: true })
+    const { run, records, planned } = tokens('wide-first-twice', { first: 'wide', twice: true })
     const mutant = kept(run)
     // A trial runs the test in a copy with its baseline skipped.
     const tried = (name: string) => planned(name).filter((record) => record.baseline !== 'skip' && record.killed?.includes(mutant.id))
     expect(tried(genuine)).toHaveLength(1)
     expect(tried(second)).toHaveLength(1)
-    expect(tried(second)[0].at).toBeGreaterThan(tried(genuine)[0].at)
+    // One process can write both in one millisecond: the sort keeps its order.
+    expect(records.indexOf(tried(second)[0])).toBeGreaterThan(records.indexOf(tried(genuine)[0]))
     expect(mutant.status).toBe('Led')
   }, 240_000)
 })
