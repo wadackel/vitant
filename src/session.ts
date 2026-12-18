@@ -104,6 +104,14 @@ export interface RoundPlan {
    */
   fails: string[]
   /**
+   * Per test file, the tests the first process to load it collected to run,
+   * in their order: the suite's, which a process is held to before a run of
+   * a test in doubt counts, see `unclean` in `src/runtime/runner.ts`.
+   */
+  suite: Record<string, string[]>
+  /** Tests that skipped themselves in the process that first collected their file, with no mutant on before them there, as the suite's run skips them. */
+  skips: string[]
+  /**
    * Per test file, mutants to run the whole file with: in a fresh worker,
    * active from before the file is imported until it ends. What a mutant does
    * while the file loads, or leaves behind for later tests, only shows there.
