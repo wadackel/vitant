@@ -134,6 +134,7 @@ describe('files that fail with no mutant on and no test to name', () => {
     failure(3, { alone: true }),
     failure(4, { alone: true, quiet: true }),
     { type: 'calm', file: restless, verdict: 'failed', tests: [], at: 5 } as SessionRecord,
+    { type: 'calm', file: restless, verdict: 'failed', tests: [], at: 5 } as SessionRecord,
   ]
   const plan = (more: SessionRecord[] = []) => planRound(inspect([...records, ...more]), new Uint8Array([0]), [restless, other], new Map(), [0], [0])
 
@@ -461,7 +462,7 @@ describe('with a limit on the files a mutant is run against, a sample held back 
     probe(far, far, { mode: 'planned', survived: ids, attempts: 9, at: 2 }),
     ...ids.slice(1).map((mutant) => ({ type: 'whole', file: near, mutant, verdict: 'passed', by: 'copied after load', at: 3 }) as SessionRecord),
   ]
-  const restless = { type: 'calm', file: near, verdict: 'failed', tests: [], at: 4 } as SessionRecord
+  const restless = [1, 2].map(() => ({ type: 'calm', file: near, verdict: 'failed', tests: [], at: 4 }) as SessionRecord)
   /** A lead of `near`'s test with mutant 0, its trial still to be made. */
   const lead = [
     probe(near, near, { mode: 'planned', killed: [0], attempts: 1, at: 2 }),
@@ -485,7 +486,7 @@ describe('with a limit on the files a mutant is run against, a sample held back 
   })
 
   it('does not wait for one whose nearest file runs no more, failing with no mutant on', () => {
-    expect(drawn([tried, restless])).toEqual([1])
+    expect(drawn([tried, ...restless])).toEqual([1])
   })
 
   it('waits while a failure of that mutant is still to be settled, by its trial or a run of its file', () => {
@@ -493,7 +494,7 @@ describe('with a limit on the files a mutant is run against, a sample held back 
   })
 
   it('does not wait for a failure nothing is left to settle, the file of its lead running no more', () => {
-    expect(drawn([...lead, restless], MUTANT_KILLED)).toEqual([1])
+    expect(drawn([...lead, ...restless], MUTANT_KILLED)).toEqual([1])
   })
 
   it('does not wait for a mutant led', () => {

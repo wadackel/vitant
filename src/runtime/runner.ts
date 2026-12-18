@@ -1006,8 +1006,13 @@ let walking = false
  * half of one, if a copy ended while reading it, the next copy.
  */
 /** The wrapped channels: Vitest hands the runner one state and keeps another for itself. */
-const wrapped = new WeakMap<object, { unhandled: () => void }>()
-function trackCalls(state: { rpc?: object } | undefined, unhandled: () => void): void {
+const wrapped = new WeakMap<object, { unhandled: (error?: unknown) => void }>()
+/** What an error says, cut to what a report line can hold. */
+function messageOf(error: unknown): string {
+  const text = error && typeof error === 'object' && 'message' in error ? String((error as { message: unknown }).message) : String(error)
+  return text.length > 400 ? `${text.slice(0, 400)}...` : text
+}
+function trackCalls(state: { rpc?: object } | undefined, unhandled: (error?: unknown) => void): void {
   if (!state?.rpc) return
   const previous = wrapped.get(state.rpc)
   if (previous) {
@@ -1031,7 +1036,7 @@ function trackCalls(state: { rpc?: object } | undefined, unhandled: () => void):
       // The functions carry variants of themselves as properties, which stay reachable.
       return new Proxy(value, {
         apply(fn, self, args) {
-          if (key === 'onUnhandledError') observer.unhandled()
+          if (key === 'onUnhandledError') observer.unhandled(args[0])
           const result = Reflect.apply(fn, self, args) as { then?: (resolved: () => void, rejected: () => void) => unknown } | undefined
           if (cloner && result && typeof result.then === 'function') {
             calls++
@@ -1959,10 +1964,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       // Replacing process listeners changes handlers owned by the project
       // and can invoke its patched listener-management methods.
-      const unhandled = () => {
+      const unhandled = (error?: unknown) => {
         if (this.walking || this.anchoring) this.walkFailed = true
         if (this.whole && !config.dangerouslyIgnoreUnhandledErrors) {
           this.wholeFailure ??= runtime.t ? 'timeout' : 'failed'
+          this.wholeError ??= messageOf(error)
         }
       }
       trackCalls(this.workerState as { rpc?: object }, unhandled)
@@ -2055,6 +2061,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private wholeSpent: Record<string, number[]> = {}
     /** See `WholeRecord.outside` in `src/run.ts`. */
     private wholeOutside = false
+    /** What the first error raised outside the tests said, for a report to name. */
+    private wholeError: string | undefined
     /**
      * While this process runs the file's tests with no mutant on to copy
      * itself before some of them, the runs to copy for, by the test they
@@ -2976,6 +2984,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       this.wholeBegan.clear()
       this.wholeSpent = {}
       this.wholeOutside = false
+      this.wholeError = undefined
       this.wholeStartedAt = preciseNow()
       // A mutant that is only to be on for one test comes on at that test.
       turn(job.control || job.trial !== undefined ? NO_MUTANT : job.mutant)
@@ -3918,6 +3927,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         ...(Object.keys(this.wholeSpent).length > 0 ? { spent: this.wholeSpent } : {}),
         ...(this.wholeOverrun.length > 0 ? { overran: this.wholeOverrun } : {}),
         ...(this.wholeOutside ? { outside: true } : {}),
+        ...(this.wholeError !== undefined ? { error: this.wholeError } : {}),
       }
     }
 
@@ -3954,7 +3964,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         return cloner!.exit(0)
       }
       if (this.whole!.calm) {
-        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(this.wholeFile!) === true })
+        emit({ type: 'calm', file: this.wholeFile, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(this.wholeFile!) === true, ...(this.wholeError !== undefined ? { error: this.wholeError } : {}) })
         cloner!.done()
         return cloner!.exit(0)
       }
@@ -4052,8 +4062,9 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           for (const cleanup of this.workerCleanups.splice(0)) {
             try {
               await cleanup()
-            } catch {
+            } catch (error) {
               this.wholeFailure ??= runtime.t ? 'timeout' : 'failed'
+              this.wholeError ??= messageOf(error)
               this.wholeOutside = true
             }
           }
@@ -4068,11 +4079,14 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         forEachTask(files, (task) => {
           if (task.result?.state === 'fail') this.wholeFailure ??= runtime.t ? 'timeout' : 'failed'
           // A suite fails with its tests as well; one with errors of its own failed in a hook, or the file did.
-          if (task.type !== 'test' && (task.result?.errors?.length ?? 0) > 0) this.wholeOutside = true
+          if (task.type !== 'test' && (task.result?.errors?.length ?? 0) > 0) {
+            this.wholeOutside = true
+            this.wholeError ??= messageOf(task.result!.errors![0])
+          }
         })
         if (cloned) return this.leave()
         for (const file of this.whole.calm ? files : []) {
-          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(file.file.filepath) === true })
+          emit({ type: 'calm', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', tests: this.wholeTests, ms: preciseNow() - this.wholeStartedAt, together: plan?.together?.includes(file.file.filepath) === true, ...(this.wholeError !== undefined ? { error: this.wholeError } : {}) })
         }
         for (const file of this.whole.pair && !this.whole.calm ? files : []) {
           emit({ type: 'pair', file: file.file.filepath, verdict: this.wholeFailure ? 'failed' : 'passed', met: this.pairMet, test: this.wholeTest })

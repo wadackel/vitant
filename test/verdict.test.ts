@@ -271,10 +271,28 @@ describe('what the runs of whole files settle', () => {
     expect(inspect([calm('failed', ['t2']), lead(0, 't2'), whole(0, 'failed', { test: 't2' })]).detected.has(0)).toBe(false)
     // A failure in another test stands.
     expect(inspect([...runs, calm('failed', ['t9'])]).detected.get(0)).toBe(MUTANT_KILLED)
-    // With no test to name, nothing the file's failures say counts.
-    const restless = inspect([...runs, calm('failed')])
-    expect(restless.detected.has(0)).toBe(false)
-    expect([...restless.restless]).toEqual([file])
+    // With no test to name once is a flake: the failures of tests stand, and a run with the machine to itself is to say more.
+    const once = inspect([...runs, calm('failed')])
+    expect(once.detected.get(0)).toBe(MUTANT_KILLED)
+    expect([...once.restless]).toEqual([])
+    expect([...once.recheck]).toEqual([file])
+    // Passing that run settles it, and it passes beside other files' runs as well.
+    expect([...inspect([...runs, calm('failed'), calm('passed')]).recheck]).toEqual([])
+    const beside = (verdict: 'failed' | 'passed', error?: string): SessionRecord =>
+      ({ type: 'calm', file, verdict, tests: [], together: true, ...(error ? { error } : {}), at: at++ }) as SessionRecord
+    const alone = (verdict: 'failed' | 'passed'): SessionRecord => ({ type: 'calm', file, verdict, tests: [], together: false, at: at++ }) as SessionRecord
+    const flake = inspect([...runs, calm('passed'), beside('failed', 'connect ECONNREFUSED'), calm('passed')])
+    expect([...flake.restless, ...flake.recheck]).toEqual([])
+    expect(flake.outsideErrors.get(file)).toBe('connect ECONNREFUSED')
+    expect(inspect([...runs, beside('failed'), beside('passed')]).recheck.has(file)).toBe(true)
+    expect(inspect([...runs, beside('failed'), alone('passed')]).restless.has(file)).toBe(false)
+    // Failing again with the machine to itself, or in every run there was, gives the file up.
+    for (const failed of [[beside('failed'), alone('failed')], [alone('failed'), alone('failed')], [beside('failed'), beside('failed')]]) {
+      const restless = inspect([...runs, ...failed])
+      expect(restless.detected.has(0)).toBe(false)
+      expect([...restless.restless]).toEqual([file])
+    }
+    expect(inspect([...runs, beside('passed'), beside('failed'), beside('failed')]).restless.has(file)).toBe(false)
   })
 
   it('has a file run alone once a run failed and another of the same mutant passed, and drops what ran side by side', () => {

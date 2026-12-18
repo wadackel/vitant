@@ -139,12 +139,15 @@ export interface AbandonedFile {
   file: string
   /**
    * `restless`: a run of it with no mutant on and nothing else running
-   * failed with no test to name, so none of its failures can count.
+   * failed with no test to name, or every run of it with no mutant on did,
+   * so none of its failures can count.
    * `round cap`: runs of it were still to be made after `--max-rounds` rounds.
    * `no headway`: runs of it were still to be made after three rounds in a
    * row that added nothing to what the runs had found, which `rounds` lists.
    */
   cause: 'restless' | 'round cap' | 'no headway'
+  /** What the first error raised outside the tests in a run of it with no mutant on said, for `restless`. */
+  error?: string
   rounds?: StalledRound[]
 }
 
@@ -454,6 +457,8 @@ interface WholeRecord {
   spent?: Record<string, number[]>
   /** Something failed outside the tests: a hook of a suite, or the file. */
   outside?: boolean
+  /** What the first error raised outside the tests said. */
+  error?: string
   /** The mutant made nothing the original would not have in the run, which was then the run without it, see `Runtime.d`. */
   inert?: boolean
   /**
@@ -657,6 +662,8 @@ interface CalmRecord {
   ms?: number
   /** Other files' runs could go beside it, see `RoundPlan.together`. */
   together?: boolean
+  /** What the first error raised outside the tests said. */
+  error?: string
 }
 
 interface ControlRecord {
@@ -918,6 +925,13 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const restive = new Set<string>()
   /** Files such a run failed in with no test to name. */
   const restless = new Set<string>()
+  /** Files a run with no mutant on failed in with no test to name, and no run of it with the machine to itself has been made since. */
+  const recheck = new Set<string>()
+  /** Files such a run failed in: what they fail with no test to name is no more a kill than a test that fails by itself. */
+  const restlessOnce = new Set<string>()
+  const noTestFailures = new Map<string, number>()
+  /** Per file, what the first failure outside its tests said. */
+  const outsideErrors = new Map<string, string>()
   /** Per file, how many such runs have been made. */
   const calms = new Map<string, number>()
   /** Per file, how many of them passed, beside other files' runs and with the machine to themselves, see `CalmRecord.together`. */
@@ -1065,14 +1079,27 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       }
       if (record.verdict !== 'passed') {
         if (record.tests?.length) for (const test of record.tests) restive.add(test)
-        else restless.add(record.file)
+        else {
+          if (record.error !== undefined && !outsideErrors.has(record.file)) outsideErrors.set(record.file, record.error)
+          noTestFailures.set(record.file, (noTestFailures.get(record.file) ?? 0) + 1)
+          // One failure is a flake as a failing test is: another run with the machine to itself says more.
+          if (record.together !== true && recheck.has(record.file)) restless.add(record.file)
+          else {
+            restlessOnce.add(record.file)
+            recheck.add(record.file)
+          }
+        }
       }
+      if (record.together !== true && (record.verdict === 'passed' || record.tests?.length)) recheck.delete(record.file)
     }
     // A run whose mutant changed nothing, with nothing else running, failed as such a run with no mutant on does.
     if (record.type === 'whole' && record.inert && record.quiet && record.verdict !== 'passed') {
       if (record.tests?.length) for (const test of record.tests) restive.add(test)
       else if (record.test) restive.add(record.test)
-      else restless.add(record.file)
+      else {
+        if (record.error !== undefined && !outsideErrors.has(record.file)) outsideErrors.set(record.file, record.error)
+        restless.add(record.file)
+      }
     }
     if (record.type === 'apart') apart.set(record.test, record.verdict === 'passed' && apart.get(record.test) !== false)
     if (record.type === 'loading') {
@@ -1325,8 +1352,12 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   // ends at a limit, with its worker, or with no test to name is the same
   // for a file where such a run passed another time, or failed with no
   // mutant on.
+  // A file every run of which with no mutant on failed outside its tests, as
+  // mikro-orm's does with a server down, is given up on without waiting for a
+  // run with the machine to itself, which the second failure would not change.
+  for (const [file, failures] of noTestFailures) if (failures >= 2 && !calmsPassed.has(file)) restless.add(file)
   const shaky = new Set(restive)
-  const shakyFiles = new Set(restless)
+  const shakyFiles = new Set([...restless, ...restlessOnce])
   // A run whose mutant changed nothing failed as the suite does by itself:
   // hono's "Time in seconds" writes `999ms` in about one run of plain Vitest
   // in fifteen on a busy Linux runner, and two mutants the suite passes with
@@ -1554,7 +1585,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, recheck, outsideErrors, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2809,6 +2840,8 @@ function planPhase(
     // mutant, so one file each, the cheapest, and another only once that one
     // has passed or failed in no one test twice.
     quietJobs.sort((a, b) => (fileMs.get(a[1]) ?? 0) - (fileMs.get(b[1]) ?? 0))
+    // A file that failed with no mutant on beside other files' runs, outside its tests, is run once with the machine to itself.
+    for (const file of status.recheck) if (!status.restless.has(file) && fileMs.has(file)) plan.whole[file] ??= []
     const asked = new Set<number>()
     for (const [mutant, file] of quietJobs) {
       if (asked.has(mutant) || status.restless.has(file)) continue
@@ -2819,7 +2852,7 @@ function planPhase(
     // and a busy machine is what the runs that pass with no mutant on are
     // there to show: those of a file whose runs have failed each other wait
     // for the machine to themselves, every other file goes beside them.
-    const together = new Set(strictQuiet ? [] : Object.keys(plan.whole).filter((file) => !status.exclusive.has(file)))
+    const together = new Set(strictQuiet ? [] : Object.keys(plan.whole).filter((file) => !status.exclusive.has(file) && !status.recheck.has(file)))
     // Among them runs with no mutant on, as alone as they are: two before
     // the first of a file, one after every six and one at the end. One such
     // run passes one time in five for a test that fails four times in five
@@ -4530,11 +4563,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const records = readRecords()
   const state = fs.readFileSync(paths.state)
   const status = inspect(records, generated.mutants.map((mutant) => mutant.site))
-  // A file that fails with no mutant on, nothing else running and no test to
-  // name leaves no way to tell what a mutant does to it. Counted before the
+  // A file that fails with no mutant on and no test to name, again with the
+  // machine to itself, leaves no way to tell what a mutant does to it. Counted before the
   // cache is written: a run that stored such a file's results would have the
   // next `--incremental` run reuse them and give the file up no more.
-  for (const file of status.restless) if (!abandonedFiles.some((entry) => entry.file === file)) abandonedFiles.push({ file, cause: 'restless' })
+  for (const file of status.restless) if (!abandonedFiles.some((entry) => entry.file === file)) abandonedFiles.push({ file, cause: 'restless', ...(status.outsideErrors.has(file) ? { error: status.outsideErrors.get(file) } : {}) })
   const coveredBy = new Uint32Array(generated.mutants.length)
   const killedBy = new Uint32Array(generated.mutants.length)
   const staticSites = new Set<number>()

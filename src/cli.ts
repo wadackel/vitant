@@ -396,8 +396,9 @@ if (result.abandonedFiles.length > 0) {
     'round cap': `still had runs to make after ${result.rounds} rounds`,
     'no headway': 'still had runs to make after three rounds in a row that added nothing',
   }
-  for (const { file, cause, rounds } of result.abandonedFiles) {
+  for (const { file, cause, error, rounds } of result.abandonedFiles) {
     console.log(`  ${relative(root, file)}: ${why[cause]}`)
+    if (error !== undefined) console.log(`    first error outside its tests: ${error.split('\n')[0]}`)
     const lines = (rounds ?? []).flatMap((round) => [
       ...round.tries.map((tried) => `round ${round.round}: ${tried.test} tried ${tried.mutants.join(', ') || 'no mutant'}: ${tried.ended}`),
       ...round.runs.map((run) => {
