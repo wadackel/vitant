@@ -1768,9 +1768,9 @@ export function drawSamples(state: Widening, open: ReadonlyMap<number, readonly 
  * file it has not passed led. A mutant waiting for its draw can be led by a
  * test that cannot run twice before it is drawn, and its file then never runs
  * with it. A failure not yet settled marks nothing: nothing takes a mark
- * back, and in h3 `utils` a run of `body-limit.test.ts` that timed out by
- * chance with a sampled mutant that ended Survived escalated `object.ts` in
- * two of eight runs.
+ * back, and in h3 `utils` runs of `body-limit.test.ts` that timed out by
+ * chance with a sampled mutant the suite passes with escalated `object.ts` in
+ * two runs of eight and `json-rpc.ts` in a third.
  */
 export function escalate(
   state: Widening,
