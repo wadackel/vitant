@@ -2713,11 +2713,11 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       // So did one that timed out: on element-plus a copy whose mutant
       // looped for 12 s held 3.76 GB where no other held 0.5 GB, and every
       // later process for the file waited for room for that much.
-      // Nor a copy that checks a lead, which runs one test of the file from
-      // wherever it was made: taken for a run of the file, those of immer's
-      // `base.js` that went through the tests before theirs held 346 MB where
-      // its runs held 127 MB, and sent 316 of its runs to started workers.
-      if (ended === cloner!.Ended.Done && !ranOutThere() && !job.checksLead) {
+      // Nor a copy that checks a lead or is a trial made before its test, which
+      // runs one test of the file from wherever it was made: taken for a run of
+      // the file, those of immer's `base.js` that went through the tests before
+      // theirs held 346 MB where its runs held 127 MB, and sent 316 of its runs to started workers.
+      if (ended === cloner!.Ended.Done && !ranOutThere() && !job.checksLead && !(job.trial !== undefined && job.before !== undefined)) {
         noteHeld(this.wholeFile!, cloner!.heldPeak())
         emit({ type: 'held', file: this.wholeFile, bytes: cloner!.heldPeak() })
       }
