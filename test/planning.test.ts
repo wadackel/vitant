@@ -845,6 +845,17 @@ describe('with a limit on the files a mutant is run against, a mutant that passe
     expect(plan.settling).toBe(true)
     expect(plan.whole[wide]).toBeUndefined()
     expect(plan.whole[once].map((job) => [job.mutant, job.trial, job.checksLead])).toEqual([[-1, 'once', undefined], [0, 'once', undefined]])
+    // Both copied before the test by a process that ran the tests before it.
+    expect(plan.whole[once].map((job) => job.before)).toEqual(['once', 'once'])
+  })
+
+  it('makes those copies go through the tests before the test themselves where a copy before it was refused', () => {
+    expect(next([{ type: 'walk', file: once, why: 'wrote', at: 4 } as SessionRecord]).plan.whole[once].map((job) => job.before)).toEqual([undefined, undefined])
+    // Refused for the mutant alone, the copy with no mutant on is still made before the test.
+    expect(next([{ type: 'walk', file: once, mutant: 0, why: 'held', at: 4 } as SessionRecord]).plan.whole[once].map((job) => [job.mutant, job.before])).toEqual([
+      [-1, 'once'],
+      [0, undefined],
+    ])
   })
 
   it('counts a failure there as a lead the test gave with its file to itself', () => {
