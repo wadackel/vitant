@@ -98,19 +98,19 @@ export interface RoundPlan {
    */
   ignore: string[]
   /**
-   * Of `ignore`, the tests that fail with no mutant on every time, not the
-   * flaky ones: failing, they leave the tests after them what the suite's
-   * run does, where a flaky one that fails may not.
-   */
-  fails: string[]
-  /**
    * Per test file, the tests the first process to load it collected to run,
    * in their order: the suite's, which a process is held to before a run of
    * a test in doubt counts, see `unclean` in `src/runtime/runner.ts`.
    */
   suite: Record<string, string[]>
-  /** Tests that skipped themselves in the process that first collected their file, with no mutant on before them there, as the suite's run skips them. */
-  skips: string[]
+  /**
+   * How tests ended in that process, each one started there before any
+   * mutant had been on and with every test before it run once, with
+   * nothing of the tool's on it but probes: as the suite's run ends them. A
+   * test not here, as each after the first try of that process is, has no
+   * known end in the suite's run.
+   */
+  suiteEnds: Record<string, 'pass' | 'fail' | 'skip'>
   /**
    * Per test file, mutants to run the whole file with: in a fresh worker,
    * active from before the file is imported until it ends. What a mutant does

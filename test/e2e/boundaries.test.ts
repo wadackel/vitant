@@ -329,6 +329,28 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     ])
   }, 120_000)
 
+  // `desk.around.test.ts`: as `desk.test.ts`, with the window test skipped
+  // from `aroundEach`, which Vitest runs before any hook the runner has for
+  // a try. Never seen to start, the window test kept the test after it in
+  // doubt, and with no record of the window test's probe its file never
+  // counted as probed: all seven mutants stayed pending.
+  it('marks a test that cannot run twice after one an aroundEach hook skips', () => {
+    const report = reportPath('desk.around')
+    const cli = tool(['--root', fixture('doubt'), '--mutate', 'src/desk.ts', '--report', report, 'test/desk.around.test.ts'], { timeout: 110_000 })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual(['test/desk.around.test.ts > serves the one customer'])
+    expect(statuses(result)).toEqual([
+      '1:13 true Static',
+      '4:43 {} detected',
+      '5:6 true detected',
+      '5:6 false Survived',
+      '5:30 "" NoCoverage',
+      '6:11 false Survived',
+      '7:9 `` detected',
+    ])
+  }, 120_000)
+
   // `till.test.ts`: a hook fails the receipt test every time, in the suite
   // too, and Vitest never comes to its body; the till test after it cannot run
   // twice. Taken not to have run as the suite runs it, the receipt test kept
@@ -411,6 +433,45 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     ])
   }, 120_000)
 
+  // `stall.test.ts`: the quota test fails in the suite's one run and passes
+  // in every process after, handing a seat back as it does; the test after
+  // it runs twice only where the quota test failed. Held to tests that fail
+  // in every process, not to how the suite's run ends each, the pass was
+  // taken for the suite's, and the seat test was marked as one that cannot
+  // run twice in 2 of 2 runs.
+  it('holds the tests before a test in doubt to how they end in the suite\'s run', () => {
+    const report = reportPath('stall')
+    const quota = report.replace(/\.json$/, '.quota')
+    fs.rmSync(quota, { force: true })
+    const cli = tool(['--root', fixture('doubt'), '--mutate', 'src/stall.ts', '--report', report, 'test/stall.test.ts'], {
+      env: { ...process.env, STALL_QUOTA: quota },
+      timeout: 110_000,
+    })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual([])
+    expect(statuses(result)).toEqual([
+      '1:21 [] Static',
+      '1:22 "" Static',
+      '1:31 "" Static',
+      '3:30 ["Stryker was here"] Static',
+      '7:32 {} detected',
+      '8:9 "" detected',
+      '12:31 {} detected',
+      '14:6 seat !== undefined detected',
+      '14:6 true detected',
+      '14:6 false Survived',
+      '14:42 "" NoCoverage',
+      '15:2 count -= 1 Survived',
+      '16:12 `` Survived',
+      '17:6 seats.length !== 0 Survived',
+      '17:6 true Survived',
+      '17:6 false Survived',
+      '17:36 "" Survived',
+      '18:9 `` detected',
+    ])
+  }, 120_000)
+
   // `shelf.test.ts`: the stock test's one mutant stays open until the third
   // round, where the other file's stock test fails with it first; a process
   // that then takes the shelf's stock test has nothing to try and skips it,
@@ -437,7 +498,7 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     // The case was met: a process skipped the stock test and ran the one in doubt after it.
     expect(after.length).toBeGreaterThan(0)
     for (const record of after) {
-      expect([record.stumbled, record.nonRepeatable, record.unclean]).toEqual([undefined, false, '"stocks the shelf" did not run as the suite runs it'])
+      expect([record.stumbled, record.nonRepeatable, record.unclean]).toEqual([undefined, false, '"stocks the shelf" was driven or skipped by this runner'])
     }
   }, 120_000)
 })

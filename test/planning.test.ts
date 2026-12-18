@@ -1007,18 +1007,19 @@ describe('a run made to see whether a test can run twice, stopped by the watchdo
 
 describe("the suite's run of a file, which a run of a test in doubt is held to", () => {
   const file = '/project/queue.test.ts'
-  it('is the order the first process collected, and the tests that skipped themselves there with no mutant on before them', () => {
+  it('is the order the first process collected, and how each test ended there as that process wrote it', () => {
+    const end = (test: string, ended: string, at: number, pid: number) => ({ type: 'end', file, test, end: ended, at, pid }) as SessionRecord
     const status = inspect([
-      { type: 'order', file, tests: ['lets', 'serves'], at: 0, pid: 1 } as SessionRecord,
+      { type: 'order', file, tests: ['lets', 'serves', 'closes'], at: 0, pid: 1 } as SessionRecord,
       { type: 'order', file, tests: ['serves'], at: 1, pid: 2 } as SessionRecord,
-      { type: 'file', file, tests: ['lets', 'serves'], staticSites: [], complete: true, at: 1 } as SessionRecord,
-      probe(file, 'lets', { baseline: 'skip', at: 1, pid: 1 }),
-      probe(file, 'lets', { baseline: 'pass', at: 2, pid: 2 }),
-      probe(file, 'serves', { baseline: 'skip', pristine: false, at: 1, pid: 1 }),
-      probe(file, 'serves', { baseline: 'skip', at: 2, pid: 2 }),
+      end('lets', 'skip', 1, 1),
+      end('lets', 'pass', 2, 2),
+      end('serves', 'fail', 2, 1),
+      // Of another process, which another left the file to: not the suite's.
+      end('closes', 'pass', 3, 2),
     ])
     const plan = planRound(status, new Uint8Array([0]), [file], new Map(), [0], [0]).plan
-    expect([plan.suite, plan.skips]).toEqual([{ [file]: ['lets', 'serves'] }, ['lets']])
+    expect([plan.suite, plan.suiteEnds]).toEqual([{ [file]: ['lets', 'serves', 'closes'] }, { lets: 'skip', serves: 'fail' }])
   })
 })
 

@@ -753,6 +753,8 @@ export type SessionRecord = (
   | { type: 'pairing'; file: string }
   /** The tests of a file Vitest collected to run, in their order, from a process the plan gave no such order for the file, see `RoundPlan.suite`. */
   | { type: 'order'; file: string; tests: string[] }
+  /** How a test ended in a process that wrote its file's order, started with no mutant on before it there, see `RoundPlan.suiteEnds`. */
+  | { type: 'end'; file: string; test: string; end: 'pass' | 'fail' | 'skip' }
   | { type: 'alternative'; mutant: number; test: string }
   /**
    * A copy could not be made as a mutant's module began its own code while
@@ -856,8 +858,6 @@ interface TestState {
   doubted: boolean
   /** See `PlannedTest.stumbled`. */
   stumbled: boolean
-  /** How it ended in the process that first collected its file, with no mutant on before it there, as the suite's run ends it, see `RoundPlan.skips`. */
-  suiteEnd?: 'pass' | 'fail' | 'skip'
 }
 
 /** What the plan says of whether the test can run twice in one process. */
@@ -1015,8 +1015,15 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   const order = new Map<string, string[]>()
   /** The tests of each file in the order its first process collected them, see `RoundPlan.suite`. */
   const suiteOrder = new Map<string, string[]>()
-  /** That process, whose runs alone stand for the suite's, see `TestState.suiteEnd`. */
+  /**
+   * That process, whose runs alone stand for the suite's: one that went on
+   * where another left the file skipped the tests before, and one that ran
+   * them may meet what an earlier process left, as a test that skips on a
+   * marker file does.
+   */
   const suitePid = new Map<string, number | undefined>()
+  /** See `RoundPlan.suiteEnds`. */
+  const suiteEnds = new Map<string, 'pass' | 'fail' | 'skip'>()
   /** Files whose runs are not made before a test, and runs of mutants whose code ran before the test: see `WholeJob.before`. */
   const unwalked = new Set<string>()
   for (const record of records) {
@@ -1024,6 +1031,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
       suiteOrder.set(record.file, record.tests)
       suitePid.set(record.file, (record as { pid?: number }).pid)
     }
+    if (record.type === 'end' && suitePid.get(record.file) === (record as { pid?: number }).pid && !suiteEnds.has(record.test)) suiteEnds.set(record.test, record.end)
     if (record.type === 'walk') unwalked.add(record.mutant === undefined ? record.file : wholeKey(record.mutant, record.file))
     if (record.type === 'file' && record.complete) {
       order.set(record.file, record.tests)
@@ -1226,12 +1234,6 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     if (record.needsReplay) replay.add(record.file)
     if (record.stop === 'tainted') taints.set(record.file, (taints.get(record.file) ?? 0) + 1)
     if (record.mode !== 'probe') continue
-    // Not from a process that came to the file later: one that went on where
-    // another left it skipped the tests before, and one that ran them may
-    // meet what an earlier process left, as a test that skips on a marker does.
-    if (record.pristine && test.suiteEnd === undefined && suitePid.has(record.file) && suitePid.get(record.file) === (record as { pid?: number }).pid) {
-      test.suiteEnd = record.baseline
-    }
     if (record.baseline === 'pass') {
       const own = exercised.get(record.file) ?? new Set()
       exercised.set(record.file, own)
@@ -1626,7 +1628,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, suiteOrder, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
+  return { besideLoops, order, suiteOrder, suiteEnds, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -2277,9 +2279,8 @@ function planPhase(
     pristine: [],
     measure: [],
     ignore: [],
-    fails: [],
     suite: {},
-    skips: [],
+    suiteEnds: {},
     exclusive: [...status.exclusive],
     sole: [],
     handed: [],
@@ -2417,9 +2418,8 @@ function planPhase(
       .map(([file]) => file),
   )
   plan.ignore = [...failing.values()].flat()
-  plan.fails = plan.ignore.filter((id) => !status.flaky.has(id))
   plan.suite = Object.fromEntries(status.suiteOrder)
-  plan.skips = [...status.tests].filter(([, test]) => test.suiteEnd === 'skip').map(([id]) => id)
+  plan.suiteEnds = Object.fromEntries(status.suiteEnds)
   const controlled = new Set<string>()
   const shown = new Set<string>()
   /**
