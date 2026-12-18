@@ -393,6 +393,8 @@ interface FileRecord {
   needsReplay?: boolean
   /** Every test of the file ran in this worker, so each reported its coverage. */
   complete: boolean
+  /** Tests Vitest meant to run in a pass over the file that never started, a hook having thrown for one. */
+  unseen?: { id: string; name: string }[]
   /** From taking the file on to the end of its run, loading it and its hooks included. */
   wallMs?: number
   /** Project files the worker loaded, reported with a complete pass. */
@@ -1519,6 +1521,21 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
   for (const [file, runs] of finished) {
     if (runs.some((ids) => ids.every((id) => tests.has(id)))) completeFiles.add(file)
   }
+  // A pass over a file that left tests unstarted says nothing of them. It is
+  // made again, and after `UNSEEN_PASSES` such passes with none that reached
+  // them the file is left as it is, its tests named in the report.
+  const unseenPasses = new Map<string, number>()
+  const unseenNames = new Map<string, Set<string>>()
+  for (const record of records) {
+    if (record.type !== 'file' || !record.unseen?.length) continue
+    unseenPasses.set(record.file, (unseenPasses.get(record.file) ?? 0) + 1)
+    const names = unseenNames.get(record.file) ?? new Set()
+    for (const { name } of record.unseen) names.add(name)
+    unseenNames.set(record.file, names)
+  }
+  /** Files given up on finding every test of, with the names of those never seen. */
+  const unseenFiles = new Map<string, string[]>()
+  for (const [file, passes] of unseenPasses) if (passes >= UNSEEN_PASSES && !completeFiles.has(file)) unseenFiles.set(file, [...unseenNames.get(file)!])
   // What a test reaches was seen in a worker that had tried mutants, or
   // after a test that failed there, and no pass without either gave the
   // test another run: what it would reach in a plain run is not known, so
@@ -1554,7 +1571,7 @@ export function inspect(records: SessionRecord[], siteOf?: ArrayLike<number>) {
     const bystander = (id: string) => tests.get(id)?.coverage?.sites === 0 && !flaky.has(id) && !triedAndFailed.get(record.mutant)?.has(id)
     if (failing.some(bystander)) pairWanted.add(record.file)
   }
-  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
+  return { besideLoops, order, unwalked, fileWall, led, awaiting, trialed, tests, replay, retried, unprobed, completeFiles, unseenFiles, detected, scattered, taints, staticMutants, staticSites, hookSites, sharing, sharingForGood, copyHeld, roomBound, toLoad, unpaused, fitBegins, unfit, unfitJobs, clocked, plain, roomy, whole, reached, measured, suspects, alternatives, blocked, stopped, flaky, wholeTook, exercised, unsure, leftOut, apart, restless, calms, calmsPassed, quietRuns, evidence, witnesses, controls, uncopied, lostForGood, exclusive, lost, polling, unhanded, doubted, pairWanted, pairs, beside, triedSole, missedSole, refuted, solo }
 }
 
 /** The list rotated by an offset derived from `key`, so that lists are walked from different points. */
@@ -1795,6 +1812,9 @@ export function escalate(
 
 /** The work counted for a pass through a file that tries nothing, as if it took this long. */
 const PASS_MS = 5000
+
+/** How many passes over a file may leave tests unstarted before it is left as it is. */
+const UNSEEN_PASSES = 3
 /** What a copy made before a test to check a lead costs beside the test itself: whole runs copied so on Linux runners took 5 to 15 ms where the rest of their file took next to nothing. */
 const TRIAL_COPY_MS = 10
 
@@ -2271,7 +2291,7 @@ function planPhase(
   // stopped for its memory, and 151 processes of its tries went through 48 s
   // of tests each to stop for theirs at the same test, 8 tries apiece.
   for (const file of files) {
-    if (status.completeFiles.has(file)) continue
+    if (status.completeFiles.has(file) || status.unseenFiles.has(file)) continue
     plan.probe[file] = [...status.tests].filter(([, test]) => test.file === file && test.coverage).map(([id]) => id)
     plan.measure.push(file)
     addWork(file, PASS_MS, 1)
@@ -3160,7 +3180,8 @@ export function doubts(
   records: SessionRecord[],
   label: (test: TestState) => string,
   reach: (file: string) => { loading: Iterable<number>; reached: Iterable<number> },
-): { leftOutOf: Map<number, string[]>; everywhere: string[]; waveredIn: Map<number, Set<string>> } {
+  unseen: Map<string, string[]> = new Map(),
+): { leftOutOf: Map<number, string[]>; everywhere: string[]; waveredIn: Map<number, Set<string>>; unseenReach: Set<number> } {
   // A test that fails by itself is left out of the runs of its file, and a
   // mutant it reaches has then passed the file without the one test that
   // may be what detects it: in h3 two tests that time out now and then on a
@@ -3172,8 +3193,8 @@ export function doubts(
   // So is one whose unmutated run failed, once it had passed or every time:
   // it is left out of the runs of its file all the same.
   const failed = [...status.tests].flatMap(([id, test]) => (test.failed ? [id] : []))
-  const leaveOpen = (mutants: Iterable<number>, test: TestState) => {
-    const name = label(test)
+  const leaveOpen = (mutants: Iterable<number>, test: TestState | string) => {
+    const name = typeof test === 'string' ? test : label(test)
     for (const mutant of new Set(mutants)) {
       const names = leftOutOf.get(mutant)
       if (names) names.push(name)
@@ -3195,6 +3216,15 @@ export function doubts(
     // in fixtures/basic `postage-quota.test.ts` a mutant there survived the file without it.
     else leaveOpen([...test.coverage.covered, ...test.coverage.cleanup, ...reach(test.file).loading], test)
   }
+  // Tests that never started in any pass over their file have no record of
+  // what they reach, so whatever the file loads they may reach, as for a
+  // test that never passed.
+  const unseenReach = new Set<number>()
+  for (const [file, names] of unseen) {
+    const reached = [...reach(file).reached, ...reach(file).loading]
+    for (const mutant of reached) unseenReach.add(mutant)
+    for (const name of names) leaveOpen(reached, `${name} (never started)`)
+  }
   // A run of a file that passes settles it for the mutant, whatever failed
   // before: the failure was other runs of the file in the way, or the test's
   // own doing. Not where the test that failed reaches the mutant. A mutant
@@ -3206,7 +3236,7 @@ export function doubts(
   for (const { mutant, tests } of waverings(status, records)) {
     for (const id of tests) waveredIn.set(mutant, (waveredIn.get(mutant) ?? new Set()).add(label(status.tests.get(id)!)))
   }
-  return { leftOutOf, everywhere, waveredIn }
+  return { leftOutOf, everywhere, waveredIn, unseenReach }
 }
 
 /**
@@ -4751,7 +4781,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     loads.set(record.file, set)
   }
   const reachedBy = new Map<string, number[]>()
-  const { leftOutOf, everywhere, waveredIn } = doubts(status, records, label, (file) => ({
+  const { leftOutOf, everywhere, waveredIn, unseenReach } = doubts(status, records, label, (file) => ({
     loading: status.staticMutants.get(file) ?? [],
     get reached() {
       if (!reachedBy.has(file)) {
@@ -4763,7 +4793,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       }
       return reachedBy.get(file)!
     },
-  }))
+  }), new Map([...status.unseenFiles].map(([file, names]) => [file, names.map((name) => `${relative(options.root, file)}: ${name}`)])))
   const mutants = generated.mutants.map((mutant): MutantResult => {
     const isStatic = staticSites.has(mutant.site)
     const leftOut = [...(leftOutOf.get(mutant.id) ?? []), ...everywhere]
@@ -4795,6 +4825,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     else if (pending || retryAlone.has(mutant.id)) status = 'Pending'
     else if (takeLeads && (state[mutant.id] === MUTANT_KILLED || state[mutant.id] === MUTANT_TIMEOUT)) status = ledBy.has(mutant.id) ? 'Led' : 'Pending'
     else if (coveredBy[mutant.id] > 0 || (isStatic && judgeStatic)) status = unconfirmed.has(mutant.id) || scatteredIn.has(mutant.id) || leftOut.length + wavered.length + doubted.length > 0 ? 'Unconfirmed' : 'Survived'
+    else if (!isStatic && unseenReach.has(mutant.id)) status = 'Unconfirmed'
     else status = isStatic ? 'Static' : 'NoCoverage'
     counts[status]++
     return {
