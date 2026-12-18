@@ -443,6 +443,19 @@ describe('tests that leave a mutant open', () => {
   const label = (state: { name: string }) => state.name
   const nothing = () => ({ loading: [], reached: [] })
 
+  it('names the tests that never started in a file for every mutant its modules reach', () => {
+    const { leftOutOf, unseenReach } = doubts({ flaky: new Set(), tests: new Map() }, [], label, () => ({ loading: [3], reached: [0, 1] }), new Map([[file, ['a.test.ts > suite > t9']]]))
+    expect([...unseenReach].sort()).toEqual([0, 1, 3])
+    expect(leftOutOf.get(1)).toEqual(['a.test.ts > suite > t9 (never started)'])
+  })
+
+  it('gives a file up as found after three passes that left tests unstarted', () => {
+    const pass = (unseen: boolean, at: number, complete = !unseen): SessionRecord =>
+      ({ type: 'file', file, tests: ['t1'], complete, ...(unseen ? { unseen: [{ id: 't2', name: 'suite > t2' }] } : {}), at }) as unknown as SessionRecord
+    expect([...inspect([pass(true, 1), pass(true, 2)]).unseenFiles]).toEqual([])
+    expect([...inspect([pass(true, 1), pass(true, 2), pass(true, 3)]).unseenFiles]).toEqual([[file, ['suite > t2']]])
+  })
+
   it('names a test left out for failing by itself for the mutants it reaches, and for all where that is not known', () => {
     const tests: Tests = new Map([
       ['t1', test('t1', [0, 2])],

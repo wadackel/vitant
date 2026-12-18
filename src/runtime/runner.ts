@@ -1987,6 +1987,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private loopLimit = runtime.x
     /** Every runnable test of the files this worker ran. */
     private seen: string[] = []
+    /** Per file, the tests Vitest meant to run once the round's own filtering was done, by id with their names. */
+    private expected = new Map<string, Map<string, string>>()
     /** In a replayed file, the tests anyone drives, in the order they run. */
     private ahead: string[] = []
     /** Whether nothing is left for this worker to drive in its replayed file. */
@@ -3215,6 +3217,17 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         } else watch()
       }
       this.testsFrom = preciseNow()
+      // A hook that throws, or anything else that keeps a test from starting, leaves it out of `seen` with no word said: what Vitest meant to run is what the pass is held to.
+      for (const file of files) {
+        const meant = new Map<string, string>()
+        const walk = (task: TaskLike, names: string[]) => {
+          const path = task.type === 'test' || task.type === 'suite' ? [...names, task.name] : names
+          if (task.type === 'test' && (task.mode === 'run' || task.mode === 'queued')) meant.set(task.id, path.join(' > '))
+          for (const child of task.tasks ?? []) walk(child, path)
+        }
+        walk(file, [])
+        this.expected.set(file.file.filepath, meant)
+      }
       return super.onCollected?.(files)
     }
 
@@ -4126,7 +4139,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         // made trials of immer's `frozen.js` in a round that was to probe its
         // tests took the file for measured, and a mutant only those tests reach
         // was reported as survived where the suite fails.
-        const complete = (!plan || this.probes(file.file.filepath)) && !this.dropped && !this.template && !this.walked
+        const probing = (!plan || this.probes(file.file.filepath)) && !this.dropped && !this.template && !this.walked
+        const started = new Set(this.seen)
+        const unseen = probing ? [...(this.expected.get(file.file.filepath) ?? [])].filter(([id]) => !started.has(id)).map(([id, name]) => ({ id, name })) : []
+        const complete = probing && unseen.length === 0
         emit({
           type: 'file',
           file: file.file.filepath,
@@ -4138,16 +4154,18 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
           // Only a pass that gave every test its run: one that fills in what
           // a worker that was lost left out passes the others by, and one for
           // the tests that failed is for them alone.
-          pristine: plan?.pristine.includes(file.file.filepath) && plan.probe[file.file.filepath]?.length === 0 && this.probes(file.file.filepath) && !this.template && !this.walked,
+          pristine: plan?.pristine.includes(file.file.filepath) && plan.probe[file.file.filepath]?.length === 0 && this.probes(file.file.filepath) && !this.template && !this.walked && unseen.length === 0,
+          ...(unseen.length > 0 ? { unseen } : {}),
           ignored: this.ignored,
           needsReplay,
           complete,
           wallMs: realNow() - this.fileStart,
           // What the file loaded decides whether its results can be reused later.
-          modules: complete ? loadedModules(this.workerState) : undefined,
+          modules: probing ? loadedModules(this.workerState) : undefined,
         })
       }
       this.seen = []
+      this.expected.clear()
       return super.onAfterRunFiles?.(files)
     }
 

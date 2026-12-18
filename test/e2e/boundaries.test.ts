@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createE2E, root } from '../helpers/e2e.ts'
@@ -582,4 +583,46 @@ describe("a file the project's own plugins compile from its source and not once 
     expect(result.failedBaselines).toEqual([])
     expect(result.mutants.map((mutant) => `${mutant.file} ${mutant.replacement} ${mutant.status}`).sort()).toEqual(['src/double.js value / 2 Killed', 'src/double.js {} Killed'])
   }, 180_000)
+})
+
+// A hook that throws in the first passes over a file keeps the tests under it
+// from starting. Without a record of that the tests were never known, no later
+// round ran them, and a mutant only they fail with survived.
+describe('a test a hook keeps from starting in the passes that find a file\'s tests', () => {
+  const run = (name: string, options: string[], down: number | undefined) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vitant-reserve-'))
+    const report = reportPath(name)
+    const env = down === undefined ? process.env : { ...process.env, RESERVE_SERVER_DOWN_ONCE_IN: dir, RESERVE_SERVER_DOWN_LOADS: String(down) }
+    const cli = tool(['--root', fixture('basic'), '--mutate', 'src/reserve.ts', '--report', report, ...options, 'test/reserve.test.ts'], { env, timeout: 110_000 })
+    fs.rmSync(dir, { recursive: true, force: true })
+    expect(cli.error, 'the run did not end in time').toBeUndefined()
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    return { cli, result, statuses: result.mutants.map((mutant) => `${mutant.replacement}: ${mutant.status}`) }
+  }
+
+  for (const [kind, options] of [['default', []], ['strict', ['--strict']]] as [string, string[]][]) {
+    it(`is found by a later pass, and every mutant is as the plain suite has it (${kind})`, () => {
+      const plain = run(`unseen-plain-${kind}`, options, undefined)
+      for (const down of [1, 2, 3]) expect(run(`unseen-${down}-${kind}`, options, down).statuses, `${down} passes`).toEqual(plain.statuses)
+    }, 240_000)
+  }
+
+  it('leaves the mutants its tests may reach unconfirmed once three passes failed to find them', () => {
+    const plain = run('unseen-plain-bound', [], undefined)
+    const bound = run('unseen-bound', [], 8)
+    const killed = (status: string) => status.endsWith('Led') || status.endsWith('Killed')
+    for (const [index, status] of bound.statuses.entries()) {
+      if (!status.endsWith('Unconfirmed')) expect(status).toBe(plain.statuses[index])
+      else expect(killed(plain.statuses[index]!) || plain.statuses[index]!.endsWith('Survived')).toBe(true)
+    }
+    const open = bound.result.mutants.filter((mutant) => mutant.status === 'Unconfirmed')
+    expect(open.map((mutant) => mutant.replacement)).toContain('false')
+    for (const mutant of open) expect(mutant.leftOut?.join('\n')).toContain('reserves nothing beyond the stock (never started)')
+    expect(bound.statuses.filter((status) => status.endsWith('Survived'))).toEqual([])
+  }, 240_000)
+
+  it('does not call a mutant survived under --strict while the file is half found', () => {
+    const bound = run('unseen-bound-strict', ['--strict'], 8)
+    expect(bound.result.mutants.find((mutant) => mutant.replacement === 'false')?.status).not.toBe('Survived')
+  }, 240_000)
 })
