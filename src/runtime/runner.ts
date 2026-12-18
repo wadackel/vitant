@@ -4724,6 +4724,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
         needsReplay: run.needsReplay,
         twice: run.twice || undefined,
         unclean: run.unclean,
+        uncountable: (run as { uncountable?: true }).uncountable,
         stumbled: run.stumbled || undefined,
         doubted: run.doubted || undefined,
         replayed: replays(test.file.filepath),

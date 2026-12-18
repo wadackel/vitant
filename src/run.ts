@@ -4758,6 +4758,27 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const wholeRuns: WholeRuns = { started: 0, 'copied before load': 0, 'copied while loading': 0, 'copied after load': 0, 'copied before a test': 0, lost: 0 }
   const work = { trials: 0, trialCpuMs: 0, wholeMs: { passed: 0, detected: 0 }, workers: 0 }
+  {
+    const doubtedTests = new Set<string>()
+    const uncleanTests = new Set<string>()
+    const uncountableTests = new Set<string>()
+    const reasons = new Map<string, number>()
+    for (const record of records as unknown as { type: string; id?: string; file?: string; doubted?: boolean; unclean?: string; uncountable?: boolean }[]) {
+      if (record.type !== 'test') continue
+      const key = `${record.file}\n${record.id}`
+      if (record.doubted) doubtedTests.add(key)
+      if (record.unclean) uncleanTests.add(key)
+      if (record.uncountable) {
+        if (!uncountableTests.has(key)) {
+          const why = record.unclean!.replace(/"[^"]*"/g, '"…"')
+          reasons.set(why, (reasons.get(why) ?? 0) + 1)
+        }
+        uncountableTests.add(key)
+      }
+    }
+    process.stdout.write(`doubt count: ${doubtedTests.size} test(s) put in doubt, ${uncleanTests.size} with a run not counted, ${uncountableTests.size} no process may count\n`)
+    for (const [why, n] of reasons) process.stdout.write(`doubt count reason: ${n} ${why}\n`)
+  }
   for (const record of records) {
     if (record.type === 'whole' && record.by) {
       wholeRuns[record.by]++
