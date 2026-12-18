@@ -307,6 +307,28 @@ describe('a test in doubt, after a test that does not leave it what the suite do
     ])
   }, 120_000)
 
+  // `desk.test.ts`: a hook skips the window test, which never comes to its
+  // body, in the suite either, and the test after it cannot run twice. Taken
+  // not to have run as the suite runs it, the window test kept every process
+  // from marking the one after it, and its mutants stayed open; so did 232 of
+  // hono's router mutants, whose shared cases are skipped so.
+  it('marks a test that cannot run twice after one a hook skips', () => {
+    const report = reportPath('desk')
+    const cli = tool(['--root', fixture('doubt'), '--mutate', 'src/desk.ts', '--report', report, 'test/desk.test.ts'], { timeout: 110_000 })
+    expect(cli.status, cli.stdout.slice(-2000)).toBe(0)
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.nonRepeatableTests).toEqual(['test/desk.test.ts > serves the one customer'])
+    expect(statuses(result)).toEqual([
+      '1:13 true Static',
+      '4:43 {} detected',
+      '5:6 true detected',
+      '5:6 false Survived',
+      '5:30 "" NoCoverage',
+      '6:11 false Survived',
+      '7:9 `` detected',
+    ])
+  }, 120_000)
+
   // `booth.test.ts`: the quota test passes once a run and fails after, so
   // no process after the first leaves the seat test what the suite does, and
   // none can find that it cannot run twice. Kept in doubt, its mutants stayed

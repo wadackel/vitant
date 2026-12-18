@@ -2127,7 +2127,7 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     private upset = false
     /** The tests the suite runs in the file, in its order, as Vitest collected them before this runner skipped any, see `unclean`. */
     private suiteTests: TaskLike[] = []
-    /** Tests whose body Vitest ran here with no try of this runner's on it, as the suite runs it, see `unclean`. */
+    /** Tests whose run Vitest began here, hooks first, with no try of this runner's on it, as the suite runs it, see `unclean`. */
     private ranPlain = new Set<string>()
     /** In a copy made for one test to try a mutant: the test is through, or one before it failed. */
     private trialOver = false
@@ -3526,8 +3526,8 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
      * Why the test may not meet here what the suite's run leaves it, or
      * nothing where it does: no mutant has been on in the process, and each
      * test the suite runs before it in the file ran here as the suite runs
-     * it, its body once by Vitest with no try of this runner's on it, and
-     * ended as it ends there. A test this runner tried, skipped, cut short or
+     * it, once, hooks and body, by Vitest with no try of this runner's on
+     * it, and ended as it ends there. A test this runner tried, skipped, cut short or
      * ran twice did not, nor did one that failed where the suite passes it,
      * flaky ones included. Read from what happened rather than noted by each
      * path that changes it: so noted, a test skipped for having nothing left
@@ -3597,6 +3597,10 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
     // next attempt is the one place, across versions, where the previous
     // attempt is known to be over and its result settled.
     onBeforeTryTask(test: TaskLike, options: TryOptions): unknown {
+      // Not where its body runs: a test a hook skips, as hono's shared router
+      // cases are, never comes to `runTask`, in the suite either, and every
+      // test after it would wait in vain for a process that ran it so.
+      if (!this.whole && test.repeats !== NEVER_ENDING) this.ranPlain.add(test.id)
       // Nothing of the trying of mutants: it clears what the tests reached, which the walk adds up.
       if (this.walking) return super.onBeforeTryTask?.(test, options)
       const ended = !this.whole && options.repeats > 0 ? this.mutantTry(test) : undefined
@@ -3854,7 +3858,6 @@ export function withMutationTesting<T extends RunnerClass>(Base: T, vitest: Vite
       }
       const run = this.active?.test === test ? this.active.run : undefined
       if (!run || run.attempt === 'baseline') {
-        if (!run && test.repeats !== NEVER_ENDING) this.ranPlain.add(test.id)
         await fn()
         return
       }
