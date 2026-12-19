@@ -429,6 +429,51 @@ describe('a test file that fails outside its tests with no mutant on', () => {
   it('is given up on, and the run ends', () => givenUp('restless', []), 120_000)
 
   it('is given up on, and the run ends, with a worker started per whole-file run', () => givenUp('restless-started', startedOnly), 120_000)
+
+  it('names the first error it failed with', () => {
+    const report = reportPath('restless-error')
+    tool(['--root', fixture('basic'), '--mutate', 'src/reserve.ts', '--report', report, 'test/reserve.test.ts'], { env: { ...process.env, RESERVE_SERVER_DOWN: '1' }, timeout: 110_000 })
+    const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+    expect(result.abandonedFiles.map(({ error }) => error)).toEqual(['connect ECONNREFUSED 127.0.0.1:5432'])
+  }, 120_000)
+
+  // The server is down for the file's first run with a mutant on and for its
+  // first with none on: the second is a flake, the first run with the
+  // machine to itself finds the file passing, and every mutant is judged.
+  describe('once, in the first run of it with no mutant on', () => {
+    const statuses = (name: string, options: string[], env: Record<string, string>) => {
+      const report = reportPath(name)
+      const cli = tool(['--root', fixture('basic'), '--mutate', 'src/reserve.ts', '--report', report, ...options, 'test/reserve.test.ts'], { env: { ...process.env, ...env }, timeout: 110_000 })
+      expect(cli.error, 'the run did not end in time').toBeUndefined()
+      const result: RunResult = JSON.parse(fs.readFileSync(report, 'utf8'))
+      return { cli, result, statuses: result.mutants.map((mutant) => [mutant.location.start.column, mutant.replacement, mutant.status]) }
+    }
+    const flaky = (name: string, options: string[]) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vitant-reserve-'))
+      const marker = path.join(dir, 'down')
+      const plain = statuses(`${name}-plain`, options, {})
+      const run = statuses(name, options, { RESERVE_SERVER_DOWN_TWICE: marker })
+      // Both failures happened, or the run shows nothing.
+      expect(fs.existsSync(`${marker}.mutant`) && fs.existsSync(`${marker}.calm`), run.cli.stdout.slice(-2000)).toBe(true)
+      fs.rmSync(dir, { recursive: true, force: true })
+      expect(run.cli.stdout).not.toContain('gave up')
+      expect(run.result.abandonedFiles).toEqual([])
+      expect(run.result.counts.Pending).toBe(0)
+      return { plain, run }
+    }
+
+    it('is judged as the plain suite has it', () => {
+      const { plain, run } = flaky('restless-once', [])
+      expect(run.cli.status, run.cli.stdout.slice(-2000)).toBe(0)
+      expect(run.statuses).toEqual(plain.statuses)
+    }, 240_000)
+
+    it('is judged with --strict, a mutant either as the suite has it or left unconfirmed', () => {
+      const { plain, run } = flaky('restless-once-strict', ['--strict'])
+      expect(run.statuses.map(([column, replacement]) => [column, replacement])).toEqual(plain.statuses.map(([column, replacement]) => [column, replacement]))
+      for (const [index, [, , status]] of run.statuses.entries()) expect([plain.statuses[index]![2], 'Unconfirmed']).toContain(status)
+    }, 240_000)
+  })
 })
 
 describe('a test that, tried with its file to itself, does not reach the mutant it is given', () => {
